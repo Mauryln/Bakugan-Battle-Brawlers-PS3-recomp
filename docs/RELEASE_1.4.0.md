@@ -21,6 +21,15 @@ Windows 10/11 x64 with Direct3D 12 (**AVX2 + SSE4.1 CPU required**; dynamic CRT 
 - **Fresh install**: Extract the complete ZIP archive (`BakuganSetup.exe` requires the extracted `payload` folder beside it), run `BakuganSetup.exe`, select your European PS3 `.iso` or extracted `PS3_GAME` folder (`BLES00758`), and click **Install / Update**.
 - **Upgrade from v1.2.0 / v1.3.x**: Close the game and launcher, extract the ZIP, run `BakuganSetup.exe`, select your existing install folder, and leave the ISO/folder field blank to reuse your decrypted `EBOOT.elf` and game data while keeping saves and `player.ini` intact.
 
+### Linux (AppImage)
+- **Requirements**: `umu-launcher` (`umu-run`), `zenity`, `7zip` (`7z`), and a Vulkan 1.3-capable GPU (for `vkd3d-proton` / Direct3D 12).
+- **Install & Run**:
+  ```bash
+  chmod +x Bakugan-Battle-Brawlers-Recomp-1.4.0-x86_64.AppImage
+  ./Bakugan-Battle-Brawlers-Recomp-1.4.0-x86_64.AppImage
+  ```
+- On first launch, it prompts for your `.iso` or `PS3_GAME` folder (`BLES00758`), lets you select a Proton version (`GE-Proton` via `umu-run` by default, `UMU-Proton`, or local/custom Proton saved in `~/.local/share/BakuganRecomp/linux_proton.conf`), stores data/saves in `~/.local/share/BakuganRecomp/`, and creates desktop & application menu shortcuts (skipped automatically under Gear Lever / AppImageLauncher). Optional flags: `--play`, `--proton`, `--setup`.
+
 ### Security Verification (VirusTotal — 0 Detections)
 
 All release binaries are compiled directly from this public repository and verified clean with **0 detections** on VirusTotal:
@@ -52,6 +61,15 @@ All release binaries are compiled directly from this public repository and verif
 - **Instalación nueva**: Descomprime todo el archivo ZIP (`BakuganSetup.exe` necesita la carpeta `payload` extraída a su lado), ejecuta `BakuganSetup.exe`, selecciona tu `.iso` europea (`BLES00758`) o carpeta `PS3_GAME` extraída y pulsa **Instalar / Actualizar**.
 - **Actualizar desde v1.2.0 / v1.3.x**: Cierra el juego y el launcher, descomprime el ZIP, ejecuta `BakuganSetup.exe`, selecciona tu carpeta instalada y deja el campo de origen en blanco para reutilizar los datos del juego y conservar tus partidas y `player.ini`.
 
+### Linux (AppImage)
+- **Requisitos**: `umu-launcher` (`umu-run`), `zenity`, `7zip` (`7z`) y GPU compatible con Vulkan 1.3 (para `vkd3d-proton` / Direct3D 12).
+- **Instalación y ejecución**:
+  ```bash
+  chmod +x Bakugan-Battle-Brawlers-Recomp-1.4.0-x86_64.AppImage
+  ./Bakugan-Battle-Brawlers-Recomp-1.4.0-x86_64.AppImage
+  ```
+- En el primer arranque solicita tu `.iso` o carpeta `PS3_GAME` (`BLES00758`), permite elegir la versión de Proton (`GE-Proton` vía `umu-run` por defecto, `UMU-Proton` o cualquier Proton local/personalizado guardado en `~/.local/share/BakuganRecomp/linux_proton.conf`), guarda datos/partidas en `~/.local/share/BakuganRecomp/` y crea accesos directos en el escritorio y menú de aplicaciones (omitidos automáticamente bajo Gear Lever / AppImageLauncher). Flags opcionales: `--play`, `--proton`, `--setup`.
+
 ### Verificación de Seguridad (VirusTotal — 0 Detecciones)
 
 Todos los binarios de esta versión están compilados directamente desde este repositorio público y verificados con **0 detecciones** en VirusTotal:
@@ -69,4 +87,5 @@ Todos los binarios de esta versión están compilados directamente desde este re
 ### Checksum (SHA-256)
 ```text
 770F6375EDBC8833144F2CE247A05E1090D8BF862171A71654DC171FB0E0CCD5  Bakugan-Battle-Brawlers-Recomp-1.4.0-win64.zip
+C001DD42C979CC64BF679F7AEBB348235F4F4D1C3223F9DD76AE31F8FF406D56  Bakugan-Battle-Brawlers-Recomp-1.4.0-x86_64.AppImage
 ```

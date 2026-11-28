@@ -1,0 +1,25 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Bakugan Battle Brawlers Recomp
+GenericName=Action Strategy Game
+Comment=Bakugan: Battle Brawlers (PS3 BLES00758) Recompiled - Linux Proton/Wine Launcher
+Exec=AppRun
+Icon=bakugan-recomp
+Categories=Game;
+Terminal=false
+StartupNotify=true
+StartupWMClass=bakuganlauncher.exe
+Actions=PlayDirect;SelectProton;Reinstall;
+
+[Desktop Action PlayDirect]
+Name=Play Directly (Skip Launcher)
+Exec=AppRun --play
+
+[Desktop Action SelectProton]
+Name=Select Proton Version
+Exec=AppRun --proton
+
+[Desktop Action Reinstall]
+Name=Reinstall / Change ISO or Folder
+Exec=AppRun --setup
