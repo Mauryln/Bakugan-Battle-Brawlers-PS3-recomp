@@ -138,6 +138,16 @@ You must provide your own legally dumped European disc image as an **ISO file (`
 2. Extract the v1.4.0 ZIP archive and run **`BakuganSetup.exe`**.
 3. Select your existing installation folder and **leave the ISO / folder field blank**. The installer updates the binaries and launcher assets while reusing your decrypted game data and preserving your saves and `player.ini`.
 
+### Linux (AppImage)
+- **System requirements**: `umu-launcher` (`umu-run`), `zenity`, `7zip` (`7z`), and a Vulkan 1.3-capable GPU (for `vkd3d-proton` / Direct3D 12).
+- **Install and run**:
+  ```bash
+  chmod +x Bakugan-Battle-Brawlers-Recomp-1.4.0-x86_64.AppImage
+  ./Bakugan-Battle-Brawlers-Recomp-1.4.0-x86_64.AppImage
+  ```
+- On first launch, it asks for your European `.iso` or extracted `PS3_GAME` folder (`BLES00758`), lets you pick a Proton version (`GE-Proton` via `umu-run` by default, `UMU-Proton`, or any local Steam/custom Proton saved in `~/.local/share/BakuganRecomp/linux_proton.conf`), stores game data, prefix, and saves in `~/.local/share/BakuganRecomp/`, and creates Desktop and application menu shortcuts (automatically skipped when managed by Gear Lever or AppImageLauncher). Optional flags: `--play` (launch directly), `--proton` / **"Select Proton Version"** action (change Proton version; `PROTONPATH=...` overrides it), and `--setup` (re-run installer).
+- **SHA-256 (`Bakugan-Battle-Brawlers-Recomp-1.4.0-x86_64.AppImage`)**: `c001dd42c979cc64bf679f7aebb348235f4f4d1c3223f9dd76ae31f8ff406d56`
+
 ---
 
 ## Controls and Sixaxis
