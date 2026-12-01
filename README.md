@@ -13,6 +13,9 @@
 <img src="https://img.shields.io/badge/status-playable%20end%20to%20end-brightgreen?style=flat-square" alt="Playable end to end">
 </p>
 
+[![Verified developer on RecompStore](https://recompstore.com/assets/press/verified-dark.svg)](https://recompstore.com/dev/mauryln)
+<a href="https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 <p>
 <a href="README.es.md"><strong>Versión en Español</strong></a> · 
 <a href="#whats-new-and-fixes-v140">What's New (v1.4.0)</a> · 

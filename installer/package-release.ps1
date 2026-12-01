@@ -24,6 +24,11 @@ if (-not (Test-Path -LiteralPath $xboxPromptAtlas -PathType Leaf) -or
 }
 Copy-Item (Join-Path $PSScriptRoot 'README.txt') (Join-Path $rel 'README.txt') -Force
 Copy-Item (Join-Path $root "docs\RELEASE_$version.md") (Join-Path $rel 'RELEASE_NOTES.md') -Force
+$recompLauncherManifest = Join-Path $root 'recomplauncher.json'
+if (-not (Test-Path -LiteralPath $recompLauncherManifest -PathType Leaf)) {
+    throw "Falta recomplauncher.json en la raíz del repositorio: $recompLauncherManifest"
+}
+Copy-Item -LiteralPath $recompLauncherManifest -Destination (Join-Path $rel 'recomplauncher.json') -Force
 
 $hashes = foreach ($f in (Get-ChildItem $rel -File -Recurse | Sort-Object FullName)) {
     $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash

@@ -934,6 +934,21 @@ static void prepare_savedata_root(void)
     const char* explicit_root = getenv("PS3_GAMEDATA_ROOT");
     if (explicit_root && *explicit_root) return;   /* caller chose the location */
 
+    const char* rl_data = getenv("RECOMPLAUNCHER_DATA");
+    if (rl_data && *rl_data) {
+        char root[1024];
+        snprintf(root, sizeof root, "%s", rl_data);
+        size_t len = strlen(root);
+        while (len > 0 && (root[len - 1] == '\\' || root[len - 1] == '/'))
+            root[--len] = '\0';
+        if (len > 0) {
+            ensure_host_dirs(root);
+            _putenv_s("PS3_GAMEDATA_ROOT", root);
+            printf("[boot] save data root: %s\n", root);
+            return;
+        }
+    }
+
     const char* local = getenv("LOCALAPPDATA");
     if (!local || !*local) return;                 /* keep the cwd-relative default */
 
@@ -972,8 +987,63 @@ static void prepare_savedata_root(void)
         fclose(f);
     }
 }
+
+static void prepare_shadercache_root(void)
+{
+    const char* explicit_cache = getenv("PS3_SHADERCACHE");
+    if (explicit_cache && *explicit_cache) return;
+
+    const char* rl_data = getenv("RECOMPLAUNCHER_DATA");
+    if (!rl_data || !*rl_data) return;
+
+    char root[1024], cache_dir[1152];
+    snprintf(root, sizeof root, "%s", rl_data);
+    size_t len = strlen(root);
+    while (len > 0 && (root[len - 1] == '\\' || root[len - 1] == '/'))
+        root[--len] = '\0';
+    if (len == 0) return;
+
+    snprintf(cache_dir, sizeof cache_dir, "%s\\cache\\shadercache", root);
+    ensure_host_dirs(cache_dir);
+    _putenv_s("PS3_SHADERCACHE", cache_dir);
+}
+
+static bool resolve_game_elf_path(const char* input, std::string& out_elf)
+{
+    if (!input || !*input) return false;
+    DWORD attrs = GetFileAttributesA(input);
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+        std::string base(input);
+        while (!base.empty() && (base.back() == '\\' || base.back() == '/'))
+            base.pop_back();
+        static const char* const kCandidates[] = {
+            "/PS3_GAME/USRDIR/EBOOT.elf",
+            "/USRDIR/EBOOT.elf",
+            "/game/PS3_GAME/USRDIR/EBOOT.elf",
+            "/EBOOT.elf",
+        };
+        for (const char* suffix : kCandidates) {
+            std::string candidate = base + suffix;
+            DWORD cand_attrs = GetFileAttributesA(candidate.c_str());
+            if (cand_attrs != INVALID_FILE_ATTRIBUTES && !(cand_attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+                out_elf = candidate;
+                return true;
+            }
+        }
+        return false;
+    }
+    out_elf = input;
+    return true;
+}
 #else
 static void prepare_savedata_root(void) {}
+static void prepare_shadercache_root(void) {}
+static bool resolve_game_elf_path(const char* input, std::string& out_elf)
+{
+    if (!input || !*input) return false;
+    out_elf = input;
+    return true;
+}
 #endif
 
 int main(int argc, char** argv)
@@ -1015,10 +1085,35 @@ int main(int argc, char** argv)
     }
 #endif
 #endif
-    if (argc < 2) {
-        printf("usage: %s <PPU ELF>\n", argv[0]);
+    const char* game_arg = nullptr;
+    const char* data_arg = nullptr;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--game") && i + 1 < argc) {
+            game_arg = argv[++i];
+        } else if (!strncmp(argv[i], "--game=", 7)) {
+            game_arg = argv[i] + 7;
+        } else if (!strcmp(argv[i], "--data") && i + 1 < argc) {
+            data_arg = argv[++i];
+        } else if (!strncmp(argv[i], "--data=", 7)) {
+            data_arg = argv[i] + 7;
+        } else if (!game_arg && argv[i][0] != '-') {
+            game_arg = argv[i];
+        }
+    }
+    if (!game_arg || !*game_arg) {
+        printf("usage: %s <PPU ELF | --game <path>> [--data <path>]\n", argv[0]);
         return 2;
     }
+    std::string resolved_elf;
+    if (!resolve_game_elf_path(game_arg, resolved_elf)) {
+        fprintf(stderr, "ERROR: could not find EBOOT.elf under %s\n", game_arg);
+        return 2;
+    }
+#ifdef _WIN32
+    if (data_arg && *data_arg)
+        _putenv_s("RECOMPLAUNCHER_DATA", data_arg);
+    prepare_shadercache_root();
+#endif
 
 #ifdef _WIN32
 #pragma comment(lib, "winmm.lib")
@@ -1076,8 +1171,11 @@ int main(int argc, char** argv)
         _wputenv_s(bakugan::FRAME_GEN_ENV, player::resolve_frame_gen(cfg).c_str());
         const std::wstring resolved_prompts = player::resolve_button_prompts(cfg);
         _wputenv_s(L"PS3_BUTTON_PROMPTS", resolved_prompts.c_str());
+        player::ButtonPromptStyle initial_prompt_fallback = player::ButtonPromptStyle::PlayStation;
+        if (const char* rl_pad = getenv("RECOMPLAUNCHER_PAD"); rl_pad && !_stricmp(rl_pad, "xbox"))
+            initial_prompt_fallback = player::ButtonPromptStyle::Xbox;
         rsx_d3d12_backend_set_button_prompts(static_cast<int>(
-            player::resolve_prompt_style(resolved_prompts, player::ButtonPromptStyle::PlayStation)));
+            player::resolve_prompt_style(resolved_prompts, initial_prompt_fallback)));
     }
     if (!getenv("PS3_VERBOSE")) _putenv_s("PS3_VERBOSE", "0");
     /* The same applies to the renderer's diagnostic switches: every one of
@@ -1155,13 +1253,13 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    uint32_t entry = ppu_load_elf(argv[1]);
+    uint32_t entry = ppu_load_elf(resolved_elf.c_str());
     if (!entry) {
-        fprintf(stderr, "ERROR: could not load %s\n", argv[1]);
+        fprintf(stderr, "ERROR: could not load %s\n", resolved_elf.c_str());
         return 1;
     }
 
-    derive_vfs_root(argv[1]);
+    derive_vfs_root(resolved_elf.c_str());
     printf("[boot] VFS root: %s\n", ppu_vfs_root);
     prepare_savedata_root();
 

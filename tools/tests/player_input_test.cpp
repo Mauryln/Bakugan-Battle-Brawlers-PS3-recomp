@@ -7,6 +7,7 @@
 #include "gamepad_devices.h"
 #include "input_model.h"
 #include <filesystem>
+#include <fstream>
 #include <cstdio>
 #include <limits>
 
@@ -890,6 +891,33 @@ int main() {
             for (auto* fmt : cache.formats) CHECK(fmt == nullptr);
             Gdiplus::GdiplusShutdown(gdi_token);
         }
+    }
+
+    // RECOMPLAUNCHER_DATA override: portable config path and UTF-8 INI without UTF-16LE BOM
+    {
+        auto rl_dir = std::filesystem::temp_directory_path() / L"bakugan-rl-data-test";
+        std::filesystem::remove_all(rl_dir);
+        std::wstring rl_with_slash = rl_dir.wstring() + L"\\";
+        SetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", rl_with_slash.c_str());
+        const std::wstring resolved = config_path();
+        CHECK(resolved == (rl_dir / L"player.ini").wstring());
+        Config rl_cfg = defaults();
+        rl_cfg.output = L"1440p";
+        std::wstring rl_err;
+        CHECK(save(rl_cfg, resolved, &rl_err));
+        std::ifstream f(std::filesystem::path(resolved), std::ios::binary);
+        CHECK(f.is_open());
+        if (f.is_open()) {
+            char head[2] = {0, 0};
+            f.read(head, 2);
+            CHECK(f.gcount() == 2 && !(static_cast<unsigned char>(head[0]) == 0xff &&
+                                       static_cast<unsigned char>(head[1]) == 0xfe));
+            f.close();
+        }
+        Config rl_loaded;
+        CHECK(load(rl_loaded, resolved, &rl_err) && rl_loaded.output == L"1440p");
+        SetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", nullptr);
+        std::filesystem::remove_all(rl_dir);
     }
 
     std::printf("Player config / input model: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);

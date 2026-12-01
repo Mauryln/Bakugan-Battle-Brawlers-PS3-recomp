@@ -42,6 +42,12 @@ namespace BakuganInstaller
         {
             SetProcessDPIAware();
             var options = Options.Parse(args);
+            if (options.Prepare)
+            {
+                int code = PrepareRun(options);
+                Environment.Exit(code);
+                return;
+            }
             if (options.Silent || options.CheckIso)
             {
                 int code = SilentRun(options);
@@ -51,6 +57,61 @@ namespace BakuganInstaller
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new InstallerForm(options));
+        }
+
+        private static int PrepareRun(Options o)
+        {
+            var log = new StringBuilder();
+            string dataDir = Installer.NormalizeSourcePath(o.Data);
+            if (string.IsNullOrEmpty(dataDir))
+                dataDir = Installer.NormalizeSourcePath(Environment.GetEnvironmentVariable("RECOMPLAUNCHER_DATA"));
+            if (string.IsNullOrEmpty(dataDir))
+            {
+                Console.Error.WriteLine("Missing --data or RECOMPLAUNCHER_DATA directory.");
+                return 1;
+            }
+
+            try
+            {
+                Directory.CreateDirectory(dataDir);
+                int lastPct = -1;
+                string lastText = null;
+                Action<double, string> emitProgress = delegate(double fraction, string text)
+                {
+                    if (fraction < 0.0) fraction = 0.0;
+                    if (fraction > 1.0) fraction = 1.0;
+                    int rounded = (int)Math.Round(fraction * 100.0);
+                    if (rounded == lastPct && string.Equals(text, lastText, StringComparison.Ordinal))
+                        return;
+                    lastPct = rounded;
+                    lastText = text;
+                    Console.Out.WriteLine(string.Format(CultureInfo.InvariantCulture, "progress {0:0.00} {1}", fraction, text));
+                    Console.Out.Flush();
+                };
+
+                Installer.PrepareGameData(o.Iso, dataDir, o.Eboot, log, emitProgress);
+                TryWritePrepareLog(dataDir, log);
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                log.AppendLine("ERROR: " + ex.Message);
+                TryWritePrepareLog(dataDir, log);
+                string message = (ex.Message ?? "Preparation failed.").Replace("\r", " ").Replace("\n", " ").Trim();
+                Console.Error.WriteLine(message);
+                Console.Error.Flush();
+                return 1;
+            }
+        }
+
+        private static void TryWritePrepareLog(string dataDir, StringBuilder log)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(dataDir))
+                    File.WriteAllText(Path.Combine(dataDir, "prepare.log"), log.ToString());
+            }
+            catch { }
         }
 
         private static int SilentRun(Options o)
@@ -144,13 +205,33 @@ namespace BakuganInstaller
     {
         public string Iso;
         public string Dir;
+        public string Data;
         public string Eboot;
         public string Out;
         public bool Desktop = true;
         public bool StartMenu = true;
         public bool Silent;
+        public bool Prepare;
         public bool CheckIso;
         public bool ExtractElf;
+
+        private static bool TryMatchValue(string[] args, ref int index, string flag, out string value)
+        {
+            string a = args[index];
+            if (a == flag && index + 1 < args.Length)
+            {
+                value = args[++index];
+                return true;
+            }
+            string prefix = flag + "=";
+            if (a.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                value = a.Substring(prefix.Length);
+                return true;
+            }
+            value = null;
+            return false;
+        }
 
         public static Options Parse(string[] args)
         {
@@ -158,17 +239,22 @@ namespace BakuganInstaller
             for (int i = 0; i < args.Length; i++)
             {
                 string a = args[i];
-                if ((a == "--iso" || a == "--folder") && i + 1 < args.Length) o.Iso = args[++i];
-                else if (a == "--dir" && i + 1 < args.Length) o.Dir = args[++i];
-                else if (a == "--eboot" && i + 1 < args.Length) o.Eboot = args[++i];
-                else if (a == "--out" && i + 1 < args.Length) o.Out = args[++i];
+                string val;
+                if (TryMatchValue(args, ref i, "--iso", out val) ||
+                    TryMatchValue(args, ref i, "--folder", out val) ||
+                    TryMatchValue(args, ref i, "--game", out val)) o.Iso = val;
+                else if (TryMatchValue(args, ref i, "--dir", out val)) o.Dir = val;
+                else if (TryMatchValue(args, ref i, "--data", out val)) o.Data = val;
+                else if (TryMatchValue(args, ref i, "--eboot", out val)) o.Eboot = val;
+                else if (TryMatchValue(args, ref i, "--out", out val)) o.Out = val;
                 else if (a == "--desktop" && i + 1 < args.Length) o.Desktop = args[++i] != "0";
                 else if (a == "--startmenu" && i + 1 < args.Length) o.StartMenu = args[++i] != "0";
                 else if (a == "--silent") o.Silent = true;
+                else if (a == "--prepare") { o.Prepare = true; o.Silent = true; }
                 else if (a == "--extract-elf") { o.ExtractElf = true; o.Silent = true; }
                 else if (a == "--check-iso") { o.CheckIso = true; o.Silent = true; }
             }
-            if (string.IsNullOrEmpty(o.Dir))
+            if (!o.Prepare && string.IsNullOrEmpty(o.Dir))
                 o.Dir = Installer.DefaultInstallDirectory();
             return o;
         }
@@ -752,6 +838,143 @@ namespace BakuganInstaller
                     "Ensure you extracted the complete ZIP (with the 'payload' folder beside BakuganSetup.exe) and selected a valid European PS3 copy (BLES00758)."));
             }
             log.AppendLine("game data copied to " + gameDir);
+        }
+
+        private const string PrepareFormatVersion = "1";
+
+        private static bool HasExpectedTitleId(string ps3GameDir)
+        {
+            string sfo = Path.Combine(ps3GameDir, "PARAM.SFO");
+            if (!File.Exists(sfo))
+                return true;
+            try
+            {
+                byte[] bytes = File.ReadAllBytes(sfo);
+                string ascii = Encoding.ASCII.GetString(bytes);
+                return ascii.IndexOf("BLES00758", StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        private static string BuildSourceFingerprint(string sourceInput)
+        {
+            if (string.IsNullOrEmpty(sourceInput))
+                return "";
+            try
+            {
+                string full = Path.GetFullPath(sourceInput);
+                if (File.Exists(full))
+                {
+                    var fi = new FileInfo(full);
+                    return PrepareFormatVersion + "|file|" + full + "|" + fi.Length + "|" + fi.LastWriteTimeUtc.Ticks;
+                }
+                if (Directory.Exists(full))
+                {
+                    string ps3GameDir, discSfb, reason;
+                    if (ResolveDirectorySource(full, out ps3GameDir, out discSfb, out reason))
+                    {
+                        string sfo = Path.Combine(ps3GameDir, "PARAM.SFO");
+                        long ticks = File.Exists(sfo) ? new FileInfo(sfo).LastWriteTimeUtc.Ticks : 0;
+                        return PrepareFormatVersion + "|dir|" + ps3GameDir + "|" + ticks;
+                    }
+                    return PrepareFormatVersion + "|dir|" + full;
+                }
+            }
+            catch { }
+            return PrepareFormatVersion + "|raw|" + sourceInput;
+        }
+
+        public static void PrepareGameData(string sourceArg, string dataDir, string fallbackEboot,
+                                           StringBuilder log, Action<double, string> onProgress)
+        {
+            string sourceInput = NormalizeSourcePath(sourceArg);
+            string gameDir = Path.Combine(dataDir, "game");
+            string preparedPs3Game = Path.Combine(gameDir, "PS3_GAME");
+            string preparedSfo = Path.Combine(preparedPs3Game, "PARAM.SFO");
+            string preparedElf = Path.Combine(preparedPs3Game, "USRDIR", "EBOOT.elf");
+            string marker = Path.Combine(gameDir, ".prepared-version");
+            bool alreadyValid = File.Exists(preparedSfo) && IsValidElf(preparedElf);
+
+            if (string.IsNullOrEmpty(sourceInput))
+            {
+                if (alreadyValid)
+                {
+                    if (onProgress != null) onProgress(1.0, "Already built");
+                    log.AppendLine("prepare reused existing game data (keeps_copy)");
+                    return;
+                }
+                throw new Exception("Prepared game data is missing. Select your European PS3 copy (BLES00758) and run Set Up again.");
+            }
+
+            string fingerprint = BuildSourceFingerprint(sourceInput);
+            if (alreadyValid && File.Exists(marker))
+            {
+                try
+                {
+                    string existing = File.ReadAllText(marker).Trim();
+                    if (string.Equals(existing, fingerprint, StringComparison.Ordinal))
+                    {
+                        if (onProgress != null) onProgress(1.0, "Already built");
+                        log.AppendLine("prepare skipped: already built for current source");
+                        return;
+                    }
+                }
+                catch { }
+            }
+
+            try { if (File.Exists(marker)) File.Delete(marker); } catch { }
+
+            Action<int, string> mappedProgress = delegate(int pct, string text)
+            {
+                if (onProgress == null) return;
+                double frac = 0.05 + (Math.Max(0, Math.Min(100, pct)) / 100.0) * 0.93;
+                onProgress(frac, text);
+            };
+            report = mappedProgress;
+
+            if (Directory.Exists(sourceInput))
+            {
+                string overlapReason;
+                if (IsUnsafeSourceOverlap(sourceInput, dataDir, out overlapReason))
+                    throw new Exception(overlapReason);
+                string folderSource, folderSfb, folderReason;
+                if (!ResolveDirectorySource(sourceInput, out folderSource, out folderSfb, out folderReason))
+                    throw new Exception(folderReason);
+                if (!HasExpectedTitleId(folderSource))
+                    throw new Exception("Wrong game edition: this recomp requires the European PS3 release (BLES00758).");
+                if (onProgress != null) onProgress(0.05, "Preparing game data from folder...");
+                InstallGameFromSource(folderSource, folderSfb, dataDir, fallbackEboot, log);
+                log.AppendLine("prepare source: folder (" + folderSource + ")");
+            }
+            else if (File.Exists(sourceInput))
+            {
+                if (onProgress != null) onProgress(0.05, "Mounting disc image...");
+                bool already;
+                string letter = Iso.Mount(sourceInput, out already);
+                try
+                {
+                    string source = Path.Combine(letter + ":\\", "PS3_GAME");
+                    string sfb = Path.Combine(letter + ":\\", "PS3_DISC.SFB");
+                    if (!HasExpectedTitleId(source))
+                        throw new Exception("Wrong game edition: this recomp requires the European PS3 release (BLES00758).");
+                    InstallGameFromSource(source, sfb, dataDir, fallbackEboot, log);
+                    log.AppendLine("prepare source: ISO (" + sourceInput + ")");
+                }
+                finally
+                {
+                    Iso.Unmount(sourceInput, already);
+                }
+            }
+            else
+            {
+                throw new Exception("Selected ISO or game folder was not found: " + sourceInput);
+            }
+
+            File.WriteAllText(marker, fingerprint);
+            if (onProgress != null) onProgress(1.0, "Ready to play");
         }
 
         public static void CountTree(string path)

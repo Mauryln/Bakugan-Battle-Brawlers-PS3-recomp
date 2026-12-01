@@ -1,0 +1,285 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Bakugan Battle Brawlers Recomp",
+  "repo": "Mauryln/Bakugan-Battle-Brawlers-PS3-recomp",
+  "inputs": [
+    {
+      "id": "game",
+      "role": "game",
+      "label": "Your European PlayStation 3 copy of Bakugan: Battle Brawlers (BLES00758): a decrypted .iso disc image or an extracted folder containing PS3_GAME.",
+      "formats": [
+        { "type": "file", "extensions": ["iso"] },
+        { "type": "folder" }
+      ],
+      "check": {
+        "file": "PS3_GAME/PARAM.SFO",
+        "iso9660": "PS3_DISC.SFB",
+        "ids": ["BLES00758"]
+      }
+    }
+  ],
+  "prepare": {
+    "program": ["BakuganSetup.exe"],
+    "args": ["--prepare", "--game={input:game}", "--data={data}"],
+    "label": "Game data and EBOOT.elf extraction",
+    "done": ["{data}/game/PS3_GAME/USRDIR/EBOOT.elf"],
+    "keeps_copy": true
+  },
+  "start": {
+    "program": ["payload/BakuganRecomp.exe", "BakuganRecomp.exe"],
+    "args": ["--game", "{data}/game", "--data", "{data}"]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        { "path": "{data}/player.ini" }
+      ],
+      "ensure": {
+        "Player/Version": "1"
+      },
+      "new": {
+        "Player/Version": "1",
+        "Player/Language": "auto",
+        "Graphics/Output": "1080p",
+        "Graphics/display_mode": "borderless",
+        "Graphics/FSR": "auto",
+        "Graphics/frame_gen": "off",
+        "Graphics/AAMode": "smaa",
+        "Graphics/Sharpness": "0.6",
+        "Graphics/Anisotropy": "16",
+        "Input/Motion": "0",
+        "Input/SixaxisProfile": "1",
+        "Input/VibrationStrength": "80",
+        "Input/button_prompts": "auto"
+      }
+    }
+  ],
+  "saves": [
+    "{data}/dev_hdd0/home/00000001/savedata",
+    "{data}/player.ini"
+  ],
+  "folders": {
+    "game": [
+      { "path": "{data}/game" }
+    ],
+    "saves": [
+      { "path": "{data}/dev_hdd0/home/00000001/savedata" }
+    ],
+    "cache": [
+      { "path": "{data}/cache" }
+    ],
+    "logs": [
+      { "path": "{data}" }
+    ]
+  },
+  "system": {
+    "windows": {
+      "version": "10",
+      "graphics": {
+        "d3d12": "11_0"
+      }
+    }
+  },
+  "exit_codes": {
+    "1": "The game could not start or could not load EBOOT.elf. Try running Set Up again with your European PS3 copy (BLES00758).",
+    "2": "This build requires a 64-bit CPU with AVX2 and SSE4.1 support, or could not find the prepared game data."
+  },
+  "settings": [
+    {
+      "id": "output",
+      "label": "Output resolution",
+      "group": "Graphics",
+      "help": "Presentation resolution. The game renders internally at 720p and upscales cleanly to the selected output.",
+      "choices": [
+        { "label": "720p", "set": { "Graphics/Output": "720p" } },
+        { "label": "1080p", "set": { "Graphics/Output": "1080p" } },
+        { "label": "1440p", "set": { "Graphics/Output": "1440p" } },
+        { "label": "4K (2160p)", "set": { "Graphics/Output": "2160p" } },
+        { "label": "Automatic", "set": { "Graphics/Output": "auto" } },
+        { "label": "Monitor native", "set": { "Graphics/Output": "native" } }
+      ],
+      "defaults": { "Graphics/Output": "1080p" }
+    },
+    {
+      "id": "display_mode",
+      "label": "Display mode",
+      "group": "Graphics",
+      "help": "Borderless fills the screen with fast Alt-Tab. Fullscreen uses exclusive DXGI output.",
+      "choices": [
+        { "label": "Borderless", "set": { "Graphics/display_mode": "borderless" } },
+        { "label": "Fullscreen", "set": { "Graphics/display_mode": "fullscreen" } },
+        { "label": "Windowed", "set": { "Graphics/display_mode": "windowed" } }
+      ],
+      "defaults": { "Graphics/display_mode": "borderless" }
+    },
+    {
+      "id": "frame_gen",
+      "label": "Frame generation",
+      "group": "Graphics",
+      "help": "The game runs natively at 30 FPS. AMD FSR 3.1 interpolates up to 60 displayed FPS in compatible battles (requires D3D12 Feature Level 12_0).",
+      "choices": [
+        { "label": "Off (30 native FPS)", "set": { "Graphics/frame_gen": "off" } },
+        { "label": "AMD FSR 3.1 (up to 60 FPS)", "set": { "Graphics/frame_gen": "fsr3" } }
+      ],
+      "defaults": { "Graphics/frame_gen": "off" }
+    },
+    {
+      "id": "aa_mode",
+      "label": "Antialiasing",
+      "group": "Graphics",
+      "help": "Smooths jagged edges using post-process SMAA.",
+      "choices": [
+        { "label": "SMAA", "set": { "Graphics/AAMode": "smaa" } },
+        { "label": "Off", "set": { "Graphics/AAMode": "off" } }
+      ],
+      "defaults": { "Graphics/AAMode": "smaa" }
+    },
+    {
+      "id": "fsr",
+      "label": "Upscaling",
+      "group": "Graphics",
+      "help": "AMD FSR 1.0 upscales and sharpens the 720p render when presenting at higher resolutions.",
+      "choices": [
+        { "label": "Auto", "set": { "Graphics/FSR": "auto" } },
+        { "label": "FSR 1.0", "set": { "Graphics/FSR": "fsr1" } },
+        { "label": "Off", "set": { "Graphics/FSR": "0" } }
+      ],
+      "defaults": { "Graphics/FSR": "auto" }
+    },
+    {
+      "id": "sharpness",
+      "label": "FSR sharpness",
+      "group": "Graphics",
+      "help": "Controls AMD FSR 1.0 RCAS sharpening strength.",
+      "choices": [
+        { "label": "Low", "set": { "Graphics/Sharpness": "1.2" } },
+        { "label": "Medium", "set": { "Graphics/Sharpness": "0.6" } },
+        { "label": "High", "set": { "Graphics/Sharpness": "0.25" } }
+      ],
+      "defaults": { "Graphics/Sharpness": "0.6" }
+    },
+    {
+      "id": "aniso",
+      "label": "Anisotropic filtering",
+      "group": "Graphics",
+      "help": "Keeps arena floors and cards sharp at shallow angles.",
+      "choices": [
+        { "label": "Off (1x)", "set": { "Graphics/Anisotropy": "1" } },
+        { "label": "2x", "set": { "Graphics/Anisotropy": "2" } },
+        { "label": "4x", "set": { "Graphics/Anisotropy": "4" } },
+        { "label": "8x", "set": { "Graphics/Anisotropy": "8" } },
+        { "label": "16x", "set": { "Graphics/Anisotropy": "16" } }
+      ],
+      "defaults": { "Graphics/Anisotropy": "16" }
+    },
+    {
+      "id": "language",
+      "label": "Game language",
+      "group": "General",
+      "help": "Language used inside the game. Automatic follows Windows.",
+      "choices": [
+        { "label": "Automatic", "set": { "Player/Language": "auto" } },
+        { "label": "English", "set": { "Player/Language": "en" } },
+        { "label": "Español", "set": { "Player/Language": "es" } },
+        { "label": "Français", "set": { "Player/Language": "fr" } },
+        { "label": "Deutsch", "set": { "Player/Language": "de" } },
+        { "label": "Italiano", "set": { "Player/Language": "it" } },
+        { "label": "Nederlands", "set": { "Player/Language": "nl" } },
+        { "label": "Svenska", "set": { "Player/Language": "sv" } }
+      ],
+      "defaults": { "Player/Language": "auto" }
+    },
+    {
+      "id": "button_prompts",
+      "label": "Button icons",
+      "group": "Controls",
+      "help": "In-game button prompt style. Auto matches your connected controller.",
+      "choices": [
+        { "label": "Auto", "set": { "Input/button_prompts": "auto" } },
+        { "label": "PlayStation", "set": { "Input/button_prompts": "playstation" } },
+        { "label": "Xbox", "set": { "Input/button_prompts": "xbox" } },
+        { "label": "Nintendo", "set": { "Input/button_prompts": "nintendo" } }
+      ],
+      "defaults": { "Input/button_prompts": "auto" }
+    },
+    {
+      "id": "vibration",
+      "label": "Controller vibration",
+      "group": "Controls",
+      "help": "Rumble intensity percentage for SDL3 and XInput controllers.",
+      "slider": {
+        "key": "Input/VibrationStrength",
+        "min": 0,
+        "max": 100,
+        "step": 5,
+        "format": "%d"
+      },
+      "defaults": { "Input/VibrationStrength": "80" }
+    },
+    {
+      "id": "motion",
+      "label": "Sixaxis mode",
+      "group": "Controls",
+      "help": "How Bakugan ball steering reads motion input.",
+      "choices": [
+        { "label": "Hybrid (Gyro + Right stick)", "set": { "Input/Motion": "0" } },
+        { "label": "Sensors only", "set": { "Input/Motion": "1" } },
+        { "label": "Right stick only", "set": { "Input/Motion": "2" } }
+      ],
+      "defaults": { "Input/Motion": "0" }
+    },
+    {
+      "id": "sixaxis_profile",
+      "label": "Sixaxis sensitivity profile",
+      "group": "Controls",
+      "help": "Tuning preset for Sixaxis steering responsiveness and smoothing.",
+      "choices": [
+        { "label": "Smooth", "set": { "Input/SixaxisProfile": "0" } },
+        { "label": "Standard", "set": { "Input/SixaxisProfile": "1" } },
+        { "label": "Fast", "set": { "Input/SixaxisProfile": "2" } }
+      ],
+      "defaults": { "Input/SixaxisProfile": "1" }
+    },
+    {
+      "id": "mouse_look",
+      "label": "Mouse Sixaxis steering",
+      "group": "Controls",
+      "advanced": true,
+      "help": "Hold right mouse button to steer Sixaxis motion with the mouse.",
+      "choices": [
+        { "label": "On", "set": { "Input/MouseLook": "1" } },
+        { "label": "Off", "set": { "Input/MouseLook": "0" } }
+      ],
+      "defaults": { "Input/MouseLook": "1" }
+    },
+    {
+      "id": "mouse_left_cross",
+      "label": "Left click acts as Cross",
+      "group": "Controls",
+      "advanced": true,
+      "help": "Maps the left mouse button to the Cross (confirm/action) button.",
+      "choices": [
+        { "label": "On", "set": { "Input/MouseLeftCross": "1" } },
+        { "label": "Off", "set": { "Input/MouseLeftCross": "0" } }
+      ],
+      "defaults": { "Input/MouseLeftCross": "1" }
+    }
+  ],
+  "actions": [
+    {
+      "id": "saves",
+      "label": "Saves",
+      "help": "Your Bakugan: Battle Brawlers save data.",
+      "open": "saves"
+    },
+    {
+      "id": "cache",
+      "label": "Shader cache",
+      "help": "Compiled shaders stored so battles do not stutter. Clear only if graphics look wrong after an update.",
+      "clear": "cache/shadercache"
+    }
+  ]
+}
