@@ -18,8 +18,12 @@
 
 using Microsoft::WRL::ComPtr;
 namespace {
-constexpr u32 OUTPUT_FRAMES = 2;
-constexpr u32 HUDLESS_DESCRIPTOR_BASE = 6;
+constexpr u32 OUTPUT_FRAMES = 3;
+constexpr u32 INTERMEDIATE_DESCRIPTOR = OUTPUT_FRAMES;
+constexpr u32 SMAA_EDGES_DESCRIPTOR = INTERMEDIATE_DESCRIPTOR + 1;
+constexpr u32 SMAA_WEIGHTS_DESCRIPTOR = SMAA_EDGES_DESCRIPTOR + 1;
+constexpr u32 SMAA_COLOR_DESCRIPTOR = SMAA_WEIGHTS_DESCRIPTOR + 1;
+constexpr u32 HUDLESS_DESCRIPTOR_BASE = SMAA_COLOR_DESCRIPTOR + 1;
 struct fsr_output {
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12RootSignature> root;
@@ -275,11 +279,11 @@ int initialize(void*, void* device, void*, u32 input_width, u32 input_height,
     output.srv_step = output.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     output.rtv_step = output.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     if (output.aa_enabled) {
-        if (!create_rt_2d(input_width, input_height, DXGI_FORMAT_R8G8_UNORM, 3, output.smaa_edges, "SMAA edges") ||
-            !create_rt_2d(input_width, input_height, DXGI_FORMAT_R8G8B8A8_UNORM, 4, output.smaa_weights, "SMAA weights"))
+        if (!create_rt_2d(input_width, input_height, DXGI_FORMAT_R8G8_UNORM, SMAA_EDGES_DESCRIPTOR, output.smaa_edges, "SMAA edges") ||
+            !create_rt_2d(input_width, input_height, DXGI_FORMAT_R8G8B8A8_UNORM, SMAA_WEIGHTS_DESCRIPTOR, output.smaa_weights, "SMAA weights"))
             return -1;
         if (output.fsr_enabled &&
-            !create_rt_2d(input_width, input_height, DXGI_FORMAT_R8G8B8A8_UNORM, 5, output.smaa_color, "SMAA color"))
+            !create_rt_2d(input_width, input_height, DXGI_FORMAT_R8G8B8A8_UNORM, SMAA_COLOR_DESCRIPTOR, output.smaa_color, "SMAA color"))
             return -1;
     }
     return resize(nullptr, output_width, output_height);
@@ -325,7 +329,7 @@ int record_output(void* command_list, void* input, void* destination, u32 frame,
         set_viewport(list, {0, 0, output.input_width, output.input_height});
 
         transition(list, output.smaa_edges.Get(), output.smaa_edges_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        auto rtv = cpu_handle(output.rtv_heap.Get(), output.rtv_step, 3);
+        auto rtv = cpu_handle(output.rtv_heap.Get(), output.rtv_step, SMAA_EDGES_DESCRIPTOR);
         list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
         list->SetPipelineState(output.smaa_edge.Get());
         list->SetGraphicsRootDescriptorTable(0, gpu_handle(descriptor));
@@ -334,10 +338,10 @@ int record_output(void* command_list, void* input, void* destination, u32 frame,
         output.smaa_edges_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 
         transition(list, output.smaa_weights.Get(), output.smaa_weights_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        rtv = cpu_handle(output.rtv_heap.Get(), output.rtv_step, 4);
+        rtv = cpu_handle(output.rtv_heap.Get(), output.rtv_step, SMAA_WEIGHTS_DESCRIPTOR);
         list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
         list->SetPipelineState(output.smaa_weight.Get());
-        list->SetGraphicsRootDescriptorTable(0, gpu_handle(3));
+        list->SetGraphicsRootDescriptorTable(0, gpu_handle(SMAA_EDGES_DESCRIPTOR));
         list->DrawInstanced(3, 1, 0, 0);
         transition(list, output.smaa_weights.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         output.smaa_weights_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -347,11 +351,11 @@ int record_output(void* command_list, void* input, void* destination, u32 frame,
                                         output.input_width, output.input_height, 0, 0};
             list->SetGraphicsRoot32BitConstants(2, 6, native_view, 20);
             transition(list, output.smaa_color.Get(), output.smaa_color_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
-            rtv = cpu_handle(output.rtv_heap.Get(), output.rtv_step, 5);
+            rtv = cpu_handle(output.rtv_heap.Get(), output.rtv_step, SMAA_COLOR_DESCRIPTOR);
             list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
             list->SetPipelineState(output.smaa_blend.Get());
             list->SetGraphicsRootDescriptorTable(0, gpu_handle(descriptor));
-            list->SetGraphicsRootDescriptorTable(1, gpu_handle(4));
+            list->SetGraphicsRootDescriptorTable(1, gpu_handle(SMAA_WEIGHTS_DESCRIPTOR));
             list->DrawInstanced(3, 1, 0, 0);
             transition(list, output.smaa_color.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             output.smaa_color_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -362,10 +366,10 @@ int record_output(void* command_list, void* input, void* destination, u32 frame,
     if (output.fsr_active) {
         set_viewport(list, {0, 0, output.content.width, output.content.height});
         transition(list, output.intermediate.Get(), output.intermediate_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        const auto intermediate = cpu_handle(output.rtv_heap.Get(), output.rtv_step, 2);
+        const auto intermediate = cpu_handle(output.rtv_heap.Get(), output.rtv_step, INTERMEDIATE_DESCRIPTOR);
         list->OMSetRenderTargets(1, &intermediate, FALSE, nullptr);
         list->SetPipelineState(output.easu.Get());
-        list->SetGraphicsRootDescriptorTable(0, gpu_handle(output.aa_enabled ? 5 : descriptor));
+        list->SetGraphicsRootDescriptorTable(0, gpu_handle(output.aa_enabled ? SMAA_COLOR_DESCRIPTOR : descriptor));
         list->DrawInstanced(3, 1, 0, 0);
         transition(list, output.intermediate.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         output.intermediate_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -381,11 +385,11 @@ int record_output(void* command_list, void* input, void* destination, u32 frame,
     list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
     if (output.fsr_active) {
         list->SetPipelineState(output.rcas.Get());
-        list->SetGraphicsRootDescriptorTable(0, gpu_handle(2));
+        list->SetGraphicsRootDescriptorTable(0, gpu_handle(INTERMEDIATE_DESCRIPTOR));
     } else {
         list->SetPipelineState(output.aa_enabled ? output.smaa_blend.Get() : output.copy.Get());
         list->SetGraphicsRootDescriptorTable(0, gpu_handle(descriptor));
-        if (output.aa_enabled) list->SetGraphicsRootDescriptorTable(1, gpu_handle(4));
+        if (output.aa_enabled) list->SetGraphicsRootDescriptorTable(1, gpu_handle(SMAA_WEIGHTS_DESCRIPTOR));
     }
     list->DrawInstanced(3, 1, 0, 0);
     transition(list, source, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
@@ -406,7 +410,7 @@ int resize(void*, u32 width, u32 height) {
                          content.height >= output.input_height;
     if (use_fsr && (!output.intermediate || content.width != output.content.width ||
                    content.height != output.content.height)) {
-        if (!create_rt_2d(content.width, content.height, DXGI_FORMAT_R8G8B8A8_UNORM, 2,
+        if (!create_rt_2d(content.width, content.height, DXGI_FORMAT_R8G8B8A8_UNORM, INTERMEDIATE_DESCRIPTOR,
                           output.intermediate, "EASU target"))
             return -1;
         output.intermediate_state = D3D12_RESOURCE_STATE_COMMON;

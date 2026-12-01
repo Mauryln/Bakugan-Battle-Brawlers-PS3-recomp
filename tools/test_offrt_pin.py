@@ -38,7 +38,8 @@ def main():
     m_alias = re.search(r"^static int off_rt_alias_find\([^\n]*\n\{.*?^\}", src, re.M | re.S)
     m_get = re.search(r"^static int off_rt_get\([^\n]*\n\{.*?^\}", src, re.M | re.S)
     m_pre = re.search(
-        r"    /\* Render-to-texture pre-pass:.*?(?=\n\s*int pack_parallel = vp_pack_workers_active\(\);)",
+        r"    /\* Render-to-texture pre-pass:.*?(?=\n    for \(int _i = 0; _i < MAX_OFF_RTS; _i\+\+\) \{\n"
+        r"        const OffRT\* r = &s_d3d.off_rt\[_i\];)",
         src, re.S,
     )
     if not all((alias_decl, tick_decl, m_find, m_alias, m_get, m_pre)):

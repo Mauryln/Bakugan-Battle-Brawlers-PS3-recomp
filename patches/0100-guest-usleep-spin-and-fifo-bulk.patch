@@ -1,0 +1,821 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5fd9b40..150c367 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -413,6 +413,14 @@ if(PS3RECOMP_BUILD_TESTS)
+         add_executable(test_guest_perf tests/test_guest_perf.c)
+         target_include_directories(test_guest_perf PRIVATE include)
+         add_test(NAME guest_perf COMMAND test_guest_perf)
++        add_executable(test_usleep_qpc tests/test_usleep_qpc.c)
++        add_test(NAME usleep_qpc COMMAND test_usleep_qpc)
++
++        add_executable(test_gcm_bulk tests/test_gcm_bulk.c runtime/host/host_stubs.c)
++        target_link_libraries(test_gcm_bulk PRIVATE ps3recomp_runtime)
++        target_include_directories(test_gcm_bulk PRIVATE libs/video)
++        set_target_properties(test_gcm_bulk PROPERTIES LINKER_LANGUAGE CXX)
++        add_test(NAME gcm_bulk COMMAND test_gcm_bulk)
+     endif()
+     # PS3_LOG_FIRST, the saturating counter behind the "first n times" log lines.
+     add_executable(test_log_first tests/test_log_first.c)
+diff --git a/include/ps3emu/guest_perf.h b/include/ps3emu/guest_perf.h
+index 19cc1f4..724c7c5 100644
+--- a/include/ps3emu/guest_perf.h
++++ b/include/ps3emu/guest_perf.h
+@@ -9,6 +9,10 @@ extern "C" {
+ enum ps3_gp_work { PS3_GP_FIFO, PS3_GP_VFETCH, PS3_GP_BLIT, PS3_GP_TEX, PS3_GP_RENDER };
+ enum ps3_gp_wait { PS3_GP_SPU_WAIT, PS3_GP_SLEEP };
+ 
++/* FIFO tags above the 16-bit method address space. */
++enum { PS3_GP_FIFO_LOCK = 0x10000, PS3_GP_FIFO_FLIP, PS3_GP_FIFO_WALKER };
++typedef struct { uint64_t start, excluded; } ps3_gp_fifo_span;
++
+ typedef struct ps3_guest_perf_times {
+     double ppu_ms, fifo_other_ms, tex_ms, blit_ms, spu_wait_ms, spu_main_ms, sleep_ms;
+ } ps3_guest_perf_times;
+@@ -16,7 +20,8 @@ typedef struct ps3_guest_perf_times {
+ typedef struct ps3_guest_perf_sample {
+     double admit_ms, dt_ms, guest_ms;
+     ps3_guest_perf_times elapsed, cumulative;
+-    uint32_t flip;
++    uint32_t flip, fifo_top_method;
++    uint64_t fifo_words;
+ } ps3_guest_perf_sample;
+ 
+ #ifdef _WIN32
+@@ -31,6 +36,19 @@ uint64_t ps3_gp_work_begin(enum ps3_gp_work work);
+ void ps3_gp_work_end(enum ps3_gp_work work, uint64_t start);
+ int ps3_gp_wait_begin(enum ps3_gp_wait wait);
+ void ps3_gp_wait_end(enum ps3_gp_wait wait);
++extern int ps3_gp_fifo_trace;
++ps3_gp_fifo_span ps3_gp_fifo_mark(void);
++void ps3_gp_fifo_account(ps3_gp_fifo_span span, uint32_t method, uint32_t words);
++static inline ps3_gp_fifo_span ps3_gp_fifo_begin(void)
++{
++    if (ps3_gp_fifo_trace) return ps3_gp_fifo_mark();
++    const ps3_gp_fifo_span empty = {0, 0};
++    return empty;
++}
++static inline void ps3_gp_fifo_end(ps3_gp_fifo_span span, uint32_t method, uint32_t words)
++{
++    if (span.start) ps3_gp_fifo_account(span, method, words);
++}
+ static inline uint64_t ps3_gp_begin(enum ps3_gp_work work)
+ {
+     return ps3_guest_perf_enabled ? ps3_gp_work_begin(work) : 0;
+@@ -52,6 +70,9 @@ static inline void ps3_gp_boundary(uint32_t flip)
+     if (ps3_guest_perf_enabled) ps3_gp_record_flip(flip);
+ }
+ #else
++static inline ps3_gp_fifo_span ps3_gp_fifo_begin(void) { return (ps3_gp_fifo_span){0, 0}; }
++static inline void ps3_gp_fifo_end(ps3_gp_fifo_span span, uint32_t method, uint32_t words)
++{ (void)span; (void)method; (void)words; }
+ static inline uint64_t ps3_gp_begin(enum ps3_gp_work work) { (void)work; return 0; }
+ static inline void ps3_gp_end(enum ps3_gp_work work, uint64_t start) { (void)work; (void)start; }
+ static inline int ps3_gp_begin_wait(enum ps3_gp_wait wait) { (void)wait; return 0; }
+diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
+index ba24a08..3c05aca 100644
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -1408,6 +1408,8 @@ static void nv3089_blit(void)
+ }
+ 
+ 
++static int s_inline_samples;
++
+ static void gcm_2d_method(u32 subch, u32 method, u32 data)
+ {
+     /* GCM2D_TRACE=1: histogram of (subchannel, method) actually seen. The
+@@ -1481,8 +1483,7 @@ static void gcm_2d_method(u32 subch, u32 method, u32 data)
+             u32 dst_pitch = s_gcm2d.pitch >> 16;
+             int local = (s_gcm2d.dst_dma != 0xFEED0001u);
+             u32 base = cellGcmResolveLocated(local, s_gcm2d.dst_offset);
+-            { static int _it = 0;
+-              if (PS3_LOG_FIRST(_it, 6))
++            { if (PS3_LOG_FIRST(s_inline_samples, 6))
+                   printf("[GCM2D] inline write dst=0x%08X (off=0x%X dma=0x%X pt=%u,%u pitch=%u) = 0x%08X\n",
+                          base + py * dst_pitch + px * 4, s_gcm2d.dst_offset,
+                          s_gcm2d.dst_dma, px, py, dst_pitch, data); }
+@@ -1936,7 +1937,9 @@ void cellGcm_rsx_process_fifo(void)
+ {
+     const uint64_t fifo_start = ps3_gp_begin(PS3_GP_FIFO);
+     const uint64_t ft_t0 = PS3_FT_ON() ? ps3_ft_now() : 0;
++    const ps3_gp_fifo_span lock_span = ps3_gp_fifo_begin();
+     AcquireSRWLockExclusive(&s_gcm_fifo_lock);
++    ps3_gp_fifo_end(lock_span, PS3_GP_FIFO_LOCK, 0);
+     gcm_rsx_process_fifo_unlocked();
+     ReleaseSRWLockExclusive(&s_gcm_fifo_lock);
+     ps3_gp_end(PS3_GP_FIFO, fifo_start);
+@@ -1947,6 +1950,56 @@ void cellGcm_rsx_process_fifo(void)
+     }
+ }
+ 
++/* Plain, contiguous guest RAM only. The scalar VM accessors still own
++ * MMIO, diagnostic watches, malformed ranges and wrapped FIFO segments. */
++static int gcm_bulk_ram(u32 ea, u32 bytes)
++{
++    const u64 end = (u64)ea + bytes;
++    return ea >= 0x10000u && !(ea & 3u) && end <= 0xE0000000ull &&
++           (!ppu_vm_size || end <= ppu_vm_size) &&
++           (end <= GCM_CONTROL_GUEST_ADDR || ea >= GCM_CONTROL_GUEST_ADDR + 0x1000u);
++}
++
++static int gcm_fifo_bulk(rsx_state* state, u32 subch, u32 method, u32 src, u32 count)
++{
++    extern u8* vm_base;
++    const int constants = subch == 0 && method >= NV4097_SET_TRANSFORM_CONSTANT_LOAD &&
++        method < NV4097_SET_TRANSFORM_CONSTANT + NV4097_SET_TRANSFORM_CONSTANT_DWORDS * 4;
++    const int inline_data = (subch == 4 || subch == 5) && method >= 0x0400u &&
++        method <= 0x07FCu && count <= (0x0800u - method) / 4;
++    if ((!constants && !inline_data) || !vm_base || !gcm_bulk_ram(src, count * 4))
++        return 0;
++
++    static int scalar = -1;
++    if (scalar < 0) {
++        static const char* const watches[] = {
++            "GCM_VAL_WATCH", "GCM_SUBCH_GATE", "GCM_METHOD_HIST", "GCM2D_TRACE",
++            "RSX_LIVE_FEED_DBG", "PPU_RWATCH", "PPU_WWATCH", "PPU_FORCE_READ_ADDR",
++            "PPU_RVAL", "PPU_WVAL", "YDKJ_RWATCH", "PPU_HOTMAP", "PPU_HOTREAD",
++            "PPU_SPINBT", "PT"
++        };
++        scalar = rsx_live_draw_enabled() || rsx_draw_engine_enabled();
++        for (unsigned i = 0; i < sizeof watches / sizeof watches[0] && !scalar; ++i)
++            scalar = getenv(watches[i]) != NULL;
++    }
++    if (scalar) return 0;
++    if (constants) return rsx_write_transform_constants_be(state, method, vm_base + src, count);
++
++    /* NV308A COLOR words land verbatim in guest memory. Preserve the initial
++     * six diagnostic words, and scalar ordering for self-overlapping writes. */
++    if (s_inline_samples < 6) return 0;
++    const u32 bytes = count * 4;
++    const u32 base = cellGcmResolveLocated(s_gcm2d.dst_dma != 0xFEED0001u, s_gcm2d.dst_offset);
++    const u32 x = (s_gcm2d.point & 0xFFFFu) + (method - 0x0400u) / 4;
++    const u32 y = s_gcm2d.point >> 16;
++    const u64 dst = (u64)base + (u64)y * (s_gcm2d.pitch >> 16) + x * 4u;
++    if (dst > UINT32_MAX || !gcm_bulk_ram((u32)dst, bytes) ||
++        (dst < (u64)src + bytes && (u64)src < dst + bytes))
++        return 0;
++    gcm_row_copy((u32)dst, src, bytes);
++    return 1;
++}
++
+ /* GCM_GET_EQ_PUT=1: see where get is published at the end of a pass. */
+ static int gcm_get_eq_put(void)
+ {
+@@ -2142,6 +2195,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+         u32 type = w >> 29;
+ 
+         if ((w & 0xFFFF0000u) == 0xFEAD0000u) {
++            const ps3_gp_fifo_span flip_span = ps3_gp_fifo_begin();
+             /* lv1 driver flip: statically-linked libgcm cellGcmSetFlip writes
+              * this word into the FIFO instead of calling any import. Fire the
+              * flip (status/count/handler) and STOP this drain so the ticker's
+@@ -2190,6 +2244,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+              * 3 MB ring at boot, wraps, and a walker stopping at every flip
+              * then crawled ~1 KB a tick while the title wrote over the
+              * commands ahead of it. */
++            ps3_gp_fifo_end(flip_span, PS3_GP_FIFO_FLIP, 0);
+             if (gcm_fifo_stop_at_flip(gcm_fifo_backlog(put, s_fifo_getoff)))
+                 { why = "flip"; break; }
+             continue;
+@@ -2291,6 +2346,14 @@ static void gcm_rsx_process_fifo_unlocked(void)
+                                   k << 2, hist[k], tot[k], 10);
+                   }
+               } }
++            const ps3_gp_fifo_span method_span = count ? ps3_gp_fifo_begin() : (ps3_gp_fifo_span){0, 0};
++            const u32 raw_method = (subch << 13) | method;
++            if (type == 0 && count > 1 && base_ea && start_io > s_fifo_getoff && end_io >= start_io &&
++                end_io < put && gcm_fifo_bulk(&s_state, subch, method, base_ea, count)) {
++                ps3_gp_fifo_end(method_span, raw_method, count);
++                s_fifo_getoff += 4 + count * 4;
++                continue;
++            }
+             /* NV406E semaphore: OFFSET(0x64) / ACQUIRE(0x68) / RELEASE(0x6C).
+              *
+              * These were falling through to rsx_process_method as "unknown method" --
+@@ -2305,7 +2368,8 @@ static void gcm_rsx_process_fifo_unlocked(void)
+              * cellGcmGetLabelAddress hands out. */
+             if (subch == 0 && (method == 0x64u || method == 0x68u || method == 0x6Cu)) {
+                 int sem_blocked = 0;
+-                for (u32 i = 0; i < count; i++) {
++                u32 i = 0;
++                for (; i < count; i++) {
+                     u32 dea = base_ea ? (base_ea + (i << 2)) : gcm_io2ea(s_fifo_getoff + 4 + i * 4);
+                     if (!dea) break;
+                     u32 m = (type == 0) ? method + i * 4 : method;
+@@ -2366,11 +2430,13 @@ static void gcm_rsx_process_fifo_unlocked(void)
+             }
+         }
+                 }
++                ps3_gp_fifo_end(method_span, raw_method, i + (sem_blocked != 0));
+                 if (sem_blocked) { s_sema_blocked_pass = 1; break; }
+                 s_fifo_getoff += 4 + count * 4;
+                 continue;
+             }
+-            for (u32 i = 0; i < count; i++) {
++            u32 i = 0;
++            for (; i < count; i++) {
+                 u32 dea = base_ea ? (base_ea + (i << 2)) : gcm_io2ea(s_fifo_getoff + 4 + i * 4);
+                 if (!dea) break;
+                 u32 m = (type == 0) ? method + i * 4 : method;
+@@ -2554,6 +2620,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+                     gcm_2d_method(subch, m, vm_read32(dea));
+                 }
+             }
++            ps3_gp_fifo_end(method_span, raw_method, i);
+             s_fifo_getoff += 4 + count * 4;
+             continue;
+         }
+@@ -2747,7 +2814,9 @@ static void gcm_rsx_process_fifo_unlocked(void)
+      * If the overflow survives this, `get` is not what it consults. */
+     vm_write32(GCM_CONTROL_GUEST_ADDR + 4, gcm_get_eq_put() ? put : s_fifo_getoff);
+ 
++    const ps3_gp_fifo_span ref_span = ps3_gp_fifo_begin();
+     AcquireSRWLockExclusive(&s_ref_pub_lock);                           /* ref */
++    ps3_gp_fifo_end(ref_span, PS3_GP_FIFO_LOCK, 0);
+     gcm_ref_publish_one();
+     ReleaseSRWLockExclusive(&s_ref_pub_lock);
+ }
+diff --git a/libs/video/rsx_commands.c b/libs/video/rsx_commands.c
+index 93959a0..57baf70 100644
+--- a/libs/video/rsx_commands.c
++++ b/libs/video/rsx_commands.c
+@@ -980,6 +980,73 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
+     return -1;
+ }
+ 
++/* Aligned, incrementing data from the GCM IO ring. Keep the exact scalar
++ * dirty range and generation increment, including unchanged float bit patterns. */
++int rsx_write_transform_constants_be(rsx_state* state, u32 method, const u8* words, u32 count)
++{
++    const int has_load = method == NV4097_SET_TRANSFORM_CONSTANT_LOAD;
++    const u32 first = has_load ? 0 : (method - NV4097_SET_TRANSFORM_CONSTANT) / 4;
++    if ((method & 3u) || first >= NV4097_SET_TRANSFORM_CONSTANT_DWORDS || count <= (u32)has_load ||
++        count - has_load > NV4097_SET_TRANSFORM_CONSTANT_DWORDS - first)
++        return 0;
++
++    static int scalar = -1;
++    if (scalar < 0) scalar = getenv("TCONST_DBG") || getenv("SEQ_DBG");
++    if (scalar) return 0;
++    u32 load = state->transform_constant_load;
++    if (has_load) {
++        memcpy(&load, words, sizeof load);
++        load = __builtin_bswap32(load);
++    }
++    /* Keep the scalar u32 wrap behavior for out-of-range LOAD values. */
++    if (load > UINT32_MAX - (NV4097_SET_TRANSFORM_CONSTANT_DWORDS / 4 - 1))
++        return 0;
++    if (has_load) {
++        rsx_process_method(state, NV4097_SET_TRANSFORM_CONSTANT_LOAD, load);
++        words += sizeof(u32);
++        --count;
++    }
++    if (load >= RSX_MAX_VERTEX_CONSTANTS) return 1;
++    const u32 first_lane = load * 4 + first;
++    const u32 limit = RSX_MAX_VERTEX_CONSTANTS * 4;
++    if (first_lane >= limit) return 1;
++    if (count > limit - first_lane) count = limit - first_lane;
++
++    u32 converted[NV4097_SET_TRANSFORM_CONSTANT_DWORDS];
++    for (u32 i = 0; i < count; ++i) {
++        u32 be;
++        memcpy(&be, words + i * sizeof(u32), sizeof be);
++        converted[i] = __builtin_bswap32(be);
++    }
++    u8* dst = (u8*)state->vertex_constants + first_lane * sizeof(u32);
++    u32 changed = 0, lo = count, hi = 0;
++    for (u32 i = 0; i < count; ++i) {
++        u32 old;
++        memcpy(&old, dst + i * sizeof(u32), sizeof old);
++        if (old != converted[i]) {
++            if (!changed) lo = i;
++            hi = i;
++            ++changed;
++        }
++    }
++    if (changed) {
++        memcpy(dst, converted, count * sizeof(u32));
++        lo = (first_lane + lo) / 4;
++        hi = (first_lane + hi) / 4;
++        if (!state->vertex_constants_dirty) {
++            state->vertex_constants_dirty_base = state->vertex_constants_gen;
++            state->vertex_constants_lo = lo;
++            state->vertex_constants_hi = hi;
++            state->vertex_constants_dirty = 1;
++        } else {
++            if (lo < state->vertex_constants_lo) state->vertex_constants_lo = lo;
++            if (hi > state->vertex_constants_hi) state->vertex_constants_hi = hi;
++        }
++        state->vertex_constants_gen += changed;
++    }
++    return 1;
++}
++
+ /* ---------------------------------------------------------------------------
+  * Command buffer parsing
+  * -----------------------------------------------------------------------*/
+diff --git a/libs/video/rsx_commands.h b/libs/video/rsx_commands.h
+index 80eba60..62d6dc8 100644
+--- a/libs/video/rsx_commands.h
++++ b/libs/video/rsx_commands.h
+@@ -407,6 +407,7 @@ void rsx_state_init(rsx_state* state);
+  * data:   32-bit value to write
+  * Returns 0 on success, -1 if method is unrecognized. */
+ int rsx_process_method(rsx_state* state, u32 method, u32 data);
++int rsx_write_transform_constants_be(rsx_state* state, u32 method, const u8* words, u32 count);
+ 
+ /* Process a command buffer segment.
+  * buf:  pointer to command buffer data (host memory)
+diff --git a/runtime/diag/guest_perf.c b/runtime/diag/guest_perf.c
+index 1747ad0..e7146b7 100644
+--- a/runtime/diag/guest_perf.c
++++ b/runtime/diag/guest_perf.c
+@@ -6,7 +6,8 @@
+ 
+ enum { PERF_BLOCK = 20, FLIP_HISTORY = 8 };
+ int ps3_guest_perf_enabled;
+-static int perf, trace;
++static int perf;
++int ps3_gp_fifo_trace;
+ static double ticks_to_ms;
+ static HANDLE main_ppu;
+ static _Thread_local int is_main_ppu;
+@@ -43,12 +44,63 @@ static uint64_t qpc(void)
+     return (uint64_t)now.QuadPart;
+ }
+ 
++/* One writer, frame_clock. Generation stamps clear the per-flip histogram
++ * in O(1). The raw 16-bit FIFO method includes the subchannel. */
++typedef struct { uint64_t ticks, words, epoch; } FifoBucket;
++static FifoBucket fifo_buckets[0x4000 + 3];
++static uint64_t fifo_epoch = 1, fifo_accounted;
++static uint32_t fifo_top;
++
++static uint64_t fifo_excluded_ticks(void)
++{
++    return totals.vfetch + totals.blit + totals.fifo_render;
++}
++
++ps3_gp_fifo_span ps3_gp_fifo_mark(void)
++{
++    return (ps3_gp_fifo_span){qpc(), fifo_excluded_ticks()};
++}
++
++void ps3_gp_fifo_account(ps3_gp_fifo_span span, uint32_t method, uint32_t words)
++{
++    const uint64_t elapsed = qpc() - span.start;
++    const uint64_t excluded = fifo_excluded_ticks() - span.excluded;
++    if (elapsed <= excluded) return;
++    const uint32_t index = method < PS3_GP_FIFO_LOCK ? method / 4 :
++        0x4000u + method - PS3_GP_FIFO_LOCK;
++    FifoBucket* bucket = &fifo_buckets[index];
++    if (bucket->epoch != fifo_epoch) *bucket = (FifoBucket){.epoch = fifo_epoch};
++    bucket->ticks += elapsed - excluded;
++    bucket->words += words;
++    fifo_accounted += elapsed - excluded;
++    if (fifo_buckets[fifo_top].epoch != fifo_epoch || bucket->ticks > fifo_buckets[fifo_top].ticks)
++        fifo_top = index;
++}
++
++static void fifo_sample_top(ps3_guest_perf_sample* sample)
++{
++    if (sample->elapsed.fifo_other_ms > 5.0) {
++        const double residual_ms = sample->elapsed.fifo_other_ms - sample->elapsed.blit_ms;
++        const double walker_ms = residual_ms - (double)fifo_accounted * ticks_to_ms;
++        const FifoBucket* bucket = &fifo_buckets[fifo_top];
++        if (bucket->epoch != fifo_epoch || walker_ms > (double)bucket->ticks * ticks_to_ms) {
++            sample->fifo_top_method = PS3_GP_FIFO_WALKER;
++        } else {
++            sample->fifo_top_method = fifo_top < 0x4000u ? fifo_top * 4 :
++                PS3_GP_FIFO_LOCK + fifo_top - 0x4000u;
++            sample->fifo_words = bucket->words;
++        }
++    }
++    ++fifo_epoch;
++    fifo_accounted = 0;
++}
++
+ void ps3_guest_perf_init(void)
+ {
+     const char* value = getenv("PERF");
+     perf = value && atoi(value) != 0;
+     value = getenv("RSX_STALL_TRACE");
+-    trace = value && atoi(value) != 0;
++    const int trace = value && atoi(value) != 0;
+     if (!perf && !trace) return;
+     LARGE_INTEGER freq;
+     if (!QueryPerformanceFrequency(&freq)) return;
+@@ -57,6 +109,7 @@ void ps3_guest_perf_init(void)
+     if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(),
+                          &main_ppu, THREAD_QUERY_LIMITED_INFORMATION, FALSE, 0))
+         fprintf(stderr, "[PERF guest] main PPU CPU counter unavailable\n");
++    ps3_gp_fifo_trace = trace;
+     ps3_guest_perf_enabled = 1;
+ }
+ 
+@@ -194,6 +247,7 @@ void ps3_gp_sample_flip(uint32_t flip, ps3_guest_perf_sample* sample)
+             - (double)(totals.render - previous_totals.render) * ticks_to_ms
+             - (totals.present_wait_ms - previous_totals.present_wait_ms);
+     }
++    if (ps3_gp_fifo_trace) fifo_sample_top(sample);
+     cumulative.ppu_ms += sample->elapsed.ppu_ms;
+     cumulative.fifo_other_ms += sample->elapsed.fifo_other_ms;
+     cumulative.tex_ms += sample->elapsed.tex_ms;
+@@ -217,13 +271,18 @@ void ps3_gp_present(const ps3_guest_perf_sample* sample, double end_ms)
+     /* An increase in flip-to-Present latency is host-side delay. The first
+      * gate also removes producer rendering and slot backpressure paid before
+      * admitting the flip, even when they delayed its FIFO marker. */
+-    if (trace && prev_end && sample->dt_ms > 45.0 && sample->guest_ms > 45.0 &&
+-        end_ms - prev_end - positive(latency - prev_latency) > 45.0) {
++    const double spike_ms = 34.5;
++    if (ps3_gp_fifo_trace && prev_end && sample->dt_ms > spike_ms && sample->guest_ms > spike_ms &&
++        end_ms - prev_end - positive(latency - prev_latency) > spike_ms) {
++        char fifo_detail[96] = "";
++        if (elapsed.fifo_other_ms > 5.0 && (sample->fifo_top_method || sample->fifo_words))
++            snprintf(fifo_detail, sizeof fifo_detail, " fifo_top_method=0x%X fifo_words=%llu",
++                     sample->fifo_top_method, (unsigned long long)sample->fifo_words);
+         fprintf(stderr, "[RSX stall] qpc_end_ms=%.3f flip=%u phase=guest-spike "
+                 "dt_ms=%.3f ppu_ms=%.3f fifo_other_ms=%.3f tex_ms=%.3f blit_ms=%.3f "
+-                "spu_wait_ms=%.3f spu_main_ms=%.3f sleep_ms=%.3f\n",
++                "spu_wait_ms=%.3f spu_main_ms=%.3f sleep_ms=%.3f%s\n",
+                 end_ms, sample->flip, sample->dt_ms, elapsed.ppu_ms, elapsed.fifo_other_ms,
+-                elapsed.tex_ms, elapsed.blit_ms, elapsed.spu_wait_ms, elapsed.spu_main_ms, elapsed.sleep_ms);
++                elapsed.tex_ms, elapsed.blit_ms, elapsed.spu_wait_ms, elapsed.spu_main_ms, elapsed.sleep_ms, fifo_detail);
+     }
+     if (perf) {
+         if (!count) block_start = prev_end ? prev_end : end_ms;
+diff --git a/runtime/syscalls/sys_timer.c b/runtime/syscalls/sys_timer.c
+index 9b5e753..7af848d 100644
+--- a/runtime/syscalls/sys_timer.c
++++ b/runtime/syscalls/sys_timer.c
+@@ -14,6 +14,9 @@
+ #include <stdlib.h>
+ #include "ps3emu/guest_perf.h"
+ #include "ps3emu/log_first.h"
++#ifdef _WIN32
++#include "sys_timer_pacing.h"
++#endif
+ 
+ /* ---------------------------------------------------------------------------
+  * Globals
+@@ -224,48 +227,13 @@ int64_t sys_timer_usleep(ppu_context* ctx)
+      * slows non-cumulative frame-pacing loops that re-anchor after usleep(). */
+     if (usec > 0) {
+         ensure_qpc_init();
+-        LARGE_INTEGER qpc_start, qpc_now;
++        LARGE_INTEGER qpc_start;
+         QueryPerformanceCounter(&qpc_start);
+         const uint64_t freq = (uint64_t)s_qpc_freq.QuadPart;
+         const int64_t qpc_deadline = qpc_start.QuadPart +
+             (int64_t)((usec / 1000000ULL) * freq + ((usec % 1000000ULL) * freq) / 1000000ULL);
+         const int guest_wait = ps3_gp_begin_wait(PS3_GP_SLEEP);
+-        if (usec >= 1000) {
+-            /* The ordinary timer can round a 1ms guest poll to a scheduler tick,
+-             * especially when Windows 11 ignores timeBeginPeriod for an occluded
+-             * window. Multistream polls three times per audio job: those delays
+-             * then become ~47ms for just 10.7ms of samples. Keep a short QPC
+-             * tail so HIGH_RESOLUTION wakes slightly before the deadline. */
+-            const uint64_t tail_us = (usec > 2000ULL) ? 1500ULL : (usec / 2ULL);
+-            const uint64_t sleep_us = usec - tail_us;
+-            HANDLE timer = CreateWaitableTimerExW(NULL, NULL, 0x00000002u,
+-                                                 TIMER_ALL_ACCESS); /* HIGH_RESOLUTION, Windows 10 1803+ */
+-            if (!timer) timer = CreateWaitableTimerW(NULL, TRUE, NULL);
+-            if (timer) {
+-                const uint64_t wait_us = (sleep_us > 900000000000ULL) ? 900000000000ULL : sleep_us;
+-                LARGE_INTEGER due;
+-                due.QuadPart = -((LONGLONG)wait_us * 10); /* 100ns units, negative = relative */
+-                SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE);
+-                WaitForSingleObject(timer, INFINITE);
+-                CloseHandle(timer);
+-            } else if (sleep_us >= 1000ULL) {
+-                Sleep((DWORD)(sleep_us / 1000ULL));
+-            }
+-        }
+-        /* Finish remaining sub-millisecond fraction to the exact QPC deadline,
+-         * yielding periodically so sibling host/guest threads still make progress. */
+-        unsigned spins = 0;
+-        QueryPerformanceCounter(&qpc_now);
+-        while (qpc_now.QuadPart < qpc_deadline) {
+-            /* Yielding on every poll forces a context switch per 30 us wait --
+-             * thousands a second per thread. Spin on the pause hint and yield
+-             * only every 64th turn so sibling threads still get the core. */
+-            if ((++spins & 63u) == 0) SwitchToThread();
+-#if defined(__i386__) || defined(__x86_64__)
+-            else __builtin_ia32_pause();
+-#endif
+-            QueryPerformanceCounter(&qpc_now);
+-        }
++        wait_usleep_qpc(qpc_deadline, freq, usec >= 1000);
+         ps3_gp_end_wait(PS3_GP_SLEEP, guest_wait);
+     }
+ #else
+diff --git a/runtime/syscalls/sys_timer_pacing.h b/runtime/syscalls/sys_timer_pacing.h
+new file mode 100644
+index 0000000..65f4da3
+--- /dev/null
++++ b/runtime/syscalls/sys_timer_pacing.h
+@@ -0,0 +1,44 @@
++#ifndef PS3_SYS_TIMER_PACING_H
++#define PS3_SYS_TIMER_PACING_H
++#include <stdint.h>
++#include <windows.h>
++
++static void wait_usleep_qpc(int64_t deadline, uint64_t freq, int use_timer)
++{
++    const int64_t spin_start = deadline - (int64_t)(freq / 5000u); /* at most 200 us */
++    /* The timer signals before Windows schedules this thread again. Arm
++     * early for that wake latency and yield any slack before the QPC tail. */
++    const int64_t timer_target = spin_start - (int64_t)(freq * 550u / 1000000u);
++    LARGE_INTEGER now;
++    QueryPerformanceCounter(&now);
++    if (use_timer && now.QuadPart < timer_target) {
++        HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
++                                             TIMER_ALL_ACCESS);
++        if (!timer) timer = CreateWaitableTimerW(NULL, TRUE, NULL);
++        /* Compute the relative due time after handle creation against the
++         * original QPC deadline, including any time we were descheduled. */
++        QueryPerformanceCounter(&now);
++        if (timer && now.QuadPart < timer_target) {
++            const uint64_t remaining = (uint64_t)(timer_target - now.QuadPart);
++            const uint64_t seconds = remaining / freq;
++            const uint64_t units = seconds >= 900000 ? 9000000000000ull :
++                seconds * 10000000u + (remaining % freq) * 10000000u / freq;
++            LARGE_INTEGER due;
++            due.QuadPart = -(LONGLONG)(units ? units : 1);
++            if (SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE))
++                WaitForSingleObject(timer, INFINITE);
++        }
++        if (timer) CloseHandle(timer);
++        QueryPerformanceCounter(&now);
++    }
++    /* Short polls and early/failed timer wakes yield outside the spin tail. */
++    while (now.QuadPart < spin_start) {
++        if (!SwitchToThread()) Sleep(0);
++        QueryPerformanceCounter(&now);
++    }
++    while (now.QuadPart < deadline) {
++        YieldProcessor();
++        QueryPerformanceCounter(&now);
++    }
++}
++#endif
+diff --git a/tests/test_gcm_bulk.c b/tests/test_gcm_bulk.c
+new file mode 100644
+index 0000000..c7fb1a7
+--- /dev/null
++++ b/tests/test_gcm_bulk.c
+@@ -0,0 +1,96 @@
++/* The production walker and its static bulk path, using a game-less VM. */
++#include "../libs/video/cellGcmSys.c"
++
++#define CHECK(c) do { if (!(c)) { fprintf(stderr, "%d: %s\n", __LINE__, #c); exit(1); } } while (0)
++
++u8* vm_base;
++uint32_t g_guest_gen;
++uint32_t g_guest_page_gen[1u << 20];
++struct lv2_bt_fentry { uint64_t addr; void* func; const char* name; };
++const struct lv2_bt_fentry function_table[1] = {{0}};
++const uint64_t function_table_count = 0;
++static u32 stamped_addr, stamped_bytes, stamps;
++void ps3_guest_stamp(uint32_t ea, uint32_t bytes)
++{
++    stamped_addr = ea;
++    stamped_bytes = bytes;
++    ++stamps;
++}
++
++static void test_constants(void)
++{
++    static rsx_state scalar, bulk;
++    const u32 load = NV4097_SET_TRANSFORM_CONSTANT_LOAD;
++    const u32 first = NV4097_SET_TRANSFORM_CONSTANT;
++    const u32 data[8] = { RSX_MAX_VERTEX_CONSTANTS - 1, 0x80000000, 0, 0x7fc00003, 0x3f800000, 1, 2, 3 };
++    for (u32 i = 0; i < 8; ++i) vm_write32(0x10000 + i * 4, data[i]);
++    for (u32 pass = 0; pass < 2; ++pass) {
++        for (u32 i = 0; i < 8; ++i) rsx_process_method(&scalar, load + i * 4, data[i]);
++        CHECK(gcm_fifo_bulk(&bulk, 0, load, 0x10000, 8));
++        CHECK(!memcmp(&bulk, &scalar, sizeof bulk));
++        CHECK(bulk.vertex_constants_gen == 3);
++    }
++    CHECK(!rsx_write_transform_constants_be(&bulk, first + 31 * 4, vm_base + 0x10000, 2));
++    CHECK(!gcm_fifo_bulk(&bulk, 0, first, 0x1000, 2));
++    bulk.transform_constant_load = UINT32_MAX;
++    CHECK(!rsx_write_transform_constants_be(&bulk, first, vm_base + 0x10000, 8));
++}
++
++static void test_inline(void)
++{
++    const u32 io = 0x100000, dst_offset = 0x1000;
++    s_ea_address_table[0] = (u16)(io >> 20);
++    s_gcm2d.dst_dma = 0xFEED0001u;
++    s_gcm2d.dst_offset = dst_offset;
++    s_gcm2d.pitch = 48u << 16;
++    s_gcm2d.point = (2u << 16) | 3u;
++    const u32 src = io + 0x2000, dst = io + dst_offset + 2 * 48 + 4 * 4;
++    for (u32 i = 0; i < 8; ++i) vm_write32(src + i * 4, 0x11223300u + i);
++    CHECK(!gcm_fifo_bulk(NULL, 5, 0x0404, src, 8)); /* Initial diagnostics take the scalar path. */
++    s_inline_samples = 6;
++    CHECK(gcm_fifo_bulk(NULL, 5, 0x0404, src, 8));
++    CHECK(memcmp(vm_base + dst, vm_base + src, 32) == 0);
++    CHECK(stamps == 1 && stamped_addr == dst && stamped_bytes == 32);
++    CHECK(vm_read32(dst - 4) == 0 && vm_read32(dst + 32) == 0);
++    CHECK(!gcm_fifo_bulk(NULL, 5, 0x0404, dst - 4, 8)); /* Partial overlap. */
++    CHECK(!gcm_fifo_bulk(NULL, 5, 0x07FC, src, 2));
++    CHECK(!gcm_fifo_bulk(NULL, 5, 0x0400, ppu_vm_size - 4, 2));
++}
++
++static void test_fifo_order(void)
++{
++    const u32 io = 0x100000, get = 0x100, dst = io + 0x3000;
++    ppu_hle_inject_base = 0x180000;
++    s_gcm_syscall_mode = 1;
++    s_fifo_getoff = get;
++    s_gcm2d.dst_offset = 0x3000;
++    s_gcm2d.point = 0;
++    const u32 words[] = {
++        (4u << 18) | (5u << 13) | 0x0400u, 1, 2, 3, 4,
++        (2u << 29) | (3u << 18) | (5u << 13) | 0x0400u, 5, 6, 7,
++        (1u << 18) | (5u << 13) | 0x0410u, 8
++    };
++    for (u32 i = 0; i < sizeof words / sizeof words[0]; ++i)
++        vm_write32(io + get + i * 4, words[i]);
++    const u32 end = get + sizeof(words);
++    vm_write32(GCM_CONTROL_GUEST_ADDR, end);
++    stamps = 0;
++    cellGcm_rsx_process_fifo();
++    CHECK(vm_read32(GCM_CONTROL_GUEST_ADDR + 4) == end);
++    CHECK(stamps == 1 && stamped_addr == dst && stamped_bytes == 16);
++    CHECK(vm_read32(dst) == 7 && vm_read32(dst + 4) == 2 && vm_read32(dst + 8) == 3 &&
++          vm_read32(dst + 12) == 4 && vm_read32(dst + 16) == 8);
++}
++
++int main(void)
++{
++    ppu_vm_size = 0x200000;
++    vm_base = calloc(1, ppu_vm_size);
++    CHECK(vm_base);
++    test_constants();
++    test_inline();
++    test_fifo_order();
++    free(vm_base);
++    puts("PASS: bulk constants, dirty-generation equivalence and coherent inline RAM copy");
++    return 0;
++}
+diff --git a/tests/test_guest_perf.c b/tests/test_guest_perf.c
+index c31a31b..c2c62a1 100644
+--- a/tests/test_guest_perf.c
++++ b/tests/test_guest_perf.c
+@@ -119,19 +119,19 @@ int main(void)
+     ps3_gp_end_wait(PS3_GP_SLEEP, sleep_active);
+     tick = 178;
+     render = ps3_gp_begin(PS3_GP_RENDER);
+-    tick = 208;
++    tick = 213;
+     ps3_gp_end(PS3_GP_RENDER, render);
+     tick = 232;
+     flip(3, &sample);
+     CHECK(sample.elapsed.spu_wait_ms == 10 && sample.elapsed.sleep_ms == 10);
+-    CHECK(sample.dt_ms == 66 && sample.guest_ms == 36);
++    CHECK(sample.dt_ms == 66 && sample.guest_ms == 31);
+     ps3_gp_present(&sample, 237);
+     CHECK(spikes == 1);
+ 
+-    ps3_gp_note_present_wait(0.030);
++    ps3_gp_note_present_wait(0.035);
+     tick = 298;
+     flip(4, &sample);
+-    CHECK(sample.dt_ms == 66 && sample.guest_ms == 36);
++    CHECK(sample.dt_ms == 66 && sample.guest_ms == 31);
+     ps3_gp_present(&sample, 303);
+     CHECK(spikes == 1);
+ 
+@@ -147,6 +147,36 @@ int main(void)
+     CHECK(spikes == 1 && blocks == 1);
+     CHECK(strstr(last_message, "ppu_exec=0.020000 fifo_other=0.022000 tex_upload=0.002000"));
+     CHECK(strstr(last_message, "spu_wait=0.066000 spu_wait_main=0.066000 guest_sleep=0.018000"));
++    /* A 36 ms guest interval can present 60 ms after the previous frame.
++     * Rank by aggregate method time, excluding VFetch even in a long packet. */
++    const LONGLONG previous_flip = tick;
++    tick += 1;
++    fifo = ps3_gp_begin(PS3_GP_FIFO);
++    ps3_gp_fifo_span span = ps3_gp_fifo_begin();
++    tick += 3;
++    ps3_gp_fifo_end(span, 0x1F00, 16);
++    span = ps3_gp_fifo_begin();
++    fetch = ps3_gp_begin(PS3_GP_VFETCH);
++    tick += 8;
++    ps3_gp_end(PS3_GP_VFETCH, fetch);
++    tick += 4;
++    ps3_gp_fifo_end(span, 0x1824, 40);
++    span = ps3_gp_fifo_begin();
++    tick += 3;
++    ps3_gp_fifo_end(span, 0x1F00, 8);
++    ps3_gp_end(PS3_GP_FIFO, fifo);
++    tick = previous_flip + 36;
++    flip(22, &sample);
++    CHECK(sample.dt_ms == 36 && sample.elapsed.fifo_other_ms == 10);
++    CHECK(sample.fifo_top_method == 0x1F00 && sample.fifo_words == 24);
++    ps3_gp_present(&sample, (double)previous_flip + 65);
++    CHECK(spikes == 2 && strstr(last_message, "fifo_top_method=0x1F00 fifo_words=24"));
++
++    /* The next flip falls below the guest threshold despite a 60 ms Present interval. */
++    tick += 34;
++    flip(23, &sample);
++    ps3_gp_present(&sample, (double)previous_flip + 125);
++    CHECK(spikes == 2);
+     ps3_guest_perf_shutdown();
+     puts("PASS: guest time, open waits, host stall exclusion and 20-present aggregation");
+     return 0;
+diff --git a/tests/test_usleep_qpc.c b/tests/test_usleep_qpc.c
+new file mode 100644
+index 0000000..eee1432
+--- /dev/null
++++ b/tests/test_usleep_qpc.c
+@@ -0,0 +1,87 @@
++#include <windows.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++#define CHECK(c) do { if (!(c)) { fprintf(stderr, "%d: %s\n", __LINE__, #c); exit(1); } } while (0)
++
++enum { FREQ = 1000000 };
++static LONGLONG tick, due_us, first_spin;
++static unsigned creates, waits, yields, closes;
++static int fail_arm, early_wake_us, late_wake_us;
++
++static BOOL fake_qpc(LARGE_INTEGER* now)
++{
++    now->QuadPart = tick++;
++    return TRUE;
++}
++static HANDLE fake_create(LPSECURITY_ATTRIBUTES sa, LPCWSTR name, DWORD flags, DWORD access)
++{
++    (void)sa; (void)name; (void)access;
++    CHECK(flags == CREATE_WAITABLE_TIMER_HIGH_RESOLUTION);
++    ++creates;
++    tick += 21; /* Timer creation spends some of the original budget. */
++    return (HANDLE)1;
++}
++static BOOL fake_arm(HANDLE timer, const LARGE_INTEGER* due, LONG period, PTIMERAPCROUTINE cb,
++                     LPVOID arg, BOOL resume)
++{
++    (void)timer; (void)period; (void)cb; (void)arg; (void)resume;
++    due_us = -due->QuadPart / 10;
++    return !fail_arm;
++}
++static DWORD fake_wait(HANDLE timer, DWORD timeout)
++{
++    (void)timer; (void)timeout;
++    ++waits;
++    tick += due_us - early_wake_us + late_wake_us;
++    return WAIT_OBJECT_0;
++}
++static BOOL fake_close(HANDLE timer) { (void)timer; ++closes; return TRUE; }
++static BOOL fake_yield(void) { ++yields; tick += 5; return TRUE; }
++static void fake_sleep(DWORD ms) { (void)ms; CHECK(0); }
++static void fake_spin(void) { if (!first_spin) first_spin = tick - 1; }
++
++#define QueryPerformanceCounter fake_qpc
++#define CreateWaitableTimerExW fake_create
++#define SetWaitableTimer fake_arm
++#define WaitForSingleObject fake_wait
++#define CloseHandle fake_close
++#define SwitchToThread fake_yield
++#define Sleep fake_sleep
++#undef YieldProcessor
++#define YieldProcessor fake_spin
++#include "../runtime/syscalls/sys_timer_pacing.h"
++
++static void reset(void)
++{
++    tick = due_us = first_spin = 0;
++    creates = waits = yields = closes = 0;
++    fail_arm = early_wake_us = late_wake_us = 0;
++}
++
++int main(void)
++{
++    reset();
++    early_wake_us = 90;
++    wait_usleep_qpc(3000, FREQ, 1);
++    CHECK(creates == 1 && waits == 1 && closes == 1 && yields > 0);
++    CHECK(due_us == 2228 && first_spin >= 2800 && tick == 3001);
++
++    reset();
++    fail_arm = 1;
++    wait_usleep_qpc(1400, FREQ, 1);
++    CHECK(waits == 0 && closes == 1 && yields > 0);
++    CHECK(first_spin >= 1200 && tick == 1401);
++
++    reset();
++    wait_usleep_qpc(500, FREQ, 0);
++    CHECK(creates == 0 && yields > 0 && first_spin >= 300 && tick == 501);
++
++    reset();
++    late_wake_us = 900;
++    wait_usleep_qpc(1000, FREQ, 1);
++    CHECK(waits == 1 && yields == 0 && first_spin == 0 && tick >= 1001);
++
++    puts("PASS: QPC deadline, sub-ms yields, early/late wake and timer-arm failure");
++    return 0;
++}

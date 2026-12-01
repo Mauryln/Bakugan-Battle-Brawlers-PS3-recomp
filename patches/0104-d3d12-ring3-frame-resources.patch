@@ -1,0 +1,442 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -78,8 +78,10 @@
+  * Constants
+  * -----------------------------------------------------------------------*/
+ 
+-#define FRAME_COUNT         2   /* resource parities and frame packets */
+-#define NATIVE_SWAP_BUFFERS 3
++#define FRAME_COUNT              3   /* resource parities and frame packets */
++#define NATIVE_SWAP_BUFFERS      3
++#define NATIVE_MAX_FRAME_LATENCY 2   /* keep DXGI presentation latency capped at 2 */
++#define PROXY_SWAP_BUFFERS       2   /* FSR3 proxy swapchain depth */
+ #define MAX_VERTICES    393216  /* per-frame vertex buffer (dbgfont submits
+                                  * ~7.5k verts/frame; leave generous headroom) */
+ #define MAX_DRAWS         8192  /* Keep postprocessing/HUD after busy arena passes.
+@@ -455,6 +457,17 @@
+ } D3D12State;
+ 
+ static D3D12State s_d3d;
++
++static inline u32 frame_ring_count(void)
++{
++    return s_d3d.native_packets ? FRAME_COUNT : PROXY_SWAP_BUFFERS;
++}
++
++static inline u32 prev_frame_parity(void)
++{
++    const u32 count = frame_ring_count();
++    return ((u32)s_d3d.vp_parity + count - 1u) % count;
++}
+ static rsx_d3d12_output_pass s_output_pass;
+ static int s_output_pass_ready;
+ static rsx_d3d12_host_overlay s_host_overlay;
+@@ -1312,9 +1325,10 @@
+ 
+ static HRESULT create_frame_srv_heap(void)
+ {
++    const u32 parities = frame_ring_count();
+     D3D12_DESCRIPTOR_HEAP_DESC hd = {0};
+     hd.Type  = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+-    hd.NumDescriptors = FRAME_COUNT * SRV_HEAP_SIZE;
++    hd.NumDescriptors = parities * SRV_HEAP_SIZE;
+     hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+     HRESULT hr = s_d3d.device->lpVtbl->CreateDescriptorHeap(
+         s_d3d.device, &hd, &IID_ID3D12DescriptorHeap, (void**)&s_d3d.srv_heap);
+@@ -1325,7 +1339,7 @@
+     D3D12_GPU_DESCRIPTOR_HANDLE gpu;
+     s_d3d.srv_heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_d3d.srv_heap, &cpu);
+     s_d3d.srv_heap->lpVtbl->GetGPUDescriptorHandleForHeapStart(s_d3d.srv_heap, &gpu);
+-    for (u32 parity = 0; parity < FRAME_COUNT; ++parity) {
++    for (u32 parity = 0; parity < parities; ++parity) {
+         const u64 offset = (u64)parity * SRV_HEAP_SIZE * s_d3d.srv_inc;
+         s_d3d.srv_heap_cpu_base[parity].ptr = cpu.ptr + offset;
+         s_d3d.srv_heap_gpu_base[parity].ptr = gpu.ptr + offset;
+@@ -1336,7 +1350,7 @@
+     nv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+     nv.Texture2D.MipLevels = 1;
+     D3D12_CPU_DESCRIPTOR_HANDLE hh = cpu;
+-    for (int _i = 0; _i < FRAME_COUNT * SRV_HEAP_SIZE; _i++) {
++    for (u32 _i = 0; _i < parities * SRV_HEAP_SIZE; _i++) {
+         s_d3d.device->lpVtbl->CreateShaderResourceView(s_d3d.device, NULL, &nv, hh);
+         hh.ptr += s_d3d.srv_inc;
+     }
+@@ -1494,7 +1508,7 @@
+     sc_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+     sc_desc.SampleDesc.Count = 1;
+     sc_desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+-    sc_desc.BufferCount = FRAME_COUNT;
++    sc_desc.BufferCount = PROXY_SWAP_BUFFERS;
+     sc_desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+ 
+     IDXGISwapChain1* swap_chain1 = NULL;
+@@ -1532,7 +1546,7 @@
+         return -1;
+     }
+     if (s_d3d.native_packets) {
+-        hr = s_d3d.swap_chain->lpVtbl->SetMaximumFrameLatency(s_d3d.swap_chain, FRAME_COUNT);
++        hr = s_d3d.swap_chain->lpVtbl->SetMaximumFrameLatency(s_d3d.swap_chain, NATIVE_MAX_FRAME_LATENCY);
+         if (SUCCEEDED(hr)) hr = get_native_backbuffers();
+         if (FAILED(hr)) {
+             fprintf(stderr, "[D3D12] native swapchain setup failed (0x%08lX)\n", (unsigned long)hr);
+@@ -1540,13 +1554,14 @@
+         }
+     }
+ 
++    const u32 ring_count = frame_ring_count();
+     const char* mode = getenv("PS3_WINDOW_MODE");
+     s_d3d.fullscreen_on_activation = mode && _stricmp(mode, "fullscreen") == 0;
+     s_d3d.frame_index = s_d3d.swap_chain->lpVtbl->GetCurrentBackBufferIndex(s_d3d.swap_chain);
+ 
+     /* Create RTV descriptor heap */
+     D3D12_DESCRIPTOR_HEAP_DESC rtv_heap_desc = {0};
+-    rtv_heap_desc.NumDescriptors = FRAME_COUNT;
++    rtv_heap_desc.NumDescriptors = ring_count;
+     rtv_heap_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+     hr = s_d3d.device->lpVtbl->CreateDescriptorHeap(
+         s_d3d.device, &rtv_heap_desc, &IID_ID3D12DescriptorHeap, (void**)&s_d3d.rtv_heap);
+@@ -1559,7 +1574,7 @@
+     s_d3d.rtv_heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_d3d.rtv_heap, &s_d3d.rtv_heap_cpu_base);
+     D3D12_CPU_DESCRIPTOR_HANDLE rtv_handle = s_d3d.rtv_heap_cpu_base;
+ 
+-    for (u32 i = 0; i < FRAME_COUNT; i++) {
++    for (u32 i = 0; i < ring_count; i++) {
+         if (s_d3d.native_packets) {
+             if (s_output_pass.record) {
+                 s_d3d.output_targets[i] = create_hudless_target(s_d3d.present_width, s_d3d.present_height,
+@@ -1669,7 +1684,7 @@
+     }
+ 
+     /* Create command allocators and command list */
+-    for (u32 i = 0; i < FRAME_COUNT; i++) {
++    for (u32 i = 0; i < ring_count; i++) {
+         hr = s_d3d.device->lpVtbl->CreateCommandAllocator(
+             s_d3d.device, D3D12_COMMAND_LIST_TYPE_DIRECT,
+             &IID_ID3D12CommandAllocator, (void**)&s_d3d.cmd_allocators[i]);
+@@ -1986,7 +2001,7 @@
+         buf_desc.SampleDesc.Count = 1;
+         buf_desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+ 
+-        for (u32 parity = 0; parity < FRAME_COUNT; ++parity) {
++        for (u32 parity = 0; parity < ring_count; ++parity) {
+             hr = s_d3d.device->lpVtbl->CreateCommittedResource(
+                 s_d3d.device, &heap_props, D3D12_HEAP_FLAG_NONE,
+                 &buf_desc, D3D12_RESOURCE_STATE_GENERIC_READ, NULL,
+@@ -2067,16 +2082,15 @@
+         D3D12_RANGE nr = {0,0};
+ 
+         s_d3d.vp_vb_initial_bytes = vp_vb_start_capacity();
+-        for (u32 parity = 0; parity < FRAME_COUNT; ++parity) {
++        for (u32 parity = 0; parity < ring_count; ++parity) {
+             vp_stream_reserve(&s_d3d.vp_vb[parity], 0, s_d3d.vp_vb_initial_bytes,
+                               s_d3d.vp_vb_initial_bytes);
+             vp_stream_reserve(&s_d3d.vp_ib[parity], 0, VP_IB_INITIAL_BYTES, VP_IB_INITIAL_BYTES);
+         }
+-        fprintf(stderr, "[VP stream] start VB=%u/%u IB=%u/%u bytes by parity\n",
+-                s_d3d.vp_vb[0].capacity, s_d3d.vp_vb[1].capacity,
+-                s_d3d.vp_ib[0].capacity, s_d3d.vp_ib[1].capacity);
+-
+-        for (u32 parity = 0; parity < FRAME_COUNT; ++parity) {
++        fprintf(stderr, "[VP stream] start (%u parities) VB=%u IB=%u bytes/parity\n",
++                ring_count, s_d3d.vp_vb[0].capacity, s_d3d.vp_ib[0].capacity);
++
++        for (u32 parity = 0; parity < ring_count; ++parity) {
+             bd.Width = (u64)VP_CB_STRIDE * MAX_DRAWS;
+             /* A failure here is silent and catastrophic: vp_record_cb returns early,
+              * every draw loses its constants, and the whole scene transforms by
+@@ -2097,9 +2111,9 @@
+ 
+     }
+ 
+-    printf("[D3D12] Initialization complete (%ux%u, %u buffers, pipeline=%s)\n",
+-           width, height, s_d3d.native_packets ? NATIVE_SWAP_BUFFERS : FRAME_COUNT,
+-           s_d3d.pipeline_ready ? "ready" : "NOT ready");
++    printf("[D3D12] Initialization complete (%ux%u, %u buffers, %u parities, pipeline=%s)\n",
++           width, height, s_d3d.native_packets ? NATIVE_SWAP_BUFFERS : PROXY_SWAP_BUFFERS,
++           ring_count, s_d3d.pipeline_ready ? "ready" : "NOT ready");
+     return 0;
+ }
+ 
+@@ -2186,8 +2200,10 @@
+ 
+ static u64 latest_frame_fence(void)
+ {
+-    const u64 a = s_d3d.frame_fence_val[0], b = s_d3d.frame_fence_val[1];
+-    return a > b ? a : b;
++    u64 latest = 0;
++    for (u32 i = 0; i < FRAME_COUNT; ++i)
++        if (s_d3d.frame_fence_val[i] > latest) latest = s_d3d.frame_fence_val[i];
++    return latest;
+ }
+ 
+ /* Capture and shutdown can submit work outside the regular frame marker. */
+@@ -2392,8 +2408,9 @@
+         return;
+ 
+     wait_for_gpu();
+-    s_d3d.cmd_allocators[s_d3d.vp_parity ^ 1]->lpVtbl->Reset(s_d3d.cmd_allocators[s_d3d.vp_parity ^ 1]);
+-    s_d3d.cmd_list->lpVtbl->Reset(s_d3d.cmd_list, s_d3d.cmd_allocators[s_d3d.vp_parity ^ 1], NULL);
++    const u32 par = prev_frame_parity();
++    s_d3d.cmd_allocators[par]->lpVtbl->Reset(s_d3d.cmd_allocators[par]);
++    s_d3d.cmd_list->lpVtbl->Reset(s_d3d.cmd_list, s_d3d.cmd_allocators[par], NULL);
+ 
+     D3D12_RESOURCE_BARRIER b = {0};
+     b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+@@ -2509,9 +2526,9 @@
+         /* Per-draw VP constant banks for the first few offscreen-RT geometry
+          * draws: c[0..3] is the projection row-major for most CG VPs; also scan
+          * for the largest non-zero slot so a mis-placed MVP is obvious. Records
+-         * carry the snapshot slot they bound. The rendered parity is the
+-         * opposite of the one the next recording will use. */
+-        u32 par = (u32)(s_d3d.vp_parity ^ 1);
++         * carry the snapshot slot they bound. The rendered parity precedes the
++         * one the next recording will use. */
++        u32 par = prev_frame_parity();
+         if (s_d3d.vp_cb_mapped[par]) {
+             fprintf(mf, "--- vp constants (first offscreen geometry draws) ---\n");
+             int shown = 0;
+@@ -2567,7 +2584,7 @@
+      * draw index/count/CB stride/FP stride, vertices, VP constants, FP constants. */
+     snprintf(path, sizeof path, "%s/display_inputs.bin", dir);
+     FILE* inputs = fopen(path, "wb");
+-    u32 parity = (u32)(s_d3d.vp_parity ^ 1);
++    u32 parity = prev_frame_parity();
+     if (inputs && s_d3d.vp_cb_mapped[parity] && s_d3d.vp_fpcb_mapped[parity]) {
+         for (u32 d = 0; d < ndraws && d < MAX_DRAWS; ++d) {
+             const D3D12DrawRecord* r = &s_d3d.draws[d];
+@@ -5310,12 +5327,17 @@
+     ID3D12Resource** up = &t->up[s_d3d.vp_parity];
+     if (t->res && (t->w != w || t->h != h || t->fmt != fmt ||
+                    t->cube != cube || t->mips != level_count || t->srv_fmt != dxfmt)) {
+-        if (!retire_frame_resources(&t->res, &t->up[s_d3d.vp_parity ^ 1])) {
++        if (!retire_frame_resources(&t->res, up)) {
+             ps3_gp_end(PS3_GP_TEX, tex_start);
+             return -1;
+         }
++        for (u32 p = 0; p < FRAME_COUNT; ++p) {
++            if (t->up[p] && !retire_frame_resources(NULL, &t->up[p])) {
++                ps3_gp_end(PS3_GP_TEX, tex_start);
++                return -1;
++            }
++        }
+         t->res_id = 0;
+-        if (*up) { (*up)->lpVtbl->Release(*up); *up = NULL; }
+     }
+     if (!t->res) {
+         D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+@@ -6777,23 +6799,23 @@
+ 
+ /* Native media presentation is independent of the guest's offscreen resolve.
+  * The current parity has already retired before reusing its upload buffer. */
+-static void video_present(u32 fi)
++static void video_present(u32 fi, u32 parity)
+ {
+     AcquireSRWLockShared(&s_video_lock);
+     if (!s_video_width) { ReleaseSRWLockShared(&s_video_lock); return; }
+     u32 w = s_d3d.width, h = s_d3d.height;
+     u32 pitch = (w * 4u + 255u) & ~255u;
+-    if (!s_video_upload[s_d3d.vp_parity]) {
++    if (!s_video_upload[parity]) {
+         D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+         D3D12_RESOURCE_DESC bd = {0}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+         bd.Width = (u64)pitch * h; bd.Height = 1; bd.DepthOrArraySize = 1;
+         bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+         s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE,
+-            &bd, D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &IID_ID3D12Resource, (void**)&s_video_upload[s_d3d.vp_parity]);
+-    }
+-    if (!s_video_upload[s_d3d.vp_parity]) { ReleaseSRWLockShared(&s_video_lock); return; }
++            &bd, D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &IID_ID3D12Resource, (void**)&s_video_upload[parity]);
++    }
++    if (!s_video_upload[parity]) { ReleaseSRWLockShared(&s_video_lock); return; }
+     u8* mapped = NULL; D3D12_RANGE nr = {0,0};
+-    if (FAILED(s_video_upload[s_d3d.vp_parity]->lpVtbl->Map(s_video_upload[s_d3d.vp_parity], 0, &nr, (void**)&mapped))) {
++    if (FAILED(s_video_upload[parity]->lpVtbl->Map(s_video_upload[parity], 0, &nr, (void**)&mapped))) {
+         ReleaseSRWLockShared(&s_video_lock); return;
+     }
+     u32 dw = w, dh = (u32)((u64)w * s_video_height / s_video_width);
+@@ -6809,7 +6831,7 @@
+         }
+     }
+     D3D12_RANGE wr = {0,(SIZE_T)pitch*h};
+-    s_video_upload[s_d3d.vp_parity]->lpVtbl->Unmap(s_video_upload[s_d3d.vp_parity], 0, &wr);
++    s_video_upload[parity]->lpVtbl->Unmap(s_video_upload[parity], 0, &wr);
+     ReleaseSRWLockShared(&s_video_lock);
+     D3D12_RESOURCE_BARRIER b = {0}; b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+     b.Transition.pResource = s_d3d.render_targets[fi];
+@@ -6819,7 +6841,7 @@
+     s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
+     D3D12_TEXTURE_COPY_LOCATION dst = {0}, src = {0};
+     dst.pResource = s_d3d.render_targets[fi]; dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+-    src.pResource = s_video_upload[s_d3d.vp_parity]; src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
++    src.pResource = s_video_upload[parity]; src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+     src.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+     src.PlacedFootprint.Footprint.Width = w; src.PlacedFootprint.Footprint.Height = h;
+     src.PlacedFootprint.Footprint.Depth = 1; src.PlacedFootprint.Footprint.RowPitch = pitch;
+@@ -6829,7 +6851,7 @@
+     s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
+ }
+ 
+-static void guest_fb_present(u32 fi)
++static void guest_fb_present(u32 fi, u32 parity)
+ {
+     static int inited = 0;
+     static u32 off, gw, gh, gpitch, up_pitch;
+@@ -6844,7 +6866,7 @@
+                 off, gw, gh, gpitch, 10);
+     }
+     if (!gw || !gh) return;
+-    ID3D12Resource** slot = &s_guest_fb_upload[s_d3d.vp_parity];
++    ID3D12Resource** slot = &s_guest_fb_upload[parity];
+     if (!*slot) {
+         D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+         D3D12_RESOURCE_DESC bd = {0};
+@@ -7083,7 +7105,7 @@
+     }
+ 
+     HRESULT hr = s_d3d.swap_chain->lpVtbl->ResizeBuffers(
+-        s_d3d.swap_chain, s_d3d.native_packets ? NATIVE_SWAP_BUFFERS : FRAME_COUNT, new_w, new_h,
++        s_d3d.swap_chain, s_d3d.native_packets ? NATIVE_SWAP_BUFFERS : PROXY_SWAP_BUFFERS, new_w, new_h,
+         DXGI_FORMAT_R8G8B8A8_UNORM,
+         s_d3d.native_packets ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0);
+     if (FAILED(hr)) {
+@@ -7102,8 +7124,9 @@
+         fprintf(stderr, "[D3D12] could not reacquire native backbuffers after resize\n");
+         return -1;
+     }
++    const u32 ring_count = frame_ring_count();
+     D3D12_CPU_DESCRIPTOR_HANDLE rtv_handle = s_d3d.rtv_heap_cpu_base;
+-    for (u32 i = 0; i < FRAME_COUNT; i++) {
++    for (u32 i = 0; i < ring_count; i++) {
+         if (s_d3d.native_packets) {
+             if (s_output_pass_ready) {
+                 s_d3d.output_targets[i] = create_hudless_target(s_d3d.present_width, s_d3d.present_height,
+@@ -7461,7 +7484,8 @@
+         return !s_d3d.window_closed;
+     double trace = rsx_stall_mark();
+     const u32 flip_id = s_present_worker.timed ? s_present_worker.flip.id :
+-        s_present_worker.packet[(s_present_worker.submitted - 1) % FRAME_COUNT].flip.id;
++        (s_present_worker.submitted
++            ? s_present_worker.packet[(s_present_worker.submitted - 1) % FRAME_COUNT].flip.id : 0);
+     drain_present_packets();
+     const int ready = wait_for_fence_value(latest_frame_fence()) && !s_d3d.window_closed;
+     trace_present_wait(trace, in_flight, flip_id);
+@@ -7538,7 +7562,7 @@
+     double _rf0 = perf_on() ? perf_now() : 0.0;
+     /* A synchronous offscreen batch must keep the same target until a flip.
+      * Only the packet worker ties its target to the recording parity. */
+-    u32 fi = s_present_worker.thread ? recorded_parity : s_d3d.frame_index % FRAME_COUNT;
++    u32 fi = s_present_worker.thread ? recorded_parity : s_d3d.frame_index % frame_ring_count();
+     s_d3d.cmd_list = s_d3d.cmd_lists[recorded_parity];
+     int captured_hudless = 0;
+     int recorded_scene = 0;
+@@ -7598,7 +7622,7 @@
+             render_frame_abort(0);
+             return;
+         }
+-        if (!s_present_worker.thread) fi = s_d3d.frame_index % FRAME_COUNT;
++        if (!s_present_worker.thread) fi = s_d3d.frame_index % frame_ring_count();
+     }
+     if (perf_on()) s_perf_fence += perf_now() - fence_start;
+     u32 test_triangle = UINT32_MAX;
+@@ -8944,7 +8968,7 @@
+     memset(s_fp_units, 0, sizeof s_fp_units);
+     s_d3d.draw_count = 0;
+     s_depth_resolve_count = 0;
+-    s_d3d.vp_parity ^= 1;  /* next frame uses the other slot */
++    s_d3d.vp_parity = (s_d3d.vp_parity + 1) % (int)frame_ring_count();  /* next frame uses the next ring slot */
+ 
+     /* Debug: RTT_SAVERT=<hex raw offset>[:frame] copies that offscreen RT
+      * into a readback buffer this frame and writes rt_save.bmp (half-float
+@@ -9035,9 +9059,9 @@
+       if (mind > 0 && s_dbg_last_draws < (u32)mind) goto skip_dump_consider; }
+     if (s_d3d.dump_skip_left > 0 && s_d3d.dump_frames_left > 0) s_d3d.dump_skip_left--;
+ skip_dump_consider: ;
+-    guest_fb_present(fi);
++    guest_fb_present(fi, recorded_parity);
+     composite_present(fi);
+-    video_present(fi);
++    video_present(fi, recorded_parity);
+     int dumping = (s_d3d.dump_frames_left > 0 && s_d3d.readback_buf
+                    && s_d3d.dump_skip_left == 0);
+     { static int mind2 = -1;
+diff --git a/tests/test_d3d12_frame_packets.c b/tests/test_d3d12_frame_packets.c
+--- a/tests/test_d3d12_frame_packets.c
++++ b/tests/test_d3d12_frame_packets.c
+@@ -60,8 +60,8 @@
+ {
+     (void)unused;
+     CHECK(WaitForSingleObject(fixture.shutdown, 10000) == WAIT_OBJECT_0);
+-    SetEvent(fixture.resume[1]);
+-    SetEvent(fixture.resume[2]);
++    for (u32 i = 1; i < PROBE_COUNT; ++i)
++        SetEvent(fixture.resume[i]);
+     return 0;
+ }
+ 
+@@ -168,7 +168,7 @@
+     CHECK(retire_frame_resources(&scratch, NULL));
+     OK(list->lpVtbl->Close(list));
+     enqueue_frame_packet(parity, list);
+-    s_d3d.vp_parity ^= 1;
++    s_d3d.vp_parity = (s_d3d.vp_parity + 1) % (int)frame_ring_count();
+ }
+ 
+ static unsigned timing_seen;
+@@ -249,27 +249,43 @@
+     CHECK(WaitForSingleObject(fixture.entered[0], 10000) == WAIT_OBJECT_0);
+     CHECK(rsx_d3d12_backend_frame_slot(NULL) == RSX_D3D12_SLOT_READY);
+     record_probe(1, pso);
++    /* With packet 0 in Present and packet 1 queued (in_flight == 2), parity 2
++     * must be free to record the third frame without stalling. */
++    CHECK(s_present_worker.submitted - s_present_worker.collected == 2);
++    CHECK(s_d3d.vp_parity == 2);
++    CHECK(rsx_d3d12_backend_frame_slot(NULL) == RSX_D3D12_SLOT_READY);
++    record_probe(2, pso);
++    CHECK(s_d3d.vp_parity == 0);
++    CHECK(latest_frame_fence() == s_d3d.frame_fence_val[2]);
+     CHECK(s_present_worker.submitted - s_present_worker.collected == FRAME_COUNT);
+     const rsx_d3d12_present_flip waiting = {.id = 18};
+     CHECK(rsx_d3d12_backend_frame_slot(&waiting) == RSX_D3D12_SLOT_FULL);
+     CHECK(s_present_worker.wait_started > 0.0 && s_present_worker.wait_in_flight == FRAME_COUNT &&
+           s_present_worker.wait_flip_id == 18);
+-    CHECK(s_frame_psos[0][0] && s_frame_psos[1][0]);
+-    CHECK(s_d3d.cmd_allocators[0] != s_d3d.cmd_allocators[1] && s_d3d.cmd_lists[0] != s_d3d.cmd_lists[1]);
++    CHECK(s_frame_psos[0][0] && s_frame_psos[1][0] && s_frame_psos[2][0]);
++    CHECK(s_d3d.cmd_allocators[0] != s_d3d.cmd_allocators[1] &&
++          s_d3d.cmd_allocators[1] != s_d3d.cmd_allocators[2] &&
++          s_d3d.cmd_allocators[0] != s_d3d.cmd_allocators[2]);
++    CHECK(s_d3d.cmd_lists[0] != s_d3d.cmd_lists[1] &&
++          s_d3d.cmd_lists[1] != s_d3d.cmd_lists[2] &&
++          s_d3d.cmd_lists[0] != s_d3d.cmd_lists[2]);
+     SetEvent(fixture.resume[0]);
+     CHECK(WaitForSingleObject(fixture.entered[1], 10000) == WAIT_OBJECT_0);
+     CHECK(rsx_d3d12_backend_frame_slot(&waiting) == RSX_D3D12_SLOT_GPU_BUSY);
+-    CHECK(s_present_worker.submitted - s_present_worker.collected == 1);
++    CHECK(s_present_worker.submitted - s_present_worker.collected == 2);
+     CHECK(fixture.frame_fence->lpVtbl->GetCompletedValue(fixture.frame_fence) == 0);
+     OK(fixture.gpu_gate->lpVtbl->Signal(fixture.gpu_gate, 1));
+     CHECK(wait_for_fence_value(s_d3d.frame_fence_val[0]));
+     /* The second packet must finish on the GPU while its fake Present is held. */
+     CHECK(wait_for_fence_value(s_d3d.frame_fence_val[1]));
+-    record_probe(2, pso);
++    /* Wrap 2 -> 0 while in_flight == 2 (packet 1 in Present, packet 2 queued). */
++    record_probe(3, pso);
++    CHECK(s_d3d.vp_parity == 1);
++    CHECK(latest_frame_fence() == s_d3d.frame_fence_val[0]);
+     CHECK(s_present_worker.wait_started == 0.0);
+     pso->lpVtbl->Release(pso);
+     CHECK(s_present_worker.submitted - s_present_worker.collected == FRAME_COUNT);
+-    /* A blocked Present and a following queued packet must both drain. */
++    /* A blocked Present and the two following queued packets must all drain. */
+     HANDLE finish = CreateThread(NULL, 0, finish_present, NULL, 0, NULL);
+     CHECK(finish);
+     SetEvent(fixture.shutdown);
+@@ -313,6 +329,6 @@
+     fixture.frame_fence->lpVtbl->Release(fixture.frame_fence);
+     fixture.gpu_gate->lpVtbl->Release(fixture.gpu_gate);
+     CloseHandle(fixture.shutdown);
+-    puts("PASS: WARP two-slot recording, GPU-fence gating and ordered shutdown");
++    puts("PASS: WARP three-slot recording, GPU-fence gating and ordered shutdown");
+     return 0;
+ }

@@ -40,7 +40,8 @@ static struct {
     ID3D12DescriptorHeap* rt_rtv_heap;
     ID3D12DescriptorHeap* srv_heap;
     D3D12_CPU_DESCRIPTOR_HANDLE rt_rtv_heap_cpu_base;
-    D3D12_CPU_DESCRIPTOR_HANDLE srv_heap_cpu_base;
+    D3D12_CPU_DESCRIPTOR_HANDLE srv_heap_cpu_base[2];
+    u32 vp_parity;
     u32 rtv_descriptor_size, srv_inc, width, height;
     OffRT off_rt[MAX_OFF_RTS];
     D3D12DrawRecord draws[MAX_DRAWS];
@@ -63,7 +64,17 @@ static u32 rsx_surface_dxgi(u32 rsx_fmt)
     return DXGI_FORMAT_R8G8B8A8_UNORM;
 }
 
-static void wait_for_gpu(void) {}
+static unsigned retired;
+
+static int retire_frame_resources(ID3D12Resource** resource, ID3D12Resource** upload)
+{
+    CHECK(resource && *resource);
+    CHECK(upload && *upload);
+    *resource = NULL;
+    *upload = NULL;
+    ++retired;
+    return 1;
+}
 
 typedef struct { ID3D12ResourceVtbl* lpVtbl; } MockRes;
 typedef struct { ID3D12DeviceVtbl* lpVtbl; } MockDev;
@@ -183,6 +194,7 @@ int main(void)
     off_rt_prepass();
     CHECK(off_rt_find(0x00010000u) == 0);
     CHECK(off_rt_find(0x00060000u) == 3);
+    CHECK(retired == 2);
 
     /* Resolved guest EA write invalidates the alias immediately. */
     g_guest_page_gen[cellGcmResolveOffset(0x00100000u) >> 12] = 2u;

@@ -1,0 +1,894 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 6cf311e..ddcebaa 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -286,7 +286,10 @@ typedef struct {
+  * and ~17 shaders were recompiled EVERY frame -- about half the frame's CPU
+  * time. Entries are small (a PSO pointer plus key fields). */
+ #define VP_FP_CACHE 256
+-static wchar_t s_fp_cache_identity[160];
++static wchar_t s_fp_cache_identity[160], s_pso_cache_identity[80];
++static u64 pso_hash_bytes(u64 hash, const void* data, SIZE_T size);
++static HRESULT create_graphics_pso(const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc,
++                                   u64 family, ID3D12PipelineState** out);
+ 
+ /* ---------------------------------------------------------------------------
+  * Internal state
+@@ -328,6 +331,7 @@ typedef struct {
+ 
+     /* Pipeline */
+     ID3D12RootSignature*  root_signature;
++    u64                   root_signature_id, vp_root_signature_id;
+     ID3D12PipelineState*  pipeline_state;         /* triangle class — default */
+     ID3D12PipelineState*  pipeline_state_lines;   /* line class */
+     ID3D12PipelineState*  pipeline_state_points;  /* point class */
+@@ -1267,9 +1271,12 @@ static HWND create_window(u32 width, u32 height, const char* title)
+  * D3D12 initialization
+  * -----------------------------------------------------------------------*/
+ 
++static int presentation_vsync(void);
++
+ static int init_d3d12(u32 width, u32 height)
+ {
+     HRESULT hr;
++    s_fp_cache_identity[0] = s_pso_cache_identity[0] = 0;
+ 
+     /* Enable debug layer in debug builds */
+     /* Debug layer: on in debug builds, or in any build when D3D12_DBG is set
+@@ -1369,7 +1376,7 @@ static int init_d3d12(u32 width, u32 height)
+                 EnumDisplaySettingsW(display.szDevice, ENUM_CURRENT_SETTINGS, &mode))
+                 fprintf(stderr, "[DXGI] monitor=%ls mode=%lux%lu@%lu vsync=%d\n",
+                         display.szDevice, mode.dmPelsWidth, mode.dmPelsHeight,
+-                        mode.dmDisplayFrequency, getenv("PS3_NOVSYNC") == NULL);
++                        mode.dmDisplayFrequency, presentation_vsync());
+         }
+         IDXGIAdapter1* adapter = NULL;
+         if (SUCCEEDED(factory->lpVtbl->EnumAdapterByLuid(
+@@ -1382,6 +1389,8 @@ static int init_d3d12(u32 width, u32 height)
+                 swprintf(s_fp_cache_identity, 160, L"%04X_%04X_%08X_%X_%016llX",
+                          desc.VendorId, desc.DeviceId, desc.SubSysId, desc.Revision,
+                          (unsigned long long)version.QuadPart);
++                swprintf(s_pso_cache_identity, 80, L"%04X_%04X_%016llX",
++                         desc.VendorId, desc.DeviceId, (unsigned long long)version.QuadPart);
+             }
+             adapter->lpVtbl->Release(adapter);
+         }
+@@ -1669,6 +1678,9 @@ static int init_d3d12(u32 width, u32 height)
+             signature_blob->lpVtbl->GetBufferPointer(signature_blob),
+             signature_blob->lpVtbl->GetBufferSize(signature_blob),
+             &IID_ID3D12RootSignature, (void**)&s_d3d.root_signature);
++        s_d3d.root_signature_id = pso_hash_bytes(14695981039346656037ull,
++            signature_blob->lpVtbl->GetBufferPointer(signature_blob),
++            signature_blob->lpVtbl->GetBufferSize(signature_blob));
+         signature_blob->lpVtbl->Release(signature_blob);
+         if (FAILED(hr)) {
+             printf("[D3D12] Root signature creation failed\n");
+@@ -1762,9 +1774,7 @@ static int init_d3d12(u32 width, u32 height)
+             pso_desc.DepthStencilState.StencilEnable  = FALSE;
+             pso_desc.SampleDesc.Count = 1;
+ 
+-            hr = s_d3d.device->lpVtbl->CreateGraphicsPipelineState(
+-                s_d3d.device, &pso_desc,
+-                &IID_ID3D12PipelineState, (void**)&s_d3d.pipeline_state);
++            hr = create_graphics_pso(&pso_desc, 1, &s_d3d.pipeline_state);
+             if (SUCCEEDED(hr)) {
+                 s_d3d.pipeline_ready = 1;
+                 printf("[D3D12] Pipeline state created (triangle class)\n");
+@@ -1774,17 +1784,13 @@ static int init_d3d12(u32 width, u32 height)
+ 
+             /* Line-class PSO — same shader, LINE topology type. */
+             pso_desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE;
+-            hr = s_d3d.device->lpVtbl->CreateGraphicsPipelineState(
+-                s_d3d.device, &pso_desc,
+-                &IID_ID3D12PipelineState, (void**)&s_d3d.pipeline_state_lines);
++            hr = create_graphics_pso(&pso_desc, 1, &s_d3d.pipeline_state_lines);
+             if (SUCCEEDED(hr)) printf("[D3D12] Pipeline state created (line class)\n");
+             else printf("[D3D12] PSO LINE creation failed (0x%08lX)\n", hr);
+ 
+             /* Point-class PSO. */
+             pso_desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT;
+-            hr = s_d3d.device->lpVtbl->CreateGraphicsPipelineState(
+-                s_d3d.device, &pso_desc,
+-                &IID_ID3D12PipelineState, (void**)&s_d3d.pipeline_state_points);
++            hr = create_graphics_pso(&pso_desc, 1, &s_d3d.pipeline_state_points);
+             if (SUCCEEDED(hr)) printf("[D3D12] Pipeline state created (point class)\n");
+             else printf("[D3D12] PSO POINT creation failed (0x%08lX)\n", hr);
+ 
+@@ -1855,8 +1861,7 @@ static int init_d3d12(u32 width, u32 height)
+                 pd.DepthStencilState.DepthEnable = FALSE;
+                 pd.DepthStencilState.StencilEnable = FALSE;
+                 pd.SampleDesc.Count = 1;
+-                hr = s_d3d.device->lpVtbl->CreateGraphicsPipelineState(
+-                    s_d3d.device, &pd, &IID_ID3D12PipelineState, (void**)&s_d3d.pipeline_state_tex);
++                hr = create_graphics_pso(&pd, 1, &s_d3d.pipeline_state_tex);
+                 if (SUCCEEDED(hr)) printf("[D3D12] Pipeline state created (textured class)\n");
+                 else printf("[D3D12] PSO TEX creation failed (0x%08lX)\n", hr);
+             }
+@@ -1990,6 +1995,8 @@ static int init_d3d12(u32 width, u32 height)
+             s_d3d.device->lpVtbl->CreateRootSignature(s_d3d.device, 0,
+                 sig->lpVtbl->GetBufferPointer(sig), sig->lpVtbl->GetBufferSize(sig),
+                 &IID_ID3D12RootSignature, (void**)&s_d3d.vp_root_sig);
++            s_d3d.vp_root_signature_id = pso_hash_bytes(14695981039346656037ull,
++                sig->lpVtbl->GetBufferPointer(sig), sig->lpVtbl->GetBufferSize(sig));
+             sig->lpVtbl->Release(sig);
+         } else if (err) { printf("[D3D12] VP root sig: %s\n", (const char*)err->lpVtbl->GetBufferPointer(err)); err->lpVtbl->Release(err); }
+ 
+@@ -2496,8 +2503,7 @@ static void vp_create_strip_fallbacks(D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc,
+         *pso = NULL;
+         desc->IBStripCutValue = i ? D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFFFFFF
+                                   : D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFF;
+-        HRESULT hr = s_d3d.device->lpVtbl->CreateGraphicsPipelineState(s_d3d.device,
+-            desc, &IID_ID3D12PipelineState, (void**)pso);
++        HRESULT hr = create_graphics_pso(desc, 2, pso);
+         if (FAILED(hr)) fprintf(stderr, "[VP] fallback strip PSO failed (hr=%08X)\n", (unsigned)hr);
+     }
+     desc->IBStripCutValue = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED;
+@@ -2611,7 +2617,7 @@ static void compile_vp(void)
+     pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+     pd.DepthStencilState.StencilEnable = FALSE;
+     pd.SampleDesc.Count = 1;
+-    hr = s_d3d.device->lpVtbl->CreateGraphicsPipelineState(s_d3d.device, &pd, &IID_ID3D12PipelineState, (void**)&s_d3d.pipeline_state_vp);
++    hr = create_graphics_pso(&pd, 2, &s_d3d.pipeline_state_vp);
+     if (SUCCEEDED(hr)) vp_create_strip_fallbacks(&pd, 0);
+ 
+     /* Second PSO: same VS but a COLOUR-only PS (no texture sample, no alpha
+@@ -2629,9 +2635,7 @@ static void compile_vp(void)
+                                  "main", "ps_5_0", 0, 0, &pcb, &ec)) && pcb) {
+             pd.PS.pShaderBytecode = pcb->lpVtbl->GetBufferPointer(pcb);
+             pd.PS.BytecodeLength  = pcb->lpVtbl->GetBufferSize(pcb);
+-            HRESULT hr2 = s_d3d.device->lpVtbl->CreateGraphicsPipelineState(
+-                s_d3d.device, &pd, &IID_ID3D12PipelineState,
+-                (void**)&s_d3d.pipeline_state_vp_color);
++            HRESULT hr2 = create_graphics_pso(&pd, 2, &s_d3d.pipeline_state_vp_color);
+             if (SUCCEEDED(hr2)) vp_create_strip_fallbacks(&pd, 1);
+             printf(SUCCEEDED(hr2) ? "[VP] colour pipeline ready\n"
+                                   : "[VP] colour PSO FAIL (0x%08lX)\n", hr2);
+@@ -3182,6 +3186,29 @@ static void shader_cache_ht_insert(DiskShaderCache* c, u64 hash, u32 data_off, u
+     c->ht_count++;
+ }
+ 
++static int shader_cache_write_file(const wchar_t* path, const char* tag, const void* data, u32 size)
++{
++    wchar_t temporary[MAX_PATH + 40];
++    swprintf(temporary, MAX_PATH + 40, L"%ls.tmp.%lu", path,
++             (unsigned long)GetCurrentProcessId());
++    FILE* file = _wfopen(temporary, L"wb");
++    int ok = 0;
++    if (file) {
++        ok = fwrite(data, 1, size, file) == size;
++        ok &= fflush(file) == 0;
++        ok &= _commit(_fileno(file)) == 0;
++        ok &= fclose(file) == 0;
++    }
++    if (!ok || !MoveFileExW(temporary, path,
++            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
++        fprintf(stderr, "[%s] local cache write failed (err=%lu)\n",
++                tag, (unsigned long)GetLastError());
++        DeleteFileW(temporary);
++        return 0;
++    }
++    return 1;
++}
++
+ static DWORD WINAPI shader_cache_writer(void* param)
+ {
+     DiskShaderCache* c = (DiskShaderCache*)param;
+@@ -3196,23 +3223,7 @@ static DWORD WINAPI shader_cache_writer(void* param)
+             if (stop) return 0;
+             continue;
+         }
+-        wchar_t temporary[MAX_PATH + 40];
+-        swprintf(temporary, MAX_PATH + 40, L"%ls.tmp.%lu", job->path,
+-                 (unsigned long)GetCurrentProcessId());
+-        FILE* file = _wfopen(temporary, L"wb");
+-        int ok = 0;
+-        if (file) {
+-            ok = fwrite(job->data, 1, job->size, file) == job->size;
+-            ok &= fflush(file) == 0;
+-            ok &= _commit(_fileno(file)) == 0;
+-            ok &= fclose(file) == 0;
+-        }
+-        if (!ok || !MoveFileExW(temporary, job->path,
+-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+-            fprintf(stderr, "[%s] local cache write failed (err=%lu)\n",
+-                    job->tag, (unsigned long)GetLastError());
+-            DeleteFileW(temporary);
+-        }
++        shader_cache_write_file(job->path, job->tag, job->data, job->size);
+         free(job);
+         EnterCriticalSection(&c->lock);
+         if (!c->pending) SetEvent(c->idle);
+@@ -3341,24 +3352,31 @@ static const void* shader_cache_find(const DiskShaderCache* c, u64 hash, u32* si
+     return NULL;
+ }
+ 
+-static void shader_cache_load(DiskShaderCache* c)
++static int shader_cache_directory(wchar_t directory[MAX_PATH])
+ {
+-    if (c->ready) return;
+-    if (!s_fp_cache_identity[0]) return;
+-    c->ready = 1;
+-    c->path[0] = 0;
+-    wchar_t base[MAX_PATH], directory[MAX_PATH];
++    wchar_t base[MAX_PATH];
+     DWORD custom = GetEnvironmentVariableW(L"PS3_SHADERCACHE", directory, MAX_PATH);
+     if (custom > 0 && custom < MAX_PATH) {
+         CreateDirectoryW(directory, NULL);
+     } else {
+         DWORD count = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+-        if (!count || count >= MAX_PATH) return;
+-        if (swprintf(directory, MAX_PATH, L"%ls\\BakuganRecomp", base) < 0) return;
+-        if (!CreateDirectoryW(directory, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) return;
+-        if (swprintf(directory, MAX_PATH, L"%ls\\BakuganRecomp\\shadercache", base) < 0) return;
+-        if (!CreateDirectoryW(directory, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) return;
++        if (!count || count >= MAX_PATH) return 0;
++        if (swprintf(directory, MAX_PATH, L"%ls\\BakuganRecomp", base) < 0) return 0;
++        if (!CreateDirectoryW(directory, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) return 0;
++        if (swprintf(directory, MAX_PATH, L"%ls\\BakuganRecomp\\shadercache", base) < 0) return 0;
++        if (!CreateDirectoryW(directory, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) return 0;
+     }
++    return 1;
++}
++
++static void shader_cache_load(DiskShaderCache* c)
++{
++    if (c->ready) return;
++    if (!s_fp_cache_identity[0]) return;
++    c->ready = 1;
++    c->path[0] = 0;
++    wchar_t directory[MAX_PATH];
++    if (!shader_cache_directory(directory)) return;
+     if (swprintf(c->path, MAX_PATH, L"%ls\\%ls_v%d_%ls.cache", directory,
+                  c->prefix, c->version, s_fp_cache_identity) < 0) {
+         c->path[0] = 0;
+@@ -3551,6 +3569,165 @@ static void vp_fp_ht_rebuild(void)
+     }
+ }
+ 
++
++/* The library references its input blob until the COM object is released. Its
++ * serialized output uses the same atomic replacement as the shader cache. */
++static ID3D12PipelineLibrary* s_pso_library;
++static u8* s_pso_library_input;
++static int s_pso_library_tried;
++static u32 s_pso_library_hits, s_pso_library_stores;
++static wchar_t s_pso_cache_path[MAX_PATH];
++
++static void pso_library_open(void)
++{
++    if (s_pso_library_tried) return;
++    s_pso_library_tried = 1;
++    if (!s_pso_cache_identity[0]) return;
++    wchar_t directory[MAX_PATH];
++    if (!shader_cache_directory(directory) ||
++        swprintf(s_pso_cache_path, MAX_PATH, L"%ls\\pso_v1_%ls.bin",
++                 directory, s_pso_cache_identity) < 0)
++        return;
++    ID3D12Device1* device1 = NULL;
++    HRESULT hr = s_d3d.device->lpVtbl->QueryInterface(s_d3d.device, &IID_ID3D12Device1, (void**)&device1);
++    if (FAILED(hr) || !device1) return;
++
++    SIZE_T length = 0;
++    FILE* file = _wfopen(s_pso_cache_path, L"rb");
++    if (file) {
++        if (!fseek(file, 0, SEEK_END)) {
++            long size = ftell(file);
++            if (size > 0 && size <= (long)SHADER_CACHE_MAX_FILE && !fseek(file, 0, SEEK_SET)) {
++                s_pso_library_input = malloc((size_t)size);
++                if (s_pso_library_input && fread(s_pso_library_input, 1, (size_t)size, file) == (size_t)size)
++                    length = (SIZE_T)size;
++                else {
++                    free(s_pso_library_input);
++                    s_pso_library_input = NULL;
++                }
++            }
++        }
++        fclose(file);
++    }
++
++    hr = device1->lpVtbl->CreatePipelineLibrary(device1, s_pso_library_input, length,
++                                                &IID_ID3D12PipelineLibrary, (void**)&s_pso_library);
++    if (FAILED(hr) && length) {
++        fprintf(stderr, "[PSOLIB] rejected disk blob (hr=%08X); rebuilding\n", (unsigned)hr);
++        free(s_pso_library_input);
++        s_pso_library_input = NULL;
++        length = 0;
++        hr = device1->lpVtbl->CreatePipelineLibrary(device1, NULL, 0,
++                                                    &IID_ID3D12PipelineLibrary, (void**)&s_pso_library);
++    }
++    device1->lpVtbl->Release(device1);
++    if (SUCCEEDED(hr) && s_pso_library)
++        fprintf(stderr, "[PSOLIB] %ls (%llu bytes loaded)\n", s_pso_cache_path, (unsigned long long)length);
++    else
++        fprintf(stderr, "[PSOLIB] unavailable (hr=%08X); creating PSOs directly\n", (unsigned)hr);
++}
++
++static void pso_library_shutdown(void)
++{
++    if (s_pso_library) {
++        SIZE_T saved = 0;
++        if (s_pso_library_stores) {
++            SIZE_T size = s_pso_library->lpVtbl->GetSerializedSize(s_pso_library);
++            if (size > 0 && size <= SHADER_CACHE_MAX_FILE) {
++                u8* data = malloc(size);
++                if (data && SUCCEEDED(s_pso_library->lpVtbl->Serialize(s_pso_library, data, size)) &&
++                    shader_cache_write_file(s_pso_cache_path, "PSOLIB", data, (u32)size))
++                    saved = size;
++                free(data);
++            }
++        }
++        fprintf(stderr, "[PSOLIB] hits=%u stored=%u saved=%llu bytes\n",
++                s_pso_library_hits, s_pso_library_stores, (unsigned long long)saved);
++        s_pso_library->lpVtbl->Release(s_pso_library);
++        s_pso_library = NULL;
++    }
++    free(s_pso_library_input);
++    s_pso_library_input = NULL;
++    s_pso_library_tried = 0;
++    s_pso_library_hits = s_pso_library_stores = 0;
++}
++
++static u64 pso_hash_bytes(u64 hash, const void* data, SIZE_T size)
++{
++    const u8* bytes = data;
++    for (SIZE_T i = 0; i < size; ++i)
++        hash = (hash ^ bytes[i]) * 1099511628211ull;
++    return hash;
++}
++
++/* Hash the effective descriptor, including debug overrides. Use typed fields
++ * so pointer values and compiler-inserted padding never enter disk keys. */
++static u64 pso_descriptor_hash(const D3D12_GRAPHICS_PIPELINE_STATE_DESC* d)
++{
++    u64 hash = 14695981039346656037ull;
++    const D3D12_SHADER_BYTECODE shaders[] = {d->VS, d->PS, d->DS, d->HS, d->GS};
++    for (u32 i = 0; i < sizeof shaders / sizeof shaders[0]; ++i) {
++        hash = hash_mix64(hash, shaders[i].BytecodeLength);
++        hash = pso_hash_bytes(hash, shaders[i].pShaderBytecode, shaders[i].BytecodeLength);
++    }
++    for (u32 i = 0; i < d->InputLayout.NumElements; ++i) {
++        const D3D12_INPUT_ELEMENT_DESC* e = &d->InputLayout.pInputElementDescs[i];
++        const u32 layout[] = {e->SemanticIndex, e->Format, e->InputSlot, e->AlignedByteOffset,
++                              e->InputSlotClass, e->InstanceDataStepRate};
++        hash = pso_hash_bytes(hash, e->SemanticName, strlen(e->SemanticName) + 1);
++        hash = pso_hash_bytes(hash, layout, sizeof layout);
++    }
++    const D3D12_RASTERIZER_DESC* r = &d->RasterizerState;
++    const D3D12_DEPTH_STENCIL_DESC* z = &d->DepthStencilState;
++    const u32 fields[] = {
++        d->InputLayout.NumElements, d->SampleMask, d->IBStripCutValue, d->PrimitiveTopologyType,
++        d->NumRenderTargets, d->DSVFormat, d->SampleDesc.Count, d->SampleDesc.Quality, d->NodeMask, d->Flags,
++        d->BlendState.AlphaToCoverageEnable, d->BlendState.IndependentBlendEnable,
++        r->FillMode, r->CullMode, r->FrontCounterClockwise, (u32)r->DepthBias, r->DepthClipEnable,
++        r->MultisampleEnable, r->AntialiasedLineEnable, r->ForcedSampleCount, r->ConservativeRaster,
++        z->DepthEnable, z->DepthWriteMask, z->DepthFunc, z->StencilEnable, z->StencilReadMask, z->StencilWriteMask,
++        z->FrontFace.StencilFailOp, z->FrontFace.StencilDepthFailOp, z->FrontFace.StencilPassOp, z->FrontFace.StencilFunc,
++        z->BackFace.StencilFailOp, z->BackFace.StencilDepthFailOp, z->BackFace.StencilPassOp, z->BackFace.StencilFunc
++    };
++    hash = pso_hash_bytes(hash, fields, sizeof fields);
++    hash = pso_hash_bytes(hash, &r->DepthBiasClamp, sizeof r->DepthBiasClamp);
++    hash = pso_hash_bytes(hash, &r->SlopeScaledDepthBias, sizeof r->SlopeScaledDepthBias);
++    for (u32 i = 0; i < d->NumRenderTargets; ++i) {
++        const D3D12_RENDER_TARGET_BLEND_DESC* b = &d->BlendState.RenderTarget[i];
++        const u32 blend[] = {d->RTVFormats[i], b->BlendEnable, b->LogicOpEnable, b->SrcBlend, b->DestBlend,
++            b->BlendOp, b->SrcBlendAlpha, b->DestBlendAlpha, b->BlendOpAlpha, b->LogicOp, b->RenderTargetWriteMask};
++        hash = pso_hash_bytes(hash, blend, sizeof blend);
++    }
++    return hash;
++}
++
++static HRESULT create_graphics_pso(const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc,
++                                   u64 family, ID3D12PipelineState** out)
++{
++    pso_library_open();
++    /* None of the cached RSX pipelines use stream output or a precompiled blob. */
++    ID3D12PipelineLibrary* library = !desc->StreamOutput.NumEntries && !desc->StreamOutput.NumStrides &&
++        !desc->CachedPSO.CachedBlobSizeInBytes ? s_pso_library : NULL;
++    wchar_t name[40];
++    if (library) {
++        u64 root_id = desc->pRootSignature == s_d3d.vp_root_sig
++            ? s_d3d.vp_root_signature_id : s_d3d.root_signature_id;
++        swprintf(name, 40, L"%016llX_%016llX", (unsigned long long)hash_mix64(family, root_id),
++                 (unsigned long long)pso_descriptor_hash(desc));
++        HRESULT hr = library->lpVtbl->LoadGraphicsPipeline(library, name, desc,
++                                                           &IID_ID3D12PipelineState, (void**)out);
++        if (SUCCEEDED(hr)) {
++            ++s_pso_library_hits;
++            return hr;
++        }
++    }
++    HRESULT hr = s_d3d.device->lpVtbl->CreateGraphicsPipelineState(s_d3d.device, desc,
++                                                                  &IID_ID3D12PipelineState, (void**)out);
++    if (SUCCEEDED(hr) && library && SUCCEEDED(library->lpVtbl->StorePipeline(library, name, *out)))
++        ++s_pso_library_stores;
++    return hr;
++}
++
+ /* Compare with the closest resident pipeline sharing a shader or FP address.
+  * A miss may differ in multiple fields, so reason totals can overlap. */
+ static void vp_note_pso_miss(const VPFPEntry* want)
+@@ -4094,8 +4271,7 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
+     pd.SampleDesc.Count = 1;
+ 
+     ID3D12PipelineState* pso = NULL;
+-    hr = s_d3d.device->lpVtbl->CreateGraphicsPipelineState(
+-        s_d3d.device, &pd, &IID_ID3D12PipelineState, (void**)&pso);
++    hr = create_graphics_pso(&pd, pso_hash, &pso);
+     if (pb) pb->lpVtbl->Release(pb);
+     if (FAILED(hr)) {
+         static int _e3=0; if (PS3_LOG_FIRST(_e3, 16)) printf("[FP] PSO FAIL (fp=0x%08X, 0x%08lX)\n", fp_addr, hr);
+@@ -6836,12 +7012,275 @@ static int handle_pending_resize(void)
+ static int presentation_vsync(void)
+ {
+     static int enabled = -1;
+-    if (enabled < 0) enabled = !getenv("PS3_NOVSYNC");
++    if (enabled < 0) {
++        const char* value = getenv("PS3_NOVSYNC");
++        enabled = !value || !strcmp(value, "0");
++    }
+     return enabled;
+ }
+ 
++
++typedef struct {
++    u32 periodic, trigger;
++} FrameCapture;
++
++static FrameCapture frame_capture_due(void)
++{
++    FrameCapture result = {UINT32_MAX, UINT32_MAX};
++    /* rsxcap: snapshot whole frames (backbuffer + every offscreen RT + a draw
++     * manifest) at RSX_CAP=start[:count[:stride]] frame_counts. Runs before the
++     * present transition would matter -- the backbuffer is in PRESENT here and
++     * is restored to PRESENT after each readback. */
++    { const char* cap = getenv("RSX_CAP");
++      if (cap) {
++        static int s_cap_parsed = 0;
++        static u32 s_cap_start = 0, s_cap_count = 1, s_cap_stride = 1, s_cap_done = 0;
++        if (!s_cap_parsed) {
++            s_cap_parsed = 1;
++            u32 a = 0, b = 1, c = 1;
++            int n = sscanf(cap, "%u:%u:%u", &a, &b, &c);
++            s_cap_start  = (n >= 1 && a) ? a : 200;
++            s_cap_count  = (n >= 2 && b) ? b : 1;
++            s_cap_stride = (n >= 3 && c) ? c : 1;
++        }
++        if (s_cap_done < s_cap_count) {
++            u32 target = s_cap_start + s_cap_done * s_cap_stride;
++            if (s_d3d.frame_count >= target && s_dbg_last_draws > 0) {
++                result.periodic = s_cap_done;
++                s_cap_done++;
++            }
++        }
++      } }
++
++    /* On-demand local capture, without guessing the gameplay frame number. */
++    {
++        const char* trigger = getenv("RSX_CAP_TRIGGER");
++        if (trigger && s_dbg_last_draws) {
++            FILE* f = fopen(trigger, "rb");
++            if (f) {
++                static u32 capture_index = 100;
++                /* Throttle: a capture readbacks the whole frame synchronously,
++                 * stalling this (render) thread. A burst of triggers stalls it
++                 * long enough for the guest to recycle its pushbuffer ring while
++                 * the FIFO drain is parked, which desyncs the walker and hangs
++                 * the title. Drop triggers inside the recovery window. */
++                static ULONGLONG last_cap_ms = 0;
++                ULONGLONG now_ms = GetTickCount64();
++                fclose(f);
++                remove(trigger);
++                if (now_ms - last_cap_ms >= 500) {
++                    last_cap_ms = now_ms;
++                    result.trigger = capture_index++;
++                } else {
++                    fprintf(stderr, "[RSXCAP] trigger dropped (throttle 500ms)%c", 10);
++                }
++            }
++        }
++    }
++
++    return result;
++}
++
++
++static void execute_frame_commands(ID3D12CommandQueue* queue, ID3D12GraphicsCommandList* list,
++                                   ID3D12Device* device)
++{
++    ID3D12CommandList* command_lists[] = {(ID3D12CommandList*)list};
++    queue->lpVtbl->ExecuteCommandLists(queue, 1, command_lists);
++    /* Report debug-layer errors from the command list just submitted. */
++    { static int _iq = -1;
++      if (_iq < 0) { const char* e = getenv("D3D12_IQ"); _iq = e ? 1 : 0; }
++      if (_iq && device) {
++        ID3D12InfoQueue* iq = NULL;
++        if (SUCCEEDED(device->lpVtbl->QueryInterface(
++                device, &IID_ID3D12InfoQueue, (void**)&iq)) && iq) {
++            UINT64 n = iq->lpVtbl->GetNumStoredMessages(iq);
++            static int _printed = 0;
++            for (UINT64 mi = 0; mi < n && _printed < 80; mi++) {
++                SIZE_T len = 0;
++                iq->lpVtbl->GetMessage(iq, mi, NULL, &len);
++                D3D12_MESSAGE* m = (D3D12_MESSAGE*)malloc(len);
++                if (m && SUCCEEDED(iq->lpVtbl->GetMessage(iq, mi, m, &len))) {
++                    fprintf(stderr, "[D3D12-IQ][sev=%d id=%d] %s\n",
++                            (int)m->Severity, (int)m->ID, m->pDescription);
++                    _printed++;
++                }
++                free(m);
++            }
++            if (n) iq->lpVtbl->ClearStoredMessages(iq);
++            iq->lpVtbl->Release(iq);
++            fflush(stderr);
++        }
++      } }
++
++}
++
++
++/* The producer snapshots guest inputs into closed commands and per-parity
++ * uploads. The consumer receives handles and scalars only. Shared descriptors
++ * and resources remain owned by the submission until its fence completes. */
++typedef struct {
++    ID3D12GraphicsCommandList* list;
++    ID3D12CommandQueue* queue;
++    IDXGISwapChain3* swapchain;
++    ID3D12Device* device;
++    ID3D12Fence* fence;
++    u64 fence_value, frame;
++    u32 flip;
++    int display, interval, timed, trace;
++} FramePacket;
++
++static struct {
++    FramePacket packet[FRAME_COUNT];
++    HANDLE thread, work, complete, stop;
++    rsx_d3d12_present_completed completed;
++    u32 submitted_parity, backbuffer;
++    int pending, timed;
++    HRESULT present_result, signal_result;
++} s_present_worker;
++
++static void trace_packet_span(const FramePacket* p, const char* phase, double start, double end, u32 value)
++{
++    if (p->trace && end - start >= 0.004)
++        fprintf(stderr, "[RSX stall] qpc_end_ms=%.3f frame=%llu flip=%u phase=%s ms=%.3f arg=%u\n",
++                end * 1000.0, (unsigned long long)p->frame, p->flip,
++                phase, (end - start) * 1000.0, value);
++}
++
++static DWORD WINAPI render_thread(void* unused)
++{
++    (void)unused;
++    HANDLE handles[] = {s_present_worker.work, s_present_worker.stop};
++    while (WaitForMultipleObjects(2, handles, FALSE, INFINITE) == WAIT_OBJECT_0) {
++        const FramePacket p = s_present_worker.packet[s_present_worker.submitted_parity];
++        double submitted = (p.trace || p.timed) ? perf_now() : 0.0;
++        if (p.list) execute_frame_commands(p.queue, p.list, p.device);
++        double start = (p.trace || p.timed) ? perf_now() : 0.0;
++        trace_packet_span(&p, "submit", submitted, start, 0);
++        HRESULT presented = p.display ? p.swapchain->lpVtbl->Present(p.swapchain, p.interval, 0) : S_FALSE;
++        double end = (p.trace || p.timed) ? perf_now() : 0.0;
++        trace_packet_span(&p, "present", start, end, (u32)presented);
++        HRESULT signal = p.queue->lpVtbl->Signal(p.queue, p.fence, p.fence_value);
++        s_present_worker.present_result = presented;
++        s_present_worker.signal_result = signal;
++        s_present_worker.backbuffer = p.swapchain->lpVtbl->GetCurrentBackBufferIndex(p.swapchain);
++        SetEvent(s_present_worker.complete);
++
++        /* Allow the producer to record the next parity while its cap is
++         * running here. The next packet still cannot present before it. */
++        if (p.timed && p.display && SUCCEEDED(presented) && SUCCEEDED(signal))
++            s_present_worker.completed(end * 1000.0, (end - submitted) * 1000.0);
++    }
++    return 0;
++}
++
++static void enqueue_frame_packet(u32 parity, ID3D12GraphicsCommandList* list)
++{
++    extern unsigned cellGcm_flip_request_count(void);
++    FramePacket packet = {
++        .list = list, .queue = s_d3d.cmd_queue, .swapchain = s_d3d.swap_chain, .device = s_d3d.device,
++        .fence = s_d3d.fence, .fence_value = ++s_d3d.next_fence_value, .frame = s_d3d.frame_count,
++        .flip = cellGcm_flip_request_count(), .display = s_present_this_frame,
++        .interval = presentation_vsync(), .timed = s_present_worker.timed,
++        .trace = rsx_stall_mark() != 0.0
++    };
++    s_present_worker.packet[parity] = packet;
++    s_present_worker.submitted_parity = parity;
++    s_present_worker.pending = 1;
++    ResetEvent(s_present_worker.complete);
++    SetEvent(s_present_worker.work);
++}
++
++static void collect_frame_packet(void)
++{
++    const FramePacket* p = &s_present_worker.packet[s_present_worker.submitted_parity];
++    s_present_worker.pending = 0;
++    if (FAILED(s_present_worker.signal_result)) {
++        fprintf(stderr, "[GPUV] async queue signal failed (hr=%08X)\n", (unsigned)s_present_worker.signal_result);
++        s_d3d.window_closed = 1;
++        return;
++    }
++    s_d3d.last_render_fence = p->fence_value;
++    s_d3d.frame_index = s_present_worker.backbuffer;
++    if (FAILED(s_present_worker.present_result)) {
++        fprintf(stderr, "[GPUV] async Present failed (hr=%08X)\n", (unsigned)s_present_worker.present_result);
++        s_d3d.window_closed = 1;
++    } else if (s_present_worker.present_result == S_OK &&
++               (s_d3d.fps_title_enabled || s_d3d.diagnostics_enabled)) {
++        sample_presentation();
++    }
++}
++
++int rsx_d3d12_backend_frame_ready(void)
++{
++    if (s_present_worker.pending && WaitForSingleObject(s_present_worker.complete, 0) == WAIT_OBJECT_0)
++        collect_frame_packet();
++    return !s_present_worker.pending;
++}
++
++/* DXGI can send messages to the thread that owns the HWND during Present.
++ * Keep that thread dispatching even at an exceptional render/shutdown wait. */
++static void wait_for_present_event(HANDLE event)
++{
++    while (MsgWaitForMultipleObjectsEx(1, &event, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_OBJECT_0 + 1)
++        rsx_d3d12_backend_pump_messages();
++}
++
++static void stop_present_worker(void)
++{
++    if (s_present_worker.thread) {
++        if (s_present_worker.pending) {
++            wait_for_present_event(s_present_worker.complete);
++            collect_frame_packet();
++        }
++        SetEvent(s_present_worker.stop);
++        wait_for_present_event(s_present_worker.thread);
++        CloseHandle(s_present_worker.thread);
++    }
++    if (s_present_worker.work) CloseHandle(s_present_worker.work);
++    if (s_present_worker.complete) CloseHandle(s_present_worker.complete);
++    if (s_present_worker.stop) CloseHandle(s_present_worker.stop);
++    memset(&s_present_worker, 0, sizeof s_present_worker);
++}
++
++int rsx_d3d12_backend_start_present_worker(rsx_d3d12_present_completed completed)
++{
++    if (s_present_worker.thread) return 1;
++    const char* accum = getenv("RSX_ACCUM_FRAME");
++    /* A swapchain proxy owns its own pacing and has a separate lifetime
++     * contract. The producer must also own the flip boundary in this mode. */
++    if (!completed || !s_d3d.initialized || s_d3d.custom_swapchain || !accum || !atoi(accum)) return 0;
++    s_present_worker.completed = completed;
++    s_present_worker.work = CreateEvent(NULL, FALSE, FALSE, NULL);
++    s_present_worker.complete = CreateEvent(NULL, TRUE, TRUE, NULL);
++    s_present_worker.stop = CreateEvent(NULL, TRUE, FALSE, NULL);
++    if (s_present_worker.work && s_present_worker.complete && s_present_worker.stop)
++        s_present_worker.thread = CreateThread(NULL, 0, render_thread, NULL, 0, NULL);
++    if (!s_present_worker.thread) {
++        stop_present_worker();
++        fprintf(stderr, "[D3D12] present worker unavailable; using synchronous presentation\n");
++        return 0;
++    }
++    printf("[D3D12] native Present and cap worker active\n");
++    return 1;
++}
++
++int rsx_d3d12_backend_present_guest(void)
++{
++    s_present_worker.timed = 1;
++    rsx_d3d12_backend_present();
++    s_present_worker.timed = 0;
++    return s_present_worker.thread != NULL;
++}
++
+ static void render_frame(void)
+ {
++    if (!rsx_d3d12_backend_frame_ready()) {
++        wait_for_present_event(s_present_worker.complete);
++        collect_frame_packet();
++    }
++    if (s_d3d.window_closed) return;
++    const u32 recorded_parity = s_d3d.vp_parity;
+     double _rf0 = perf_on() ? perf_now() : 0.0;
+     u32 fi = s_d3d.frame_index;
+     int captured_hudless = 0;
+@@ -8421,43 +8860,19 @@ skip_dump_consider: ;
+         s_pending_scene_zeta = 0;
+     }
+ 
+-    /* Close and execute */
++    const FrameCapture capture = frame_capture_due();
++    int submit_on_producer = !s_present_worker.thread ||
++        s_sc_dump_pending || dumping || s_rtsave_state ||
++        capture.periodic != UINT32_MAX || capture.trigger != UINT32_MAX;
+     double submit_trace = rsx_stall_mark();
+-    s_d3d.cmd_list->lpVtbl->Close(s_d3d.cmd_list);
+-    ID3D12CommandList* cmd_lists[] = {(ID3D12CommandList*)s_d3d.cmd_list};
+-    s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue, 1, cmd_lists);
+-    rsx_stall_end("submit", submit_trace, 0);
+-
+-    /* D3D12_IQ=1: drain the debug layer's message queue after submitting the
+-     * frame. The legacy (is_vp=0) DrawInstanced path silently produced ZERO
+-     * pixels in flOw's render injection while ClearRenderTargetView worked, and
+-     * every input (verts, offsets, layout, MVP, PSO, root sig, depth, cull) was
+-     * verified correct -- so the only remaining explanation is a validation
+-     * error the debug layer is swallowing. Off unless the env var is set. */
+-    { static int _iq = -1;
+-      if (_iq < 0) { const char* e = getenv("D3D12_IQ"); _iq = e ? 1 : 0; }
+-      if (_iq && s_d3d.device) {
+-        ID3D12InfoQueue* iq = NULL;
+-        if (SUCCEEDED(s_d3d.device->lpVtbl->QueryInterface(
+-                s_d3d.device, &IID_ID3D12InfoQueue, (void**)&iq)) && iq) {
+-            UINT64 n = iq->lpVtbl->GetNumStoredMessages(iq);
+-            static int _printed = 0;
+-            for (UINT64 mi = 0; mi < n && _printed < 80; mi++) {
+-                SIZE_T len = 0;
+-                iq->lpVtbl->GetMessage(iq, mi, NULL, &len);
+-                D3D12_MESSAGE* m = (D3D12_MESSAGE*)malloc(len);
+-                if (m && SUCCEEDED(iq->lpVtbl->GetMessage(iq, mi, m, &len))) {
+-                    fprintf(stderr, "[D3D12-IQ][sev=%d id=%d] %s\n",
+-                            (int)m->Severity, (int)m->ID, m->pDescription);
+-                    _printed++;
+-                }
+-                free(m);
+-            }
+-            if (n) iq->lpVtbl->ClearStoredMessages(iq);
+-            iq->lpVtbl->Release(iq);
+-            fflush(stderr);
+-        }
+-      } }
++    HRESULT close_result = s_d3d.cmd_list->lpVtbl->Close(s_d3d.cmd_list);
++    if (FAILED(close_result)) {
++        fprintf(stderr, "[GPUV] command list close failed (hr=%08X)\n", (unsigned)close_result);
++        s_d3d.window_closed = 1;
++        return;
++    }
++    if (submit_on_producer) execute_frame_commands(s_d3d.cmd_queue, s_d3d.cmd_list, s_d3d.device);
++    rsx_stall_end(submit_on_producer ? "submit" : "close", submit_trace, 0);
+ 
+     if (s_sc_dump_pending) {
+         s_sc_dump_pending = 0;
+@@ -8553,78 +8968,34 @@ skip_dump_consider: ;
+         s_rtsave_state = 0;
+     }
+ 
+-    /* rsxcap: snapshot whole frames (backbuffer + every offscreen RT + a draw
+-     * manifest) at RSX_CAP=start[:count[:stride]] frame_counts. Runs before the
+-     * present transition would matter -- the backbuffer is in PRESENT here and
+-     * is restored to PRESENT after each readback. */
+-    { const char* cap = getenv("RSX_CAP");
+-      if (cap) {
+-        static int s_cap_parsed = 0;
+-        static u32 s_cap_start = 0, s_cap_count = 1, s_cap_stride = 1, s_cap_done = 0;
+-        if (!s_cap_parsed) {
+-            s_cap_parsed = 1;
+-            u32 a = 0, b = 1, c = 1;
+-            int n = sscanf(cap, "%u:%u:%u", &a, &b, &c);
+-            s_cap_start  = (n >= 1 && a) ? a : 200;
+-            s_cap_count  = (n >= 2 && b) ? b : 1;
+-            s_cap_stride = (n >= 3 && c) ? c : 1;
+-        }
+-        if (s_cap_done < s_cap_count) {
+-            u32 target = s_cap_start + s_cap_done * s_cap_stride;
+-            if (s_d3d.frame_count >= target && s_dbg_last_draws > 0) {
+-                rsx_capture_frame(fi, s_dbg_last_draws, s_cap_done, frame_hudless);
+-                s_cap_done++;
+-            }
+-        }
+-      } }
+-
+-    /* On-demand local capture, without guessing the gameplay frame number. */
+-    {
+-        const char* trigger = getenv("RSX_CAP_TRIGGER");
+-        if (trigger && s_dbg_last_draws) {
+-            FILE* f = fopen(trigger, "rb");
+-            if (f) {
+-                static u32 capture_index = 100;
+-                /* Throttle: a capture readbacks the whole frame synchronously,
+-                 * stalling this (render) thread. A burst of triggers stalls it
+-                 * long enough for the guest to recycle its pushbuffer ring while
+-                 * the FIFO drain is parked, which desyncs the walker and hangs
+-                 * the title. Drop triggers inside the recovery window. */
+-                static ULONGLONG last_cap_ms = 0;
+-                ULONGLONG now_ms = GetTickCount64();
+-                fclose(f);
+-                remove(trigger);
+-                if (now_ms - last_cap_ms >= 500) {
+-                    last_cap_ms = now_ms;
+-                    rsx_capture_frame(fi, s_dbg_last_draws, capture_index++, frame_hudless);
+-                } else {
+-                    fprintf(stderr, "[RSXCAP] trigger dropped (throttle 500ms)%c", 10);
+-                }
+-            }
+-        }
+-    }
++    if (capture.periodic != UINT32_MAX)
++        rsx_capture_frame(fi, s_dbg_last_draws, capture.periodic, frame_hudless);
++    if (capture.trigger != UINT32_MAX)
++        rsx_capture_frame(fi, s_dbg_last_draws, capture.trigger, frame_hudless);
+ 
+-    /* Present */
+-    if (s_present_this_frame) {
+-        /* SyncInterval 1 blocks until vblank: measured at 16.5 ms per frame in
+-         * battle, i.e. 27 % of the frame spent doing nothing. PS3_NOVSYNC=1
+-         * presents immediately so that cost can be priced against the frame
+-         * clock (tearing is expected). */
+-        double present_trace = rsx_stall_mark();
+-        HRESULT result = s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, presentation_vsync(), 0);
+-        rsx_stall_end("present", present_trace, (u32)result);
+-        if ((s_d3d.fps_title_enabled || s_d3d.diagnostics_enabled) && result == S_OK)
+-            sample_presentation();
++    if (s_present_worker.thread) {
++        enqueue_frame_packet(recorded_parity, submit_on_producer ? NULL : s_d3d.cmd_list);
++    } else {
++        /* Present */
++        if (s_present_this_frame) {
++            /* SyncInterval 1 blocks until vblank: measured at 16.5 ms per frame in
++             * battle, i.e. 27 % of the frame spent doing nothing. PS3_NOVSYNC=1
++             * presents immediately so that cost can be priced against the frame
++             * clock (tearing is expected). */
++            double present_trace = rsx_stall_mark();
++            HRESULT result = s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, presentation_vsync(), 0);
++            rsx_stall_end("present", present_trace, (u32)result);
++            if ((s_d3d.fps_title_enabled || s_d3d.diagnostics_enabled) && result == S_OK)
++                sample_presentation();
++        }
++
++        /* The next prepass gates shared resources and allocator Reset on this
++         * marker, including batches that leave the swapchain index unchanged. */
++        s_d3d.last_render_fence = signal_gpu_fence();
++        if (!s_d3d.last_render_fence) s_d3d.window_closed = 1;
++        s_d3d.frame_index = s_d3d.swap_chain->lpVtbl->GetCurrentBackBufferIndex(s_d3d.swap_chain);
+     }
+-
+-    /* The next prepass gates shared resources and allocator Reset on this
+-     * marker, including batches that leave the swapchain index unchanged. */
+-    s_d3d.last_render_fence = signal_gpu_fence();
+-    if (!s_d3d.last_render_fence) s_d3d.window_closed = 1;
+-    s_d3d.frame_index = s_d3d.swap_chain->lpVtbl->GetCurrentBackBufferIndex(s_d3d.swap_chain);
+-
+     s_d3d.frame_count++;
+-
+ }
+ 
+ /* ---------------------------------------------------------------------------
+@@ -11094,6 +11465,8 @@ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
+ 
+ void rsx_d3d12_backend_shutdown(void)
+ {
++    stop_present_worker();
++    pso_library_shutdown();
+     shader_cache_shutdown(&s_fp_disk_cache);
+     shader_cache_shutdown(&s_vs_disk_cache);
+     s_depth_resolve_count = 0;
+@@ -11364,6 +11737,9 @@ int rsx_d3d12_backend_init(u32 w, u32 h, const char* t)
+ }
+ void rsx_d3d12_backend_shutdown(void) {}
+ void rsx_d3d12_backend_flush_shader_cache(void) {}
++int rsx_d3d12_backend_start_present_worker(void (*completed)(double, double)) { (void)completed; return 0; }
++int rsx_d3d12_backend_frame_ready(void) { return 1; }
++int rsx_d3d12_backend_present_guest(void) { return 0; }
+ int rsx_d3d12_backend_pump_messages(void) { return 0; }
+ void rsx_d3d12_backend_present(void) {}
+ void rsx_d3d12_backend_video_frame(const u8* pixels, u32 width, u32 height)
+diff --git a/libs/video/rsx_d3d12_backend.h b/libs/video/rsx_d3d12_backend.h
+index d13aeb2..c4e89cf 100644
+--- a/libs/video/rsx_d3d12_backend.h
++++ b/libs/video/rsx_d3d12_backend.h
+@@ -130,6 +130,14 @@ void rsx_d3d12_backend_flush_shader_cache(void);
+ /* Process Win32 messages. Returns 0 normally, -1 if window closed. */
+ int rsx_d3d12_backend_pump_messages(void);
+ 
++/* Optional native presentation worker, started by the window/FIFO owner.
++ * The callback runs on the worker after a guest frame reaches Present.
++ * Times are QPC milliseconds, before applying the output frame cap. */
++typedef void (*rsx_d3d12_present_completed)(double end_ms, double present_ms);
++int rsx_d3d12_backend_start_present_worker(rsx_d3d12_present_completed completed);
++int rsx_d3d12_backend_frame_ready(void);
++int rsx_d3d12_backend_present_guest(void);
++
+ /* Force a present (useful for debugging). */
+ void rsx_d3d12_backend_present(void);
+ 

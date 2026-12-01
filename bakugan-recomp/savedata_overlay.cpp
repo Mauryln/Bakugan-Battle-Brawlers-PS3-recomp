@@ -385,6 +385,7 @@ void render_picker(OverlayCanvas& canvas)
 
 bool upload_canvas(OverlayCanvas& canvas)
 {
+    if (!rsx_d3d12_backend_wait_shared_uploads()) return false;
     BitmapData data{};
     const Rect rect(0, 0, static_cast<INT>(canvas.width), static_cast<INT>(canvas.height));
     if (canvas.bitmap->LockBits(&rect, ImageLockModeRead, PixelFormat32bppPARGB, &data) != Ok)
@@ -569,6 +570,8 @@ bool build_resources(void* device_ptr)
 bool create_canvas_upload(OverlayCanvas& canvas, UINT width, UINT height, UINT index)
 {
     if (canvas.texture && canvas.width == width && canvas.height == height) return true;
+    // The current canvas and its shader-visible descriptor may still be in use.
+    if (!rsx_d3d12_backend_wait_shared_uploads()) return false;
     OverlayCanvas next;
     next.width = width;
     next.height = height;

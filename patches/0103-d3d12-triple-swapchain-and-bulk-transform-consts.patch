@@ -1,0 +1,788 @@
+diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -1970,13 +1970,18 @@
+            (end <= GCM_CONTROL_GUEST_ADDR || ea >= GCM_CONTROL_GUEST_ADDR + 0x1000u);
+ }
+ 
+-static int gcm_fifo_bulk(rsx_state* state, u32 subch, u32 method, u32 src, u32 count)
++/* Return the number of leading words consumed by the bulk handler. */
++static u32 gcm_fifo_bulk(rsx_state* state, u32 subch, u32 method, u32 src, u32 count)
+ {
+     extern u8* vm_base;
++    const u32 const_end = NV4097_SET_TRANSFORM_CONSTANT + NV4097_SET_TRANSFORM_CONSTANT_DWORDS * 4;
+     const int constants = subch == 0 && method >= NV4097_SET_TRANSFORM_CONSTANT_LOAD &&
+-        method < NV4097_SET_TRANSFORM_CONSTANT + NV4097_SET_TRANSFORM_CONSTANT_DWORDS * 4;
++        method < const_end;
+     const int inline_data = (subch == 4 || subch == 5) && method >= 0x0400u &&
+         method <= 0x07FCu && count <= (0x0800u - method) / 4;
++    if (constants && count > (const_end - method) / 4)
++        count = (const_end - method) / 4;
++    if (constants && count < 2) return 0;
+     if ((!constants && !inline_data) || !vm_base || !gcm_bulk_ram(src, count * 4))
+         return 0;
+ 
+@@ -1984,7 +1989,7 @@
+     if (scalar < 0) {
+         static const char* const watches[] = {
+             "GCM_VAL_WATCH", "GCM_SUBCH_GATE", "GCM_METHOD_HIST", "GCM2D_TRACE",
+-            "RSX_LIVE_FEED_DBG", "PPU_RWATCH", "PPU_WWATCH", "PPU_FORCE_READ_ADDR",
++            "RSX_TRACE", "RSX_LIVE_FEED_DBG", "PPU_RWATCH", "PPU_WWATCH", "PPU_FORCE_READ_ADDR",
+             "PPU_RVAL", "PPU_WVAL", "YDKJ_RWATCH", "PPU_HOTMAP", "PPU_HOTREAD",
+             "PPU_SPINBT", "PT"
+         };
+@@ -1993,7 +1998,7 @@
+             scalar = getenv(watches[i]) != NULL;
+     }
+     if (scalar) return 0;
+-    if (constants) return rsx_write_transform_constants_be(state, method, vm_base + src, count);
++    if (constants) return rsx_write_transform_constants_be(state, method, vm_base + src, count) ? count : 0;
+ 
+     /* NV308A COLOR words land verbatim in guest memory. Preserve the initial
+      * six diagnostic words, and scalar ordering for self-overlapping writes. */
+@@ -2007,7 +2012,7 @@
+         (dst < (u64)src + bytes && (u64)src < dst + bytes))
+         return 0;
+     gcm_row_copy((u32)dst, src, bytes);
+-    return 1;
++    return count;
+ }
+ 
+ /* GCM_GET_EQ_PUT=1: see where get is published at the end of a pass. */
+@@ -2390,8 +2395,11 @@
+               } }
+             const ps3_gp_fifo_span method_span = count ? ps3_gp_fifo_begin() : (ps3_gp_fifo_span){0, 0};
+             const u32 raw_method = (subch << 13) | method;
++            u32 bulk_words = 0;
+             if (type == 0 && count > 1 && base_ea && start_io > s_fifo_getoff && end_io >= start_io &&
+-                end_io < put && gcm_fifo_bulk(&s_state, subch, method, base_ea, count)) {
++                end_io < put)
++                bulk_words = gcm_fifo_bulk(&s_state, subch, method, base_ea, count);
++            if (bulk_words && bulk_words == count) {
+                 ps3_gp_fifo_end(method_span, raw_method, count);
+                 s_fifo_getoff += 4 + count * 4;
+                 continue;
+@@ -2477,7 +2485,8 @@
+                 s_fifo_getoff += 4 + count * 4;
+                 continue;
+             }
+-            u32 i = 0;
++            /* A packet can continue past the constant window into other registers. */
++            u32 i = bulk_words;
+             for (; i < count; i++) {
+                 u32 dea = base_ea ? (base_ea + (i << 2)) : gcm_io2ea(s_fifo_getoff + 4 + i * 4);
+                 if (!dea) break;
+diff --git a/libs/video/rsx_commands.c b/libs/video/rsx_commands.c
+--- a/libs/video/rsx_commands.c
++++ b/libs/video/rsx_commands.c
+@@ -990,9 +990,12 @@
+         count - has_load > NV4097_SET_TRANSFORM_CONSTANT_DWORDS - first)
+         return 0;
+ 
+-    static int scalar = -1;
+-    if (scalar < 0) scalar = getenv("TCONST_DBG") || getenv("SEQ_DBG");
+-    if (scalar) return 0;
++    static int scalar = -1, log_load = -1;
++    if (scalar < 0) {
++        scalar = getenv("TCONST_DBG") || getenv("SEQ_DBG");
++        log_load = getenv("LOAD_DBG") != NULL;
++    }
++    if (scalar || (has_load && log_load)) return 0;
+     u32 load = state->transform_constant_load;
+     if (has_load) {
+         memcpy(&load, words, sizeof load);
+@@ -1002,7 +1005,7 @@
+     if (load > UINT32_MAX - (NV4097_SET_TRANSFORM_CONSTANT_DWORDS / 4 - 1))
+         return 0;
+     if (has_load) {
+-        rsx_process_method(state, NV4097_SET_TRANSFORM_CONSTANT_LOAD, load);
++        state->transform_constant_load = load;
+         words += sizeof(u32);
+         --count;
+     }
+@@ -1012,25 +1015,22 @@
+     if (first_lane >= limit) return 1;
+     if (count > limit - first_lane) count = limit - first_lane;
+ 
+-    u32 converted[NV4097_SET_TRANSFORM_CONSTANT_DWORDS];
+-    for (u32 i = 0; i < count; ++i) {
+-        u32 be;
+-        memcpy(&be, words + i * sizeof(u32), sizeof be);
+-        converted[i] = __builtin_bswap32(be);
+-    }
+     u8* dst = (u8*)state->vertex_constants + first_lane * sizeof(u32);
+     u32 changed = 0, lo = count, hi = 0;
+     for (u32 i = 0; i < count; ++i) {
+-        u32 old;
+-        memcpy(&old, dst + i * sizeof(u32), sizeof old);
+-        if (old != converted[i]) {
++        u32 be, old;
++        u8* lane = dst + i * sizeof(u32);
++        memcpy(&be, words + i * sizeof(u32), sizeof be);
++        memcpy(&old, lane, sizeof old);
++        const u32 value = __builtin_bswap32(be);
++        if (old != value) {
++            memcpy(lane, &value, sizeof value);
+             if (!changed) lo = i;
+             hi = i;
+             ++changed;
+         }
+     }
+     if (changed) {
+-        memcpy(dst, converted, count * sizeof(u32));
+         lo = (first_lane + lo) / 4;
+         hi = (first_lane + hi) / 4;
+         if (!state->vertex_constants_dirty) {
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -78,7 +78,8 @@
+  * Constants
+  * -----------------------------------------------------------------------*/
+ 
+-#define FRAME_COUNT         2   /* double buffering */
++#define FRAME_COUNT         2   /* resource parities and frame packets */
++#define NATIVE_SWAP_BUFFERS 3
+ #define MAX_VERTICES    393216  /* per-frame vertex buffer (dbgfont submits
+                                  * ~7.5k verts/frame; leave generous headroom) */
+ #define MAX_DRAWS         8192  /* Keep postprocessing/HUD after busy arena passes.
+@@ -325,7 +326,7 @@
+     ID3D12GraphicsCommandList* cmd_lists[FRAME_COUNT];
+     ID3D12GraphicsCommandList* cmd_list; /* producer's current recording */
+     ID3D12GraphicsCommandList* copy_lists[FRAME_COUNT];
+-    ID3D12Resource*            backbuffers[FRAME_COUNT];
++    ID3D12Resource*            backbuffers[NATIVE_SWAP_BUFFERS];
+     int                        native_packets;
+ 
+     /* Synchronization */
+@@ -999,12 +1000,22 @@
+ {
+     if (!start) return 0.0;
+     double end = perf_now();
+-    if (end - start >= (!strcmp(phase, "present-wait") ? 0.0 : 0.004)) {
++    if (end - start >= 0.004) {
+         extern unsigned cellGcm_flip_request_count(void);
+         fprintf(stderr, "[RSX stall] qpc_end_ms=%.3f frame=%llu flip=%u phase=%s ms=%.3f arg=%u\n",
+                 end * 1000.0, (unsigned long long)s_d3d.frame_count, cellGcm_flip_request_count(),
+                 phase, (end - start) * 1000.0, subject);
+     }
++    return end;
++}
++
++static double trace_present_wait(double start, u32 in_flight, u32 flip_id)
++{
++    if (!start) return 0.0;
++    const double end = perf_now();
++    fprintf(stderr, "[RSX stall] qpc_end_ms=%.3f frame=%llu flip_id=%u phase=present-wait ms=%.3f arg=%u\n",
++            end * 1000.0, (unsigned long long)s_d3d.frame_count, flip_id,
++            (end - start) * 1000.0, in_flight);
+     return end;
+ }
+ 
+@@ -1285,6 +1296,18 @@
+         s_d3d.device, 0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, NULL,
+         &IID_ID3D12GraphicsCommandList, (void**)list);
+     return SUCCEEDED(hr) ? (*list)->lpVtbl->Close(*list) : hr;
++}
++
++static ID3D12Resource* create_hudless_target(u32 width, u32 height, D3D12_RESOURCE_FLAGS flags);
++
++static HRESULT get_native_backbuffers(void)
++{
++    for (u32 i = 0; i < NATIVE_SWAP_BUFFERS; ++i) {
++        HRESULT hr = s_d3d.swap_chain->lpVtbl->GetBuffer(
++            s_d3d.swap_chain, i, &IID_ID3D12Resource, (void**)&s_d3d.backbuffers[i]);
++        if (FAILED(hr)) return hr;
++    }
++    return S_OK;
+ }
+ 
+ static HRESULT create_frame_srv_heap(void)
+@@ -1480,6 +1503,12 @@
+     }
+     s_d3d.custom_swapchain = swap_chain1 != NULL;
+     if (!swap_chain1) {
++        const char* frame_gen = getenv("PS3_FRAME_GEN");
++        s_d3d.native_packets = !frame_gen || _stricmp(frame_gen, "fsr3") != 0;
++        if (s_d3d.native_packets) {
++            sc_desc.BufferCount = NATIVE_SWAP_BUFFERS;
++            sc_desc.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
++        }
+         hr = factory->lpVtbl->CreateSwapChainForHwnd(
+             factory, (IUnknown*)s_d3d.cmd_queue,
+             s_d3d.hwnd, &sc_desc, NULL, NULL, &swap_chain1);
+@@ -1502,6 +1531,14 @@
+         printf("[D3D12] ERROR: QueryInterface for SwapChain3 failed\n");
+         return -1;
+     }
++    if (s_d3d.native_packets) {
++        hr = s_d3d.swap_chain->lpVtbl->SetMaximumFrameLatency(s_d3d.swap_chain, FRAME_COUNT);
++        if (SUCCEEDED(hr)) hr = get_native_backbuffers();
++        if (FAILED(hr)) {
++            fprintf(stderr, "[D3D12] native swapchain setup failed (0x%08lX)\n", (unsigned long)hr);
++            return -1;
++        }
++    }
+ 
+     const char* mode = getenv("PS3_WINDOW_MODE");
+     s_d3d.fullscreen_on_activation = mode && _stricmp(mode, "fullscreen") == 0;
+@@ -1523,24 +1560,22 @@
+     D3D12_CPU_DESCRIPTOR_HANDLE rtv_handle = s_d3d.rtv_heap_cpu_base;
+ 
+     for (u32 i = 0; i < FRAME_COUNT; i++) {
+-        hr = s_d3d.swap_chain->lpVtbl->GetBuffer(
+-            s_d3d.swap_chain, i, &IID_ID3D12Resource,
+-            s_output_pass.record ? (void**)&s_d3d.output_targets[i] : (void**)&s_d3d.render_targets[i]);
+-        if (FAILED(hr)) return -1;
+-
+-        if (s_output_pass.record) {
+-            D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+-            D3D12_RESOURCE_DESC desc = {0};
+-            desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+-            desc.Width = width; desc.Height = height;
+-            desc.DepthOrArraySize = 1; desc.MipLevels = 1;
+-            desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+-            desc.SampleDesc.Count = 1;
+-            desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+-            hr = s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp,
+-                D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, NULL,
+-                &IID_ID3D12Resource, (void**)&s_d3d.render_targets[i]);
++        if (s_d3d.native_packets) {
++            if (s_output_pass.record) {
++                s_d3d.output_targets[i] = create_hudless_target(s_d3d.present_width, s_d3d.present_height,
++                                                              D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
++                if (!s_d3d.output_targets[i]) return -1;
++            }
++        } else {
++            hr = s_d3d.swap_chain->lpVtbl->GetBuffer(
++                s_d3d.swap_chain, i, &IID_ID3D12Resource,
++                s_output_pass.record ? (void**)&s_d3d.output_targets[i] : (void**)&s_d3d.render_targets[i]);
+             if (FAILED(hr)) return -1;
++        }
++
++        if (s_output_pass.record || s_d3d.native_packets) {
++            s_d3d.render_targets[i] = create_hudless_target(width, height, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
++            if (!s_d3d.render_targets[i]) return -1;
+         }
+ 
+         s_d3d.device->lpVtbl->CreateRenderTargetView(
+@@ -1641,6 +1676,10 @@
+         if (FAILED(hr)) return -1;
+         hr = create_closed_frame_list(s_d3d.cmd_allocators[i], &s_d3d.cmd_lists[i]);
+         if (FAILED(hr)) return -1;
++        if (s_d3d.native_packets) {
++            hr = create_closed_frame_list(s_d3d.cmd_allocators[i], &s_d3d.copy_lists[i]);
++            if (FAILED(hr)) return -1;
++        }
+     }
+ 
+     /* Create fence */
+@@ -2059,7 +2098,7 @@
+     }
+ 
+     printf("[D3D12] Initialization complete (%ux%u, %u buffers, pipeline=%s)\n",
+-           width, height, FRAME_COUNT,
++           width, height, s_d3d.native_packets ? NATIVE_SWAP_BUFFERS : FRAME_COUNT,
+            s_d3d.pipeline_ready ? "ready" : "NOT ready");
+     return 0;
+ }
+@@ -7019,11 +7058,13 @@
+     if (s_d3d.custom_swapchain && s_swapchain_provider.prepare_resize)
+         s_swapchain_provider.prepare_resize(s_d3d.swap_chain);
+ 
+-    for (u32 i = 0; i < FRAME_COUNT; i++) {
++    for (u32 i = 0; i < NATIVE_SWAP_BUFFERS; ++i) {
+         if (s_d3d.backbuffers[i]) {
+             s_d3d.backbuffers[i]->lpVtbl->Release(s_d3d.backbuffers[i]);
+             s_d3d.backbuffers[i] = NULL;
+         }
++    }
++    for (u32 i = 0; i < FRAME_COUNT; i++) {
+         if (s_output_pass_ready) {
+             if (s_d3d.output_targets[i]) {
+                 s_d3d.output_targets[i]->lpVtbl->Release(s_d3d.output_targets[i]);
+@@ -7042,8 +7083,9 @@
+     }
+ 
+     HRESULT hr = s_d3d.swap_chain->lpVtbl->ResizeBuffers(
+-        s_d3d.swap_chain, FRAME_COUNT, new_w, new_h,
+-        DXGI_FORMAT_R8G8B8A8_UNORM, 0);
++        s_d3d.swap_chain, s_d3d.native_packets ? NATIVE_SWAP_BUFFERS : FRAME_COUNT, new_w, new_h,
++        DXGI_FORMAT_R8G8B8A8_UNORM,
++        s_d3d.native_packets ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0);
+     if (FAILED(hr)) {
+         fprintf(stderr, "[D3D12] ResizeBuffers(%ux%u) failed (0x%08lX)\n",
+                 new_w, new_h, (unsigned long)hr);
+@@ -7056,21 +7098,27 @@
+         s_d3d.fps_title_start = 0;
+ 
+     s_d3d.frame_index = s_d3d.swap_chain->lpVtbl->GetCurrentBackBufferIndex(s_d3d.swap_chain);
++    if (s_d3d.native_packets && FAILED(get_native_backbuffers())) {
++        fprintf(stderr, "[D3D12] could not reacquire native backbuffers after resize\n");
++        return -1;
++    }
+     D3D12_CPU_DESCRIPTOR_HANDLE rtv_handle = s_d3d.rtv_heap_cpu_base;
+     for (u32 i = 0; i < FRAME_COUNT; i++) {
+-        hr = s_d3d.swap_chain->lpVtbl->GetBuffer(
+-            s_d3d.swap_chain, i, &IID_ID3D12Resource,
+-            s_d3d.native_packets ? (void**)&s_d3d.backbuffers[i] :
+-            s_output_pass_ready ? (void**)&s_d3d.output_targets[i] : (void**)&s_d3d.render_targets[i]);
+-        if (FAILED(hr)) {
+-            fprintf(stderr, "[D3D12] GetBuffer(%u) after resize failed (0x%08lX)\n",
+-                    i, (unsigned long)hr);
+-            return -1;
+-        }
+-        if (s_d3d.native_packets && s_output_pass_ready) {
+-            s_d3d.output_targets[i] = create_hudless_target(s_d3d.present_width, s_d3d.present_height,
+-                                                          D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+-            if (!s_d3d.output_targets[i]) return -1;
++        if (s_d3d.native_packets) {
++            if (s_output_pass_ready) {
++                s_d3d.output_targets[i] = create_hudless_target(s_d3d.present_width, s_d3d.present_height,
++                                                              D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
++                if (!s_d3d.output_targets[i]) return -1;
++            }
++        } else {
++            hr = s_d3d.swap_chain->lpVtbl->GetBuffer(
++                s_d3d.swap_chain, i, &IID_ID3D12Resource,
++                s_output_pass_ready ? (void**)&s_d3d.output_targets[i] : (void**)&s_d3d.render_targets[i]);
++            if (FAILED(hr)) {
++                fprintf(stderr, "[D3D12] GetBuffer(%u) after resize failed (0x%08lX)\n",
++                        i, (unsigned long)hr);
++                return -1;
++            }
+         }
+         if (!s_output_pass_ready && !s_d3d.native_packets) {
+             s_d3d.device->lpVtbl->CreateRenderTargetView(
+@@ -7165,19 +7213,22 @@
+ }
+ 
+ 
+-static void execute_frame_commands(ID3D12CommandQueue* queue, ID3D12GraphicsCommandList* list,
+-                                   ID3D12GraphicsCommandList* copy, ID3D12Device* device)
++static HRESULT execute_frame_commands(ID3D12CommandQueue* queue, ID3D12GraphicsCommandList* list,
++                                      ID3D12GraphicsCommandList* copy, u64 fence_value)
+ {
+     ID3D12CommandList* command_lists[] = {(ID3D12CommandList*)(list ? list : copy), (ID3D12CommandList*)copy};
+     if (list || copy)
+         queue->lpVtbl->ExecuteCommandLists(queue, list && copy ? 2 : 1, command_lists);
++    /* Protect the parity's uploads and command allocator as soon as the GPU
++     * finishes its lists, even if the following Present has to wait. */
++    const HRESULT signal = fence_value ? queue->lpVtbl->Signal(queue, s_d3d.fence, fence_value) : S_OK;
+     /* Report debug-layer errors from the command list just submitted. */
+     { static int _iq = -1;
+       if (_iq < 0) { const char* e = getenv("D3D12_IQ"); _iq = e ? 1 : 0; }
+-      if (_iq && device) {
++      if (_iq && s_d3d.device && (list || copy)) {
+         ID3D12InfoQueue* iq = NULL;
+-        if (SUCCEEDED(device->lpVtbl->QueryInterface(
+-                device, &IID_ID3D12InfoQueue, (void**)&iq)) && iq) {
++        if (SUCCEEDED(s_d3d.device->lpVtbl->QueryInterface(
++                s_d3d.device, &IID_ID3D12InfoQueue, (void**)&iq)) && iq) {
+             UINT64 n = iq->lpVtbl->GetNumStoredMessages(iq);
+             static int _printed = 0;
+             for (UINT64 mi = 0; mi < n && _printed < 80; mi++) {
+@@ -7197,6 +7248,7 @@
+         }
+       } }
+ 
++    return signal;
+ }
+ 
+ 
+@@ -7222,7 +7274,7 @@
+     rsx_d3d12_present_flip flip;
+     const ps3_guest_perf_sample* guest;
+     double wait_started;
+-    u32 wait_in_flight;
++    u32 wait_in_flight, wait_flip_id;
+ } s_present_worker;
+ 
+ static void trace_packet_span(const FramePacket* p, const char* phase, double start, double end, u32 value)
+@@ -7278,15 +7330,14 @@
+                 const u32 backbuffer = swapchain->lpVtbl->GetCurrentBackBufferIndex(swapchain);
+                 result = record_present_copy(parity, p.output, s_d3d.backbuffers[backbuffer]);
+             }
+-            if (SUCCEEDED(result))
+-                execute_frame_commands(queue, p.list, p.display ? s_d3d.copy_lists[parity] : NULL, s_d3d.device);
++            const HRESULT signal = execute_frame_commands(queue, SUCCEEDED(result) ? p.list : NULL,
++                SUCCEEDED(result) && p.display ? s_d3d.copy_lists[parity] : NULL, p.fence_value);
+             double start = (p.trace || p.timed) ? perf_now() : 0.0;
+             trace_packet_span(&p, "submit", submitted, start, 0);
+-            if (SUCCEEDED(result) && p.display)
++            if (SUCCEEDED(result) && SUCCEEDED(signal) && p.display)
+                 result = swapchain->lpVtbl->Present(swapchain, p.interval, 0);
+             double end = (p.trace || p.timed) ? perf_now() : 0.0;
+             trace_packet_span(&p, "present", start, end, (u32)result);
+-            HRESULT signal = queue->lpVtbl->Signal(queue, s_d3d.fence, p.fence_value);
+             if (FAILED(result) || FAILED(signal)) failure = FAILED(result) ? result : signal;
+             const int timed = p.timed && p.display && SUCCEEDED(result) && SUCCEEDED(signal);
+             ps3_guest_perf_sample guest;
+@@ -7348,13 +7399,13 @@
+ static void end_present_wait(void)
+ {
+     const double start = s_present_worker.wait_started;
+-    const double end = rsx_stall_end("present-wait", start, s_present_worker.wait_in_flight);
++    const double end = trace_present_wait(start, s_present_worker.wait_in_flight, s_present_worker.wait_flip_id);
+     if (ps3_guest_perf_enabled && start) ps3_gp_note_present_wait(end - start);
+     s_present_worker.wait_started = 0.0;
+ }
+ 
+ /* Called before FIFO draining: VB/IB/CB writes start there, before render_frame. */
+-rsx_d3d12_frame_slot rsx_d3d12_backend_frame_slot(void)
++rsx_d3d12_frame_slot rsx_d3d12_backend_frame_slot(const rsx_d3d12_present_flip* flip)
+ {
+     if (!s_present_worker.thread)
+         return s_d3d.window_closed ? RSX_D3D12_SLOT_CLOSED : RSX_D3D12_SLOT_READY;
+@@ -7365,11 +7416,13 @@
+     const u64 required = s_d3d.frame_fence_val[s_d3d.vp_parity];
+     const int ready = !s_d3d.window_closed &&
+         in_flight < FRAME_COUNT && completed >= required;
++    if (s_present_worker.wait_started && flip) s_present_worker.wait_flip_id = flip->id;
+     if (ready || s_d3d.window_closed) {
+         end_present_wait();
+     } else if (!s_present_worker.wait_started) {
+         s_present_worker.wait_started = rsx_stall_mark();
+         s_present_worker.wait_in_flight = in_flight;
++        s_present_worker.wait_flip_id = flip ? flip->id : s_present_worker.packet[s_d3d.vp_parity].flip.id;
+     }
+     if (s_d3d.window_closed) return RSX_D3D12_SLOT_CLOSED;
+     if (in_flight >= FRAME_COUNT) return RSX_D3D12_SLOT_FULL;
+@@ -7378,7 +7431,8 @@
+ 
+ int rsx_d3d12_backend_frame_ready(void)
+ {
+-    return rsx_d3d12_backend_frame_slot() == RSX_D3D12_SLOT_READY;
++    return rsx_d3d12_backend_frame_slot(s_present_worker.timed ? &s_present_worker.flip : NULL)
++        == RSX_D3D12_SLOT_READY;
+ }
+ 
+ /* DXGI can send messages to the HWND owner during Present. */
+@@ -7406,9 +7460,11 @@
+     if (!in_flight && completed != UINT64_MAX && completed >= latest_frame_fence())
+         return !s_d3d.window_closed;
+     double trace = rsx_stall_mark();
++    const u32 flip_id = s_present_worker.timed ? s_present_worker.flip.id :
++        s_present_worker.packet[(s_present_worker.submitted - 1) % FRAME_COUNT].flip.id;
+     drain_present_packets();
+     const int ready = wait_for_fence_value(latest_frame_fence()) && !s_d3d.window_closed;
+-    rsx_stall_end("present-wait", trace, in_flight);
++    trace_present_wait(trace, in_flight, flip_id);
+     if (!ready) s_d3d.window_closed = 1;
+     return ready;
+ }
+@@ -7437,14 +7493,7 @@
+     if (!completed || !s_d3d.initialized || s_d3d.custom_swapchain ||
+         (frame_gen && !_stricmp(frame_gen, "fsr3")) || !accum || !atoi(accum)) return 0;
+ 
+-    ID3D12Resource* targets[FRAME_COUNT] = {0};
+-    for (u32 i = 0; i < FRAME_COUNT; ++i) {
+-        if (FAILED(create_closed_frame_list(s_d3d.cmd_allocators[i], &s_d3d.copy_lists[i])))
+-            goto fallback;
+-        targets[i] = create_hudless_target(s_d3d.present_width, s_d3d.present_height,
+-                                           D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+-        if (!targets[i]) goto fallback;
+-    }
++    if (!s_d3d.native_packets) return 0;
+     s_present_worker.completed = completed;
+     s_present_worker.work = CreateEvent(NULL, FALSE, FALSE, NULL);
+     s_present_worker.complete = CreateEvent(NULL, FALSE, FALSE, NULL);
+@@ -7453,29 +7502,11 @@
+         s_present_worker.thread = CreateThread(NULL, 0, render_thread, NULL, 0, NULL);
+     if (!s_present_worker.thread) goto fallback;
+ 
+-    ID3D12Resource** output = s_output_pass_ready ? s_d3d.output_targets : s_d3d.render_targets;
+-    for (u32 i = 0; i < FRAME_COUNT; ++i) {
+-        s_d3d.backbuffers[i] = output[i];
+-        output[i] = targets[i];
+-        if (!s_output_pass_ready) {
+-            D3D12_CPU_DESCRIPTOR_HANDLE rtv = s_d3d.rtv_heap_cpu_base;
+-            rtv.ptr += (u64)i * s_d3d.rtv_descriptor_size;
+-            s_d3d.device->lpVtbl->CreateRenderTargetView(s_d3d.device, output[i], NULL, rtv);
+-        }
+-    }
+-    s_d3d.native_packets = 1;
+     printf("[D3D12] native Present and cap worker active (depth=%u)\n", FRAME_COUNT);
+     return 1;
+ 
+ fallback:
+     stop_present_worker();
+-    for (u32 i = 0; i < FRAME_COUNT; ++i) {
+-        if (targets[i]) targets[i]->lpVtbl->Release(targets[i]);
+-        if (s_d3d.copy_lists[i]) {
+-            s_d3d.copy_lists[i]->lpVtbl->Release(s_d3d.copy_lists[i]);
+-            s_d3d.copy_lists[i] = NULL;
+-        }
+-    }
+     fprintf(stderr, "[D3D12] present worker unavailable; using synchronous presentation\n");
+     return 0;
+ }
+@@ -7505,7 +7536,9 @@
+     }
+     if (s_d3d.window_closed) return;
+     double _rf0 = perf_on() ? perf_now() : 0.0;
+-    u32 fi = s_d3d.native_packets ? recorded_parity : s_d3d.frame_index;
++    /* A synchronous offscreen batch must keep the same target until a flip.
++     * Only the packet worker ties its target to the recording parity. */
++    u32 fi = s_present_worker.thread ? recorded_parity : s_d3d.frame_index % FRAME_COUNT;
+     s_d3d.cmd_list = s_d3d.cmd_lists[recorded_parity];
+     int captured_hudless = 0;
+     int recorded_scene = 0;
+@@ -7539,8 +7572,15 @@
+     double fence_trace = rsx_stall_mark();
+     int retired = s_present_worker.thread || wait_for_fence_value(latest_frame_fence());
+     if (s_d3d.window_toggle_pending || s_d3d.resize_pending ||
+-        (s_d3d.fullscreen_on_activation && GetForegroundWindow() == s_d3d.hwnd && !IsIconic(s_d3d.hwnd)))
++        (s_d3d.fullscreen_on_activation && GetForegroundWindow() == s_d3d.hwnd && !IsIconic(s_d3d.hwnd))) {
+         retired = retired && rsx_d3d12_backend_wait_shared_uploads();
++        /* The render fence precedes Present. Retire the DXGI work too before
++         * changing modes or releasing its backbuffers. */
++        if (retired && s_d3d.native_packets) {
++            const u64 present_fence = signal_gpu_fence();
++            retired = present_fence && wait_for_fence_value(present_fence);
++        }
++    }
+     rsx_stall_end("fence", fence_trace, 0);
+     if (!retired) {
+         s_d3d.window_closed = 1;
+@@ -7558,7 +7598,7 @@
+             render_frame_abort(0);
+             return;
+         }
+-        if (!s_d3d.native_packets) fi = s_d3d.frame_index;
++        if (!s_present_worker.thread) fi = s_d3d.frame_index % FRAME_COUNT;
+     }
+     if (perf_on()) s_perf_fence += perf_now() - fence_start;
+     u32 test_triangle = UINT32_MAX;
+@@ -9116,7 +9156,7 @@
+     if (submit_on_producer) {
+         drain_present_packets();
+         if (s_d3d.window_closed) return;
+-        execute_frame_commands(s_d3d.cmd_queue, s_d3d.cmd_list, NULL, s_d3d.device);
++        execute_frame_commands(s_d3d.cmd_queue, s_d3d.cmd_list, NULL, 0);
+     }
+     rsx_stall_end(submit_on_producer ? "submit" : "close", submit_trace, 0);
+ 
+@@ -9222,6 +9262,23 @@
+     if (s_present_worker.thread) {
+         enqueue_frame_packet(recorded_parity, submit_on_producer ? NULL : s_d3d.cmd_list);
+     } else {
++        if (s_d3d.native_packets) {
++            if (s_present_this_frame) {
++                ID3D12Resource* output = s_output_pass_ready ? s_d3d.output_targets[fi] : s_d3d.render_targets[fi];
++                HRESULT hr = record_present_copy(recorded_parity, output, s_d3d.backbuffers[s_d3d.frame_index]);
++                if (FAILED(hr)) {
++                    fprintf(stderr, "[GPUV] synchronous present copy failed (hr=%08X)\n", (unsigned)hr);
++                    s_d3d.window_closed = 1;
++                    return;
++                }
++                execute_frame_commands(s_d3d.cmd_queue, NULL, s_d3d.copy_lists[recorded_parity], 0);
++            }
++            s_d3d.frame_fence_val[recorded_parity] = signal_gpu_fence();
++            if (!s_d3d.frame_fence_val[recorded_parity]) {
++                s_d3d.window_closed = 1;
++                return;
++            }
++        }
+         /* Present */
+         if (s_present_this_frame) {
+             /* SyncInterval 1 blocks until vblank: measured at 16.5 ms per frame in
+@@ -9237,8 +9294,10 @@
+ 
+         /* The next prepass gates shared resources and allocator Reset on this
+          * marker, including batches that leave the swapchain index unchanged. */
+-        s_d3d.frame_fence_val[recorded_parity] = signal_gpu_fence();
+-        if (!s_d3d.frame_fence_val[recorded_parity]) s_d3d.window_closed = 1;
++        if (!s_d3d.native_packets) {
++            s_d3d.frame_fence_val[recorded_parity] = signal_gpu_fence();
++            if (!s_d3d.frame_fence_val[recorded_parity]) s_d3d.window_closed = 1;
++        }
+         s_d3d.frame_index = s_d3d.swap_chain->lpVtbl->GetCurrentBackBufferIndex(s_d3d.swap_chain);
+     }
+     s_d3d.frame_count++;
+@@ -9821,7 +9880,7 @@
+     enum { DUP_SLOTS = 8192 };
+     static u64 keys[DUP_SLOTS];
+     static u32 gen = 0xFFFFFFFFu;
+-    const u32 frame = s_d3d.native_packets ? (u32)s_d3d.vp_parity : s_d3d.frame_index;
++    const u32 frame = s_present_worker.thread ? (u32)s_d3d.vp_parity : s_d3d.frame_index;
+     if (gen != frame) {
+         gen = frame;
+         memset(keys, 0, sizeof keys);
+@@ -11857,10 +11916,11 @@
+     if (s_d3d.root_signature) s_d3d.root_signature->lpVtbl->Release(s_d3d.root_signature);
+     if (s_d3d.fence) s_d3d.fence->lpVtbl->Release(s_d3d.fence);
+     if (s_d3d.fence_event) CloseHandle(s_d3d.fence_event);
++    for (u32 i = 0; i < NATIVE_SWAP_BUFFERS; ++i)
++        if (s_d3d.backbuffers[i]) s_d3d.backbuffers[i]->lpVtbl->Release(s_d3d.backbuffers[i]);
+     for (u32 i = 0; i < FRAME_COUNT; i++) {
+         if (s_d3d.cmd_lists[i]) s_d3d.cmd_lists[i]->lpVtbl->Release(s_d3d.cmd_lists[i]);
+         if (s_d3d.copy_lists[i]) s_d3d.copy_lists[i]->lpVtbl->Release(s_d3d.copy_lists[i]);
+-        if (s_d3d.backbuffers[i]) s_d3d.backbuffers[i]->lpVtbl->Release(s_d3d.backbuffers[i]);
+         if (s_d3d.cmd_allocators[i]) s_d3d.cmd_allocators[i]->lpVtbl->Release(s_d3d.cmd_allocators[i]);
+         if (s_d3d.render_targets[i]) s_d3d.render_targets[i]->lpVtbl->Release(s_d3d.render_targets[i]);
+         if (s_d3d.output_targets[i]) s_d3d.output_targets[i]->lpVtbl->Release(s_d3d.output_targets[i]);
+@@ -12004,7 +12064,8 @@
+ void rsx_d3d12_backend_shutdown(void) {}
+ void rsx_d3d12_backend_flush_shader_cache(void) {}
+ int rsx_d3d12_backend_start_present_worker(rsx_d3d12_present_completed completed) { (void)completed; return 0; }
+-rsx_d3d12_frame_slot rsx_d3d12_backend_frame_slot(void) { return RSX_D3D12_SLOT_READY; }
++rsx_d3d12_frame_slot rsx_d3d12_backend_frame_slot(const rsx_d3d12_present_flip* flip)
++{ (void)flip; return RSX_D3D12_SLOT_READY; }
+ int rsx_d3d12_backend_frame_ready(void) { return 1; }
+ int rsx_d3d12_backend_wait_shared_uploads(void) { return 1; }
+ int rsx_d3d12_backend_present_guest(const ps3_guest_perf_sample* guest, rsx_d3d12_present_flip flip)
+diff --git a/libs/video/rsx_d3d12_backend.h b/libs/video/rsx_d3d12_backend.h
+--- a/libs/video/rsx_d3d12_backend.h
++++ b/libs/video/rsx_d3d12_backend.h
+@@ -133,7 +133,7 @@
+ 
+ /* Producer flip metadata is copied into its packet before publication. */
+ typedef struct {
+-    u32 id, deferred, coalesced;
++    u32 id, deferred, coalesced, delayed;
+ } rsx_d3d12_present_flip;
+ 
+ /* Optional native presentation worker, started by the window/FIFO owner.
+@@ -149,7 +149,7 @@
+     RSX_D3D12_SLOT_FULL,
+     RSX_D3D12_SLOT_CLOSED
+ } rsx_d3d12_frame_slot;
+-rsx_d3d12_frame_slot rsx_d3d12_backend_frame_slot(void);
++rsx_d3d12_frame_slot rsx_d3d12_backend_frame_slot(const rsx_d3d12_present_flip* flip);
+ int rsx_d3d12_backend_frame_ready(void);
+ /* Used only by callbacks that will update a shared CPU-written GPU resource. */
+ int rsx_d3d12_backend_wait_shared_uploads(void);
+diff --git a/tests/test_d3d12_frame_packets.c b/tests/test_d3d12_frame_packets.c
+--- a/tests/test_d3d12_frame_packets.c
++++ b/tests/test_d3d12_frame_packets.c
+@@ -30,7 +30,7 @@
+ static UINT STDMETHODCALLTYPE current_backbuffer(IDXGISwapChain3* swapchain)
+ {
+     (void)swapchain;
+-    return (UINT)InterlockedCompareExchange(&fixture.present_count, 0, 0) % FRAME_COUNT;
++    return (UINT)InterlockedCompareExchange(&fixture.present_count, 0, 0) % NATIVE_SWAP_BUFFERS;
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE present(IDXGISwapChain3* swapchain, UINT interval, UINT flags)
+@@ -177,7 +177,7 @@
+ {
+     (void)end_ms;
+     (void)present_ms;
+-    CHECK(flip.id == 17 && flip.deferred == 1 && flip.coalesced == 2);
++    CHECK(flip.id == 17 && flip.deferred == 1 && flip.coalesced == 2 && flip.delayed == 1);
+     ++timing_seen;
+ }
+ 
+@@ -210,6 +210,7 @@
+     fixture.shutdown = CreateEvent(NULL, TRUE, FALSE, NULL);
+     CHECK(s_d3d.fence_event && fixture.shutdown);
+     s_d3d.initialized = 1;
++    s_d3d.native_packets = 1;
+     s_d3d.swap_chain = &swapchain;
+     s_d3d.present_width = s_d3d.present_height = 16;
+     s_present_this_frame = 1;
+@@ -223,10 +224,15 @@
+         fixture.resume[i] = CreateEvent(NULL, FALSE, FALSE, NULL);
+         CHECK(fixture.entered[i] && fixture.resume[i]);
+     }
++    for (u32 i = 0; i < NATIVE_SWAP_BUFFERS; ++i) {
++        s_d3d.backbuffers[i] = create_hudless_target(16, 16, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
++        CHECK(s_d3d.backbuffers[i]);
++    }
+     for (u32 i = 0; i < FRAME_COUNT; ++i) {
+         OK(s_d3d.device->lpVtbl->CreateCommandAllocator(s_d3d.device, D3D12_COMMAND_LIST_TYPE_DIRECT,
+             &IID_ID3D12CommandAllocator, (void**)&s_d3d.cmd_allocators[i]));
+         OK(create_closed_frame_list(s_d3d.cmd_allocators[i], &s_d3d.cmd_lists[i]));
++        OK(create_closed_frame_list(s_d3d.cmd_allocators[i], &s_d3d.copy_lists[i]));
+         s_d3d.render_targets[i] = create_hudless_target(16, 16, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+         CHECK(s_d3d.render_targets[i]);
+     }
+@@ -237,24 +243,28 @@
+     ID3D12PipelineState* pso = create_probe();
+     OK(s_d3d.cmd_queue->lpVtbl->Wait(s_d3d.cmd_queue, fixture.gpu_gate, 1));
+     s_present_worker.timed = 1;
+-    s_present_worker.flip = (rsx_d3d12_present_flip){17, 1, 2};
++    s_present_worker.flip = (rsx_d3d12_present_flip){17, 1, 2, 1};
+     record_probe(0, pso);
+     s_present_worker.timed = 0;
+     CHECK(WaitForSingleObject(fixture.entered[0], 10000) == WAIT_OBJECT_0);
+-    CHECK(rsx_d3d12_backend_frame_slot() == RSX_D3D12_SLOT_READY);
++    CHECK(rsx_d3d12_backend_frame_slot(NULL) == RSX_D3D12_SLOT_READY);
+     record_probe(1, pso);
+     CHECK(s_present_worker.submitted - s_present_worker.collected == FRAME_COUNT);
+-    CHECK(rsx_d3d12_backend_frame_slot() == RSX_D3D12_SLOT_FULL);
+-    CHECK(s_present_worker.wait_started > 0.0 && s_present_worker.wait_in_flight == FRAME_COUNT);
++    const rsx_d3d12_present_flip waiting = {.id = 18};
++    CHECK(rsx_d3d12_backend_frame_slot(&waiting) == RSX_D3D12_SLOT_FULL);
++    CHECK(s_present_worker.wait_started > 0.0 && s_present_worker.wait_in_flight == FRAME_COUNT &&
++          s_present_worker.wait_flip_id == 18);
+     CHECK(s_frame_psos[0][0] && s_frame_psos[1][0]);
+     CHECK(s_d3d.cmd_allocators[0] != s_d3d.cmd_allocators[1] && s_d3d.cmd_lists[0] != s_d3d.cmd_lists[1]);
+     SetEvent(fixture.resume[0]);
+     CHECK(WaitForSingleObject(fixture.entered[1], 10000) == WAIT_OBJECT_0);
+-    CHECK(rsx_d3d12_backend_frame_slot() == RSX_D3D12_SLOT_GPU_BUSY);
++    CHECK(rsx_d3d12_backend_frame_slot(&waiting) == RSX_D3D12_SLOT_GPU_BUSY);
+     CHECK(s_present_worker.submitted - s_present_worker.collected == 1);
+     CHECK(fixture.frame_fence->lpVtbl->GetCompletedValue(fixture.frame_fence) == 0);
+     OK(fixture.gpu_gate->lpVtbl->Signal(fixture.gpu_gate, 1));
+     CHECK(wait_for_fence_value(s_d3d.frame_fence_val[0]));
++    /* The second packet must finish on the GPU while its fake Present is held. */
++    CHECK(wait_for_fence_value(s_d3d.frame_fence_val[1]));
+     record_probe(2, pso);
+     CHECK(s_present_worker.wait_started == 0.0);
+     pso->lpVtbl->Release(pso);
+diff --git a/tests/test_gcm_bulk.c b/tests/test_gcm_bulk.c
+--- a/tests/test_gcm_bulk.c
++++ b/tests/test_gcm_bulk.c
+@@ -55,6 +55,42 @@
+     CHECK(!gcm_fifo_bulk(NULL, 5, 0x0404, dst - 4, 8)); /* Partial overlap. */
+     CHECK(!gcm_fifo_bulk(NULL, 5, 0x07FC, src, 2));
+     CHECK(!gcm_fifo_bulk(NULL, 5, 0x0400, ppu_vm_size - 4, 2));
++}
++
++static void capture_state(void* userdata, const rsx_state* state)
++{
++    memcpy(userdata, state, sizeof *state);
++}
++
++static void test_fifo_constants(void)
++{
++    const u32 io = 0x100000, get = 0x400;
++    const u32 first = NV4097_SET_TRANSFORM_CONSTANT;
++    const u32 count = (NV4097_SET_VERTEX_ATTRIB_INPUT_MASK - first) / 4 + 1;
++    static rsx_state scalar, bulk, observed;
++    rsx_state_init(&scalar);
++    rsx_state_init(&bulk);
++    const u32 begin = get + (count + 1) * 4, end = begin + 8;
++    vm_write32(io + get, (count << 18) | first);
++    for (u32 i = 0; i < count; ++i) {
++        const u32 value = i == count - 1 ? 0x11u : (i & 1 ? 0x7fc00000u + i : 0);
++        vm_write32(io + get + 4 + i * 4, value);
++        rsx_process_method(&scalar, first + i * 4, value);
++    }
++    CHECK(gcm_fifo_bulk(&bulk, 0, NV4097_DRAW_INDEX_ARRAY, io + get + 4, count) == 0);
++    CHECK(gcm_fifo_bulk(&bulk, 0, first, io + get + 4, count) == NV4097_SET_TRANSFORM_CONSTANT_DWORDS);
++    vm_write32(io + begin, (1u << 18) | NV4097_SET_BEGIN_END);
++    vm_write32(io + begin + 4, 5);
++    rsx_process_method(&scalar, NV4097_SET_BEGIN_END, 5);
++    vm_write32(GCM_CONTROL_GUEST_ADDR, end);
++    s_fifo_getoff = get;
++    rsx_backend backend = {.userdata = &observed, .set_viewport = capture_state};
++    rsx_set_backend(&backend);
++    cellGcm_rsx_process_fifo();
++    rsx_set_backend(NULL);
++    CHECK(vm_read32(GCM_CONTROL_GUEST_ADDR + 4) == end);
++    CHECK(!memcmp(&observed, &scalar, sizeof scalar));
++    CHECK(observed.vertex_attrib_input_mask == 0x11);
+ }
+ 
+ static void test_fifo_order(void)
+@@ -131,6 +167,7 @@
+     test_constants();
+     test_inline();
+     test_fifo_order();
++    test_fifo_constants();
+     test_sync_prefix();
+     free(vm_base);
+     puts("PASS: bulk constants, inline RAM copy and ordered sync during a deferred flip");

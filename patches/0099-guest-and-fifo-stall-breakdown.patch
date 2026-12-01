@@ -1,0 +1,985 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index b93df78..5fd9b40 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -410,6 +410,9 @@ if(PS3RECOMP_BUILD_TESTS)
+         set_target_properties(test_d3d12_frame_packets PROPERTIES LINKER_LANGUAGE CXX)
+         add_test(NAME d3d12_frame_packets COMMAND test_d3d12_frame_packets)
+         set_tests_properties(d3d12_frame_packets PROPERTIES TIMEOUT 30)
++        add_executable(test_guest_perf tests/test_guest_perf.c)
++        target_include_directories(test_guest_perf PRIVATE include)
++        add_test(NAME guest_perf COMMAND test_guest_perf)
+     endif()
+     # PS3_LOG_FIRST, the saturating counter behind the "first n times" log lines.
+     add_executable(test_log_first tests/test_log_first.c)
+diff --git a/include/ps3emu/guest_perf.h b/include/ps3emu/guest_perf.h
+new file mode 100644
+index 0000000..19cc1f4
+--- /dev/null
++++ b/include/ps3emu/guest_perf.h
+@@ -0,0 +1,65 @@
++/* Opt-in host timing for guest flip intervals. */
++#ifndef PS3EMU_GUEST_PERF_H
++#define PS3EMU_GUEST_PERF_H
++#include <stdint.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++enum ps3_gp_work { PS3_GP_FIFO, PS3_GP_VFETCH, PS3_GP_BLIT, PS3_GP_TEX, PS3_GP_RENDER };
++enum ps3_gp_wait { PS3_GP_SPU_WAIT, PS3_GP_SLEEP };
++
++typedef struct ps3_guest_perf_times {
++    double ppu_ms, fifo_other_ms, tex_ms, blit_ms, spu_wait_ms, spu_main_ms, sleep_ms;
++} ps3_guest_perf_times;
++
++typedef struct ps3_guest_perf_sample {
++    double admit_ms, dt_ms, guest_ms;
++    ps3_guest_perf_times elapsed, cumulative;
++    uint32_t flip;
++} ps3_guest_perf_sample;
++
++#ifdef _WIN32
++extern int ps3_guest_perf_enabled; /* Set by the runner before starting guest/FIFO threads. */
++void ps3_guest_perf_init(void);
++void ps3_guest_perf_shutdown(void);
++void ps3_gp_record_flip(uint32_t flip);
++void ps3_gp_sample_flip(uint32_t flip, ps3_guest_perf_sample* sample);
++void ps3_gp_present(const ps3_guest_perf_sample* sample, double end_ms);
++void ps3_gp_note_present_wait(double seconds);
++uint64_t ps3_gp_work_begin(enum ps3_gp_work work);
++void ps3_gp_work_end(enum ps3_gp_work work, uint64_t start);
++int ps3_gp_wait_begin(enum ps3_gp_wait wait);
++void ps3_gp_wait_end(enum ps3_gp_wait wait);
++static inline uint64_t ps3_gp_begin(enum ps3_gp_work work)
++{
++    return ps3_guest_perf_enabled ? ps3_gp_work_begin(work) : 0;
++}
++static inline void ps3_gp_end(enum ps3_gp_work work, uint64_t start)
++{
++    if (start) ps3_gp_work_end(work, start);
++}
++static inline int ps3_gp_begin_wait(enum ps3_gp_wait wait)
++{
++    return ps3_guest_perf_enabled && ps3_gp_wait_begin(wait);
++}
++static inline void ps3_gp_end_wait(enum ps3_gp_wait wait, int active)
++{
++    if (active) ps3_gp_wait_end(wait);
++}
++static inline void ps3_gp_boundary(uint32_t flip)
++{
++    if (ps3_guest_perf_enabled) ps3_gp_record_flip(flip);
++}
++#else
++static inline uint64_t ps3_gp_begin(enum ps3_gp_work work) { (void)work; return 0; }
++static inline void ps3_gp_end(enum ps3_gp_work work, uint64_t start) { (void)work; (void)start; }
++static inline int ps3_gp_begin_wait(enum ps3_gp_wait wait) { (void)wait; return 0; }
++static inline void ps3_gp_end_wait(enum ps3_gp_wait wait, int active) { (void)wait; (void)active; }
++static inline void ps3_gp_boundary(uint32_t flip) { (void)flip; }
++#endif
++
++#ifdef __cplusplus
++}
++#endif
++#endif
+diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
+index dd4ffc8..6349348 100644
+--- a/libs/spurs/cellSpurs.c
++++ b/libs/spurs/cellSpurs.c
+@@ -19,6 +19,7 @@
+ #include <stdlib.h>   /* getenv -- an implicit decl returns int, truncating the pointer */
+ #include <string.h>
+ #include <stdint.h>
++#include "ps3emu/guest_perf.h"
+ #include "ps3emu/log_first.h"
+ 
+ /* Bridge the real (BE) taskset EA + selected taskId from CreateTask to the image-22
+@@ -1024,7 +1025,9 @@ s32 cellSpursJoinTaskset(CellSpursTaskset* taskset)
+         return CELL_SPURS_TASK_ERROR_NULL_POINTER;
+ 
+     printf("[cellSpurs] JoinTaskset(0x%08X): waiting for tasks\n", taskset_ea);
++    const int guest_wait = ps3_gp_begin_wait(PS3_GP_SPU_WAIT);
+     spurs_taskset_wait_idle(taskset_ea);
++    ps3_gp_end_wait(PS3_GP_SPU_WAIT, guest_wait);
+     s32 rc = spurs_release_taskset(taskset_ea);
+     if (rc) return rc;
+     printf("[cellSpurs] JoinTaskset(0x%08X): complete\n", taskset_ea);
+@@ -2172,6 +2175,7 @@ s32 cellSpursEventFlagWait(CellSpursEventFlag* eventFlag, u16* bits,
+     static int s_force = -1;
+     if (s_force < 0) s_force = getenv("SPURS_EF_FORCE") ? 1 : 0;
+     unsigned waits = 0;
++    int guest_wait = 0, entered_wait = 0;
+     u16 current;
+     __atomic_add_fetch(&s_ef_ppu_waiters, 1, __ATOMIC_SEQ_CST);
+     LARGE_INTEGER ef_t0; QueryPerformanceCounter(&ef_t0);
+@@ -2187,6 +2191,10 @@ s32 cellSpursEventFlagWait(CellSpursEventFlag* eventFlag, u16* bits,
+                 break;
+         }
+ 
++        if (!entered_wait) {
++            guest_wait = ps3_gp_begin_wait(PS3_GP_SPU_WAIT);
++            entered_wait = 1;
++        }
+         if (!ef_wait_timed(sync, 2)) {
+             /* Report the stall once per second, naming what would have to run. */
+             if (++waits % 500 == 0) {
+@@ -2209,6 +2217,7 @@ s32 cellSpursEventFlagWait(CellSpursEventFlag* eventFlag, u16* bits,
+         }
+     }
+ 
++    ps3_gp_end_wait(PS3_GP_SPU_WAIT, guest_wait);
+     __atomic_sub_fetch(&s_ef_ppu_waiters, 1, __ATOMIC_SEQ_CST);
+     ef_wait_stats(ea, ef_t0.QuadPart);
+     /* Hand back the observed bits; consume the received ones on AUTO clear. */
+@@ -2964,6 +2973,7 @@ s32 cellSpursJoinJobChain(u64 jc_ea)
+      * so that frame's data was never written at all. */
+     for (int i = 0; i < MAX_JOBCHAINS; i++) {
+         if (s_jobchains[i].jc_ea != (u32)jc_ea) continue;
++        const int guest_wait = s_jobchains[i].running && ps3_gp_begin_wait(PS3_GP_SPU_WAIT);
+         while (s_jobchains[i].running) {
+ #ifdef _WIN32
+             Sleep(0);
+@@ -2971,6 +2981,7 @@ s32 cellSpursJoinJobChain(u64 jc_ea)
+             usleep(0);
+ #endif
+         }
++        ps3_gp_end_wait(PS3_GP_SPU_WAIT, guest_wait);
+     }
+     return CELL_OK;
+ }
+diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
+index b3f5424..ba24a08 100644
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -26,6 +26,7 @@ static u32 s_gcm_context_ea = 0;
+ #include <string.h>
+ #include <stdlib.h>
+ #include <stdint.h>
++#include "ps3emu/guest_perf.h"
+ #include "ps3emu/log_first.h"
+ 
+ #ifdef _WIN32
+@@ -1132,7 +1133,7 @@ static int gcm_scaled_row_copy(u64 d, u64 s, u32 pixels, u32 step)
+ void rsx_d3d12_backend_alias_resolve(u32 dst_off, u32 src_off);
+ void rsx_d3d12_backend_depth_resolve_tile(u32 dst, u32 src, u32 width, u32 rows, u32 cols);
+ 
+-static void nv3089_blit(void)
++static void nv3089_blit_impl(void)
+ {
+     /* NV3089_FULL=1: every register of a blit whose destination is in the
+      * 0xDF6 page (the 1120x584 menu background texture), plus a sample of the
+@@ -1399,6 +1400,14 @@ static void nv3089_blit(void)
+                out_w, out_h, f, src, in_pitch, dst, dst_pitch, out_x, out_y); } }
+ }
+ 
++static void nv3089_blit(void)
++{
++    const uint64_t start = ps3_gp_begin(PS3_GP_BLIT);
++    nv3089_blit_impl();
++    ps3_gp_end(PS3_GP_BLIT, start);
++}
++
++
+ static void gcm_2d_method(u32 subch, u32 method, u32 data)
+ {
+     /* GCM2D_TRACE=1: histogram of (subchannel, method) actually seen. The
+@@ -1925,10 +1934,12 @@ static uint64_t s_ft_sema_t0;          /* PS3_FTRACE: when the walker began wait
+ 
+ void cellGcm_rsx_process_fifo(void)
+ {
++    const uint64_t fifo_start = ps3_gp_begin(PS3_GP_FIFO);
+     const uint64_t ft_t0 = PS3_FT_ON() ? ps3_ft_now() : 0;
+     AcquireSRWLockExclusive(&s_gcm_fifo_lock);
+     gcm_rsx_process_fifo_unlocked();
+     ReleaseSRWLockExclusive(&s_gcm_fifo_lock);
++    ps3_gp_end(PS3_GP_FIFO, fifo_start);
+     if (ft_t0) {
+         const uint64_t t1 = ps3_ft_now();
+         if (t1 - ft_t0 >= ps3_ft_min_ns())
+@@ -2157,6 +2168,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+                  * guest-visible half of the request. */
+                 gcm_set_current_display_buffer(w & 7u);
+                 s_flip_pending = 1;
++                ps3_gp_boundary(s_flip_request_count + 1u);
+                 s_flip_request_count++;
+                 /* Not past `queued`: a resync may already have written off
+                  * this flip. */
+@@ -2975,6 +2987,7 @@ static s32 gcm_flip_request(u32 bufferId, int in_fifo)
+     if (!in_fifo) {
+         gcm_set_current_display_buffer(bufferId);
+         s_flip_pending = 1;   /* ticker: present BEFORE the next drain */
++        ps3_gp_boundary(s_flip_request_count + 1u);
+         s_flip_request_count++;
+         s_flip_direct_pending = 1;
+     }
+@@ -3072,6 +3085,7 @@ s32 cellGcmSetPrepareFlip(void* ctx, u32 bufferId)
+ 
+     gcm_set_current_display_buffer(bufferId);
+     s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
++    ps3_gp_boundary(s_flip_request_count + 1u);
+     s_flip_request_count++;
+     s_last_flip_time = get_timestamp_ns();
+ 
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 6da39b0..572cc14 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -5241,6 +5241,7 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips
+             }
+         }
+     }
++    const uint64_t tex_start = ps3_gp_begin(PS3_GP_TEX);
+     VPTexSlot* t = &s_d3d.vp_tex[slot];
+     const int had_res = (t->res != NULL);
+     const int key_changed = had_res &&
+@@ -5269,7 +5270,10 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips
+     ID3D12Resource** up = &t->up[s_d3d.vp_parity];
+     if (t->res && (t->w != w || t->h != h || t->fmt != fmt ||
+                    t->cube != cube || t->mips != level_count || t->srv_fmt != dxfmt)) {
+-        if (!retire_frame_resources(&t->res, &t->up[s_d3d.vp_parity ^ 1])) return -1;
++        if (!retire_frame_resources(&t->res, &t->up[s_d3d.vp_parity ^ 1])) {
++            ps3_gp_end(PS3_GP_TEX, tex_start);
++            return -1;
++        }
+         t->res_id = 0;
+         if (*up) { (*up)->lpVtbl->Release(*up); *up = NULL; }
+     }
+@@ -5280,6 +5284,7 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips
+                 D3D12_RESOURCE_STATE_COPY_DEST, NULL,
+                 &IID_ID3D12Resource, (void**)&t->res))) {
+             if (had_res) vp_tex_ht_rebuild();
++            ps3_gp_end(PS3_GP_TEX, tex_start);
+             return -1;
+         }
+         t->res_id = ++s_next_srv_res_id;
+@@ -5307,6 +5312,7 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips
+             if (*up) { (*up)->lpVtbl->Release(*up); *up = NULL; }
+             if (had_res) vp_tex_ht_rebuild();
+         }
++        ps3_gp_end(PS3_GP_TEX, tex_start);
+         return -1;
+     }
+     const u32 upload_gen = g_guest_gen;
+@@ -5652,6 +5658,7 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips
+     if (key_changed) vp_tex_ht_rebuild();
+     else if (!had_res) vp_tex_ht_insert(tex_kh, slot);
+     #undef TEX_CSUM
++    ps3_gp_end(PS3_GP_TEX, tex_start);
+     return slot;
+ }
+ 
+@@ -7205,11 +7212,13 @@ typedef struct {
+ 
+ static struct {
+     FramePacket packet[FRAME_COUNT];
++    ps3_guest_perf_sample guest_samples[FRAME_COUNT];
+     HANDLE thread, work, complete, stop;
+     rsx_d3d12_present_completed completed;
+     volatile LONG published, finished;
+     u32 submitted, collected;
+     int timed;
++    const ps3_guest_perf_sample* guest;
+     double wait_started;
+     u32 wait_in_flight;
+ } s_present_worker;
+@@ -7277,6 +7286,9 @@ static DWORD WINAPI render_thread(void* unused)
+             trace_packet_span(&p, "present", start, end, (u32)result);
+             HRESULT signal = queue->lpVtbl->Signal(queue, s_d3d.fence, p.fence_value);
+             if (FAILED(result) || FAILED(signal)) failure = FAILED(result) ? result : signal;
++            const int timed = p.timed && p.display && SUCCEEDED(result) && SUCCEEDED(signal);
++            ps3_guest_perf_sample guest;
++            if (timed && ps3_guest_perf_enabled) guest = s_present_worker.guest_samples[parity];
+             slot->present_result = result;
+             slot->signal_result = signal;
+             ++next;
+@@ -7285,8 +7297,11 @@ static DWORD WINAPI render_thread(void* unused)
+ 
+             /* Keep the cap on the worker; the producer may already have
+              * queued the next parity by the time this callback runs. */
+-            if (p.timed && p.display && SUCCEEDED(result) && SUCCEEDED(signal))
+-                s_present_worker.completed(end * 1000.0, (end - submitted) * 1000.0);
++            if (timed) {
++                const double end_ms = end * 1000.0;
++                if (ps3_guest_perf_enabled) ps3_gp_present(&guest, end_ms);
++                s_present_worker.completed(end_ms, (end - submitted) * 1000.0);
++            }
+         }
+     }
+     return 0;
+@@ -7302,6 +7317,7 @@ static void enqueue_frame_packet(u32 parity, ID3D12GraphicsCommandList* list)
+         .interval = presentation_vsync(), .timed = s_present_worker.timed,
+         .trace = rsx_stall_mark() != 0.0
+     };
++    if (s_present_worker.guest) s_present_worker.guest_samples[parity] = *s_present_worker.guest;
+     s_d3d.frame_fence_val[parity] = packet.fence_value;
+     s_present_worker.packet[parity] = packet;
+     ++s_present_worker.submitted;
+@@ -7327,7 +7343,9 @@ static void collect_frame_packets(void)
+ 
+ static void end_present_wait(void)
+ {
+-    rsx_stall_end("present-wait", s_present_worker.wait_started, s_present_worker.wait_in_flight);
++    const double start = s_present_worker.wait_started;
++    const double end = rsx_stall_end("present-wait", start, s_present_worker.wait_in_flight);
++    if (ps3_guest_perf_enabled && start) ps3_gp_note_present_wait(end - start);
+     s_present_worker.wait_started = 0.0;
+ }
+ 
+@@ -7450,15 +7468,17 @@ fallback:
+     return 0;
+ }
+ 
+-int rsx_d3d12_backend_present_guest(void)
++int rsx_d3d12_backend_present_guest(const ps3_guest_perf_sample* guest)
+ {
++    s_present_worker.guest = guest;
+     s_present_worker.timed = 1;
+     rsx_d3d12_backend_present();
+     s_present_worker.timed = 0;
++    s_present_worker.guest = NULL;
+     return s_present_worker.thread != NULL;
+ }
+ 
+-static void render_frame(void)
++static void render_frame_impl(void)
+ {
+     const u32 recorded_parity = s_d3d.vp_parity;
+     if (!rsx_d3d12_backend_frame_ready() && !s_d3d.window_closed) {
+@@ -9211,6 +9231,13 @@ skip_dump_consider: ;
+     s_d3d.frame_count++;
+ }
+ 
++static void render_frame(void)
++{
++    const uint64_t start = ps3_gp_begin(PS3_GP_RENDER);
++    render_frame_impl();
++    ps3_gp_end(PS3_GP_RENDER, start);
++}
++
+ /* ---------------------------------------------------------------------------
+  * RSX backend callbacks
+  * -----------------------------------------------------------------------*/
+@@ -10562,7 +10589,9 @@ static void d3d12_draw_arrays_impl(void* ud, u32 primitive, u32 first, u32 count
+          * off-screen. Untextured VP draws now render via the colour PSO. */
+         if (s_d3d.vp_vb[s_d3d.vp_parity].mapped && s_d3d.vp_root_sig) {
+             u32 rec = s_d3d.vp_vb_offset;
++            const uint64_t fetch_start = ps3_gp_begin(PS3_GP_VFETCH);
+             u32 emitted = upload_quads_vp(s_d3d.current_rsx_state, first, count);
++            ps3_gp_end(PS3_GP_VFETCH, fetch_start);
+             if (emitted && s_d3d.draw_count < MAX_DRAWS) {
+                 D3D12DrawRecord* dr = &s_d3d.draws[s_d3d.draw_count];
+                 vp_record_vertex_layout(dr, rec, emitted);
+@@ -10632,7 +10661,9 @@ static void d3d12_draw_arrays_impl(void* ud, u32 primitive, u32 first, u32 count
+             return;
+         }
+         u32 record_offset = s_d3d.vb_offset;
++        const uint64_t fetch_start = ps3_gp_begin(PS3_GP_VFETCH);
+         u32 emitted = upload_quads_from_rsx(first, count);
++        ps3_gp_end(PS3_GP_VFETCH, fetch_start);
+         if (emitted == 0) return;
+         if (s_d3d.draw_count < MAX_DRAWS) {
+             s_d3d.draws[s_d3d.draw_count].vb_byte_offset = record_offset;
+@@ -10663,9 +10694,11 @@ static void d3d12_draw_arrays_impl(void* ud, u32 primitive, u32 first, u32 count
+         s_d3d.vp_vb[s_d3d.vp_parity].mapped && s_d3d.vp_root_sig &&
+         s_d3d.current_rsx_state && s_d3d.current_rsx_state->vp_ucode_bytes >= 16) {
+         u32 rec = s_d3d.vp_vb_offset;
++        const uint64_t fetch_start = ps3_gp_begin(PS3_GP_VFETCH);
+         u32 emitted = (primitive == RSX_PRIMITIVE_TRIANGLES)
+             ? upload_tris_vp(s_d3d.current_rsx_state, first, count)
+             : upload_strip_vp(s_d3d.current_rsx_state, first, count, primitive == RSX_PRIMITIVE_TRIANGLE_FAN);
++        ps3_gp_end(PS3_GP_VFETCH, fetch_start);
+         /* RSX splits one primitive stream across several DRAW_ARRAYS entries
+          * inside a single BEGIN/END (each carries at most 256 vertices), and the
+          * hardware concatenates them before assembling primitives. Recording a
+@@ -10772,7 +10805,9 @@ static void d3d12_draw_arrays_impl(void* ud, u32 primitive, u32 first, u32 count
+     }
+ 
+     u32 record_offset = s_d3d.vb_offset;
++    const uint64_t fetch_start = ps3_gp_begin(PS3_GP_VFETCH);
+     u32 actual_count  = upload_vertices_from_rsx(first, count);
++    ps3_gp_end(PS3_GP_VFETCH, fetch_start);
+     if (actual_count == 0) return;
+ 
+     if (s_d3d.draw_count < MAX_DRAWS) {
+@@ -11236,7 +11271,9 @@ static void d3d12_draw_indexed_impl(void* ud, u32 primitive, u32 first, u32 coun
+     VPIndexRun run = {0};
+     if (primitive == RSX_PRIMITIVE_TRIANGLES && debug_triangles) {
+         run.vb_off = rec;
++        const uint64_t fetch_start = ps3_gp_begin(PS3_GP_VFETCH);
+         run.vertices = upload_tris_vp_indexed(state, first, count);
++        ps3_gp_end(PS3_GP_VFETCH, fetch_start);
+         if (run.vertices && s_d3d.merge_prev_draw && s_d3d.draw_count &&
+             s_d3d.merge_first_end == first) {
+             D3D12DrawRecord* prev = &s_d3d.draws[s_d3d.draw_count - 1];
+@@ -11251,10 +11288,14 @@ static void d3d12_draw_indexed_impl(void* ud, u32 primitive, u32 first, u32 coun
+         }
+     } else if (primitive == RSX_PRIMITIVE_QUADS && vp_diagnostic_options()->vertex_dump) {
+         run.vb_off = rec;
++        const uint64_t fetch_start = ps3_gp_begin(PS3_GP_VFETCH);
+         run.vertices = upload_quads_vp_indexed(state, first, count);
++        ps3_gp_end(PS3_GP_VFETCH, fetch_start);
+     } else {
+         double started = sample ? perf_now() : 0.0;
++        const uint64_t fetch_start = ps3_gp_begin(PS3_GP_VFETCH);
+         run = vp_upload_indexed(state, primitive, first, count, native_strip);
++        ps3_gp_end(PS3_GP_VFETCH, fetch_start);
+         if (sample) s_perf_vfetch += (perf_now() - started) * 32.0;
+     }
+     if (run.vertices && s_d3d.draw_count < MAX_DRAWS) {
+@@ -11953,7 +11994,7 @@ void rsx_d3d12_backend_flush_shader_cache(void) {}
+ int rsx_d3d12_backend_start_present_worker(void (*completed)(double, double)) { (void)completed; return 0; }
+ int rsx_d3d12_backend_frame_ready(void) { return 1; }
+ int rsx_d3d12_backend_wait_shared_uploads(void) { return 1; }
+-int rsx_d3d12_backend_present_guest(void) { return 0; }
++int rsx_d3d12_backend_present_guest(const ps3_guest_perf_sample* guest) { (void)guest; return 0; }
+ int rsx_d3d12_backend_pump_messages(void) { return 0; }
+ void rsx_d3d12_backend_present(void) {}
+ void rsx_d3d12_backend_video_frame(const u8* pixels, u32 width, u32 height)
+diff --git a/libs/video/rsx_d3d12_backend.h b/libs/video/rsx_d3d12_backend.h
+index 40d4a53..d5ee7a1 100644
+--- a/libs/video/rsx_d3d12_backend.h
++++ b/libs/video/rsx_d3d12_backend.h
+@@ -29,6 +29,7 @@
+ #define PS3RECOMP_RSX_D3D12_BACKEND_H
+ 
+ #include "rsx_commands.h"
++#include "ps3emu/guest_perf.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -139,7 +140,7 @@ int rsx_d3d12_backend_start_present_worker(rsx_d3d12_present_completed completed
+ int rsx_d3d12_backend_frame_ready(void);
+ /* Used only by callbacks that will update a shared CPU-written GPU resource. */
+ int rsx_d3d12_backend_wait_shared_uploads(void);
+-int rsx_d3d12_backend_present_guest(void);
++int rsx_d3d12_backend_present_guest(const ps3_guest_perf_sample* guest);
+ 
+ /* Force a present (useful for debugging). */
+ void rsx_d3d12_backend_present(void);
+diff --git a/runtime/diag/guest_perf.c b/runtime/diag/guest_perf.c
+new file mode 100644
+index 0000000..1747ad0
+--- /dev/null
++++ b/runtime/diag/guest_perf.c
+@@ -0,0 +1,250 @@
++#include "ps3emu/guest_perf.h"
++#ifdef _WIN32
++#include <windows.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++enum { PERF_BLOCK = 20, FLIP_HISTORY = 8 };
++int ps3_guest_perf_enabled;
++static int perf, trace;
++static double ticks_to_ms;
++static HANDLE main_ppu;
++static _Thread_local int is_main_ppu;
++
++typedef struct {
++    uint64_t ticks, since;
++    unsigned active;
++} WaitIntegral;
++
++typedef struct {
++    uint64_t qpc, cpu, spu, spu_main, sleep;
++    uint32_t flip;
++} GuestBoundary;
++
++static SRWLOCK boundary_lock = SRWLOCK_INIT;
++static WaitIntegral spu, spu_main, sleep_main;
++static GuestBoundary boundaries[FLIP_HISTORY];
++static _Thread_local unsigned wait_active;
++
++typedef struct {
++    uint64_t fifo, vfetch, blit, tex, render, fifo_render;
++    double present_wait_ms;
++} ProducerTotals;
++
++/* Draw and FIFO counters stay local to their caller. Only flip/present
++ * diagnostics cross threads, by copying the sample into the frame packet. */
++static _Thread_local ProducerTotals totals;
++static _Thread_local int fifo_active, render_active;
++
++static uint64_t qpc(void)
++{
++    LARGE_INTEGER now;
++    QueryPerformanceCounter(&now);
++    return (uint64_t)now.QuadPart;
++}
++
++void ps3_guest_perf_init(void)
++{
++    const char* value = getenv("PERF");
++    perf = value && atoi(value) != 0;
++    value = getenv("RSX_STALL_TRACE");
++    trace = value && atoi(value) != 0;
++    if (!perf && !trace) return;
++    LARGE_INTEGER freq;
++    if (!QueryPerformanceFrequency(&freq)) return;
++    ticks_to_ms = 1000.0 / (double)freq.QuadPart;
++    is_main_ppu = 1;
++    if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(),
++                         &main_ppu, THREAD_QUERY_LIMITED_INFORMATION, FALSE, 0))
++        fprintf(stderr, "[PERF guest] main PPU CPU counter unavailable\n");
++    ps3_guest_perf_enabled = 1;
++}
++
++void ps3_guest_perf_shutdown(void)
++{
++    if (!ps3_guest_perf_enabled) return;
++    AcquireSRWLockExclusive(&boundary_lock);
++    if (main_ppu) CloseHandle(main_ppu);
++    main_ppu = NULL;
++    ReleaseSRWLockExclusive(&boundary_lock);
++}
++
++uint64_t ps3_gp_work_begin(enum ps3_gp_work work)
++{
++    if (work == PS3_GP_FIFO) fifo_active = 1;
++    if (work == PS3_GP_RENDER) render_active = 1;
++    return qpc();
++}
++
++void ps3_gp_work_end(enum ps3_gp_work work, uint64_t start)
++{
++    const uint64_t elapsed = qpc() - start;
++    switch (work) {
++    case PS3_GP_FIFO: totals.fifo += elapsed; fifo_active = 0; break;
++    case PS3_GP_VFETCH: if (fifo_active) totals.vfetch += elapsed; break;
++    case PS3_GP_BLIT: if (fifo_active) totals.blit += elapsed; break;
++    case PS3_GP_TEX: totals.tex += elapsed; break;
++    case PS3_GP_RENDER:
++        totals.render += elapsed;
++        if (fifo_active) totals.fifo_render += elapsed;
++        render_active = 0;
++        break;
++    }
++}
++
++void ps3_gp_note_present_wait(double seconds)
++{
++    /* The render scope already includes any exceptional in-render wait. */
++    if (!render_active) totals.present_wait_ms += seconds * 1000.0;
++}
++
++static uint64_t wait_at(const WaitIntegral* integral, uint64_t now)
++{
++    return integral->ticks + integral->active * (now - integral->since);
++}
++
++static void wait_change(WaitIntegral* integral, uint64_t now, int change)
++{
++    integral->ticks = wait_at(integral, now);
++    integral->since = now;
++    if (change > 0) ++integral->active;
++    else --integral->active;
++}
++
++static void change_wait(enum ps3_gp_wait wait, int change)
++{
++    AcquireSRWLockExclusive(&boundary_lock);
++    const uint64_t now = qpc();
++    if (wait == PS3_GP_SLEEP) {
++        wait_change(&sleep_main, now, change);
++    } else {
++        wait_change(&spu, now, change);
++        if (is_main_ppu) wait_change(&spu_main, now, change);
++    }
++    ReleaseSRWLockExclusive(&boundary_lock);
++}
++
++int ps3_gp_wait_begin(enum ps3_gp_wait wait)
++{
++    const unsigned bit = 1u << wait;
++    if ((wait == PS3_GP_SLEEP && !is_main_ppu) || (wait_active & bit)) return 0;
++    wait_active |= bit;
++    change_wait(wait, 1);
++    return 1;
++}
++
++void ps3_gp_wait_end(enum ps3_gp_wait wait)
++{
++    change_wait(wait, -1);
++    wait_active &= ~(1u << wait);
++}
++
++static uint64_t filetime_count(FILETIME time)
++{
++    return ((uint64_t)time.dwHighDateTime << 32) | time.dwLowDateTime;
++}
++
++void ps3_gp_record_flip(uint32_t flip)
++{
++    AcquireSRWLockExclusive(&boundary_lock);
++    const uint64_t now = qpc();
++    FILETIME created, exited, kernel, user;
++    GuestBoundary boundary = { .qpc = now, .flip = flip, .spu = wait_at(&spu, now),
++        .spu_main = wait_at(&spu_main, now), .sleep = wait_at(&sleep_main, now) };
++    if (main_ppu && GetThreadTimes(main_ppu, &created, &exited, &kernel, &user))
++        boundary.cpu = filetime_count(kernel) + filetime_count(user);
++    boundaries[flip % FLIP_HISTORY] = boundary;
++    ReleaseSRWLockExclusive(&boundary_lock);
++}
++
++static double positive(double value) { return value > 0.0 ? value : 0.0; }
++
++void ps3_gp_sample_flip(uint32_t flip, ps3_guest_perf_sample* sample)
++{
++    static GuestBoundary previous_boundary;
++    static ProducerTotals previous_totals;
++    static double previous_admit;
++    static ps3_guest_perf_times cumulative;
++    const double now = (double)qpc() * ticks_to_ms;
++    AcquireSRWLockShared(&boundary_lock);
++    const GuestBoundary boundary = boundaries[flip % FLIP_HISTORY];
++    ReleaseSRWLockShared(&boundary_lock);
++
++    *sample = (ps3_guest_perf_sample){ .admit_ms = now, .flip = flip };
++    if (boundary.flip == flip && boundary.qpc > previous_boundary.qpc) {
++        if (previous_boundary.qpc) {
++            if (flip == previous_boundary.flip + 1u)
++                sample->dt_ms = (double)(boundary.qpc - previous_boundary.qpc) * ticks_to_ms;
++            sample->elapsed.ppu_ms = positive((double)boundary.cpu - (double)previous_boundary.cpu) / 10000.0;
++            sample->elapsed.spu_wait_ms = (double)(boundary.spu - previous_boundary.spu) * ticks_to_ms;
++            sample->elapsed.spu_main_ms = (double)(boundary.spu_main - previous_boundary.spu_main) * ticks_to_ms;
++            sample->elapsed.sleep_ms = (double)(boundary.sleep - previous_boundary.sleep) * ticks_to_ms;
++        }
++        previous_boundary = boundary;
++    }
++    if (previous_admit) {
++        /* Vfetch and in-drain rendering are subsets of FIFO wall time. Texture
++         * uploads in the D3D12 prepass are outside FIFO and reported separately. */
++        sample->elapsed.fifo_other_ms = positive((double)(totals.fifo - previous_totals.fifo)
++            - (double)(totals.vfetch - previous_totals.vfetch)
++            - (double)(totals.fifo_render - previous_totals.fifo_render)) * ticks_to_ms;
++        sample->elapsed.blit_ms = (double)(totals.blit - previous_totals.blit) * ticks_to_ms;
++        sample->elapsed.tex_ms = (double)(totals.tex - previous_totals.tex) * ticks_to_ms;
++        sample->guest_ms = now - previous_admit
++            - (double)(totals.render - previous_totals.render) * ticks_to_ms
++            - (totals.present_wait_ms - previous_totals.present_wait_ms);
++    }
++    cumulative.ppu_ms += sample->elapsed.ppu_ms;
++    cumulative.fifo_other_ms += sample->elapsed.fifo_other_ms;
++    cumulative.tex_ms += sample->elapsed.tex_ms;
++    cumulative.blit_ms += sample->elapsed.blit_ms;
++    cumulative.spu_wait_ms += sample->elapsed.spu_wait_ms;
++    cumulative.spu_main_ms += sample->elapsed.spu_main_ms;
++    cumulative.sleep_ms += sample->elapsed.sleep_ms;
++    sample->cumulative = cumulative;
++    previous_totals = totals;
++    previous_admit = now;
++}
++
++void ps3_gp_present(const ps3_guest_perf_sample* sample, double end_ms)
++{
++    if (!sample || !sample->admit_ms) return;
++    static double prev_end, prev_latency, block_start;
++    static unsigned count;
++    static ps3_guest_perf_times block_start_totals;
++    const ps3_guest_perf_times elapsed = sample->elapsed;
++    const double latency = end_ms - sample->admit_ms;
++    /* An increase in flip-to-Present latency is host-side delay. The first
++     * gate also removes producer rendering and slot backpressure paid before
++     * admitting the flip, even when they delayed its FIFO marker. */
++    if (trace && prev_end && sample->dt_ms > 45.0 && sample->guest_ms > 45.0 &&
++        end_ms - prev_end - positive(latency - prev_latency) > 45.0) {
++        fprintf(stderr, "[RSX stall] qpc_end_ms=%.3f flip=%u phase=guest-spike "
++                "dt_ms=%.3f ppu_ms=%.3f fifo_other_ms=%.3f tex_ms=%.3f blit_ms=%.3f "
++                "spu_wait_ms=%.3f spu_main_ms=%.3f sleep_ms=%.3f\n",
++                end_ms, sample->flip, sample->dt_ms, elapsed.ppu_ms, elapsed.fifo_other_ms,
++                elapsed.tex_ms, elapsed.blit_ms, elapsed.spu_wait_ms, elapsed.spu_main_ms, elapsed.sleep_ms);
++    }
++    if (perf) {
++        if (!count) block_start = prev_end ? prev_end : end_ms;
++        if (++count == PERF_BLOCK) {
++            const ps3_guest_perf_times total = sample->cumulative;
++            fprintf(stderr, "[PERF guest] n=%u qpc_start_ms=%.3f qpc_end_ms=%.3f "
++                    "ppu_exec=%.6f fifo_other=%.6f tex_upload=%.6f nv3089_blit=%.6f "
++                    "spu_wait=%.6f spu_wait_main=%.6f guest_sleep=%.6f\n",
++                    count, block_start, end_ms,
++                    (total.ppu_ms - block_start_totals.ppu_ms) / 1000.0,
++                    (total.fifo_other_ms - block_start_totals.fifo_other_ms) / 1000.0,
++                    (total.tex_ms - block_start_totals.tex_ms) / 1000.0,
++                    (total.blit_ms - block_start_totals.blit_ms) / 1000.0,
++                    (total.spu_wait_ms - block_start_totals.spu_wait_ms) / 1000.0,
++                    (total.spu_main_ms - block_start_totals.spu_main_ms) / 1000.0,
++                    (total.sleep_ms - block_start_totals.sleep_ms) / 1000.0);
++            block_start_totals = sample->cumulative;
++            count = 0;
++        }
++    }
++    prev_end = end_ms;
++    prev_latency = latency;
++}
++#endif
+diff --git a/runtime/syscalls/lv2_register.c b/runtime/syscalls/lv2_register.c
+index 20198be..aab060b 100644
+--- a/runtime/syscalls/lv2_register.c
++++ b/runtime/syscalls/lv2_register.c
+@@ -47,6 +47,7 @@ extern void spu_raw_note_image(uint32_t src_ea, uint32_t entry);
+ #include <string.h>
+ 
+ #include "../platform/win32_compat.h"   /* QueryPerformanceCounter shim for the SPU_SPEED timing */
++#include "ps3emu/guest_perf.h"
+ #include "ps3emu/log_first.h"
+ 
+ /* ---------------------------------------------------------------------------
+@@ -1272,8 +1273,11 @@ static int64_t sys_spu_thread_group_join_handler(ppu_context* ctx)
+             if (!t->in_use) continue;
+             if (t->running) {
+ #ifdef _WIN32
+-                if (t->finish_event)
++                if (t->finish_event) {
++                    const int guest_wait = ps3_gp_begin_wait(PS3_GP_SPU_WAIT);
+                     WaitForSingleObject(t->finish_event, INFINITE);
++                    ps3_gp_end_wait(PS3_GP_SPU_WAIT, guest_wait);
++                }
+                 if (t->host_thread) {
+                     CloseHandle(t->host_thread);
+                     t->host_thread = NULL;
+diff --git a/runtime/syscalls/sys_event.c b/runtime/syscalls/sys_event.c
+index 894a8ea..14ea128 100644
+--- a/runtime/syscalls/sys_event.c
++++ b/runtime/syscalls/sys_event.c
+@@ -9,6 +9,7 @@
+ #include "../spu/spu_workload.h"   /* spu_elf_image_size, spu_workload_dispatch_async */
+ #include <string.h>
+ #include <stdlib.h>               /* getenv */
++#include "ps3emu/guest_perf.h"
+ #include "ps3emu/log_first.h"
+ 
+ /* Recorded by sys_spu_thread_initialize (lv2_register.c): the SPURS kernel
+@@ -1282,6 +1283,7 @@ int64_t sys_event_flag_wait(ppu_context* ctx)
+       } }
+ 
+ #ifdef _WIN32
++    const int guest_wait = ps3_gp_begin_wait(PS3_GP_SPU_WAIT);
+     EnterCriticalSection(&f->lock);
+ 
+     if (timeout_us == 0) {
+@@ -1303,6 +1305,7 @@ int64_t sys_event_flag_wait(ppu_context* ctx)
+                     *out = bswap64(f->pattern);
+                 }
+                 LeaveCriticalSection(&f->lock);
++                ps3_gp_end_wait(PS3_GP_SPU_WAIT, guest_wait);
+                 return (int64_t)(int32_t)CELL_ETIMEDOUT;
+             }
+             LeaveCriticalSection(&f->lock);
+@@ -1320,12 +1323,14 @@ int64_t sys_event_flag_wait(ppu_context* ctx)
+                         *out = bswap64(f->pattern);
+                     }
+                     LeaveCriticalSection(&f->lock);
++                    ps3_gp_end_wait(PS3_GP_SPU_WAIT, guest_wait);
+                     return (int64_t)(int32_t)CELL_ETIMEDOUT;
+                 }
+             }
+         }
+     }
+ 
++    ps3_gp_end_wait(PS3_GP_SPU_WAIT, guest_wait);
+     uint64_t result = f->pattern;
+ 
+     /* Clear matched bits if requested */
+diff --git a/runtime/syscalls/sys_timer.c b/runtime/syscalls/sys_timer.c
+index 55b4fd0..9b5e753 100644
+--- a/runtime/syscalls/sys_timer.c
++++ b/runtime/syscalls/sys_timer.c
+@@ -12,6 +12,7 @@
+ #include <stdlib.h>   /* getenv -- an implicit decl returns int, truncating the pointer */
+ #include <string.h>
+ #include <stdlib.h>
++#include "ps3emu/guest_perf.h"
+ #include "ps3emu/log_first.h"
+ 
+ /* ---------------------------------------------------------------------------
+@@ -228,6 +229,7 @@ int64_t sys_timer_usleep(ppu_context* ctx)
+         const uint64_t freq = (uint64_t)s_qpc_freq.QuadPart;
+         const int64_t qpc_deadline = qpc_start.QuadPart +
+             (int64_t)((usec / 1000000ULL) * freq + ((usec % 1000000ULL) * freq) / 1000000ULL);
++        const int guest_wait = ps3_gp_begin_wait(PS3_GP_SLEEP);
+         if (usec >= 1000) {
+             /* The ordinary timer can round a 1ms guest poll to a scheduler tick,
+              * especially when Windows 11 ignores timeBeginPeriod for an occluded
+@@ -264,6 +266,7 @@ int64_t sys_timer_usleep(ppu_context* ctx)
+ #endif
+             QueryPerformanceCounter(&qpc_now);
+         }
++        ps3_gp_end_wait(PS3_GP_SLEEP, guest_wait);
+     }
+ #else
+     if (usec > 0) {
+diff --git a/tests/sync_stress/CMakeLists.txt b/tests/sync_stress/CMakeLists.txt
+index 52fb821..608f94c 100644
+--- a/tests/sync_stress/CMakeLists.txt
++++ b/tests/sync_stress/CMakeLists.txt
+@@ -59,7 +59,9 @@ add_executable(sync_stress
+     "${RUNTIME_SYNC_DIR}/sys_event.c"
+     "${RUNTIME_SYNC_DIR}/sys_rwlock.c"
+ )
+-if(NOT WIN32)
++if(WIN32)
++    target_sources(sync_stress PRIVATE "${PS3RECOMP_ROOT}/runtime/diag/guest_perf.c")
++else()
+     # The Win32 handle, wait and thread API the harness drives.
+     target_sources(sync_stress PRIVATE
+         "${PS3RECOMP_TREE_ROOT}/runtime/platform/win32_compat.c")
+diff --git a/tests/test_guest_perf.c b/tests/test_guest_perf.c
+new file mode 100644
+index 0000000..c31a31b
+--- /dev/null
++++ b/tests/test_guest_perf.c
+@@ -0,0 +1,153 @@
++/* Deterministic flip timeline using the real diagnostics and a 1 kHz clock. */
++#include <windows.h>
++#include <stdarg.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#define CHECK(condition) do { \
++    if (!(condition)) { fprintf(stderr, "line %d: %s\n", __LINE__, #condition); exit(1); } \
++} while (0)
++
++static LONGLONG tick, cpu_ms;
++static unsigned qpc_calls, spikes, blocks;
++static char last_message[1024];
++
++static BOOL fake_qpc(LARGE_INTEGER* time)
++{
++    ++qpc_calls;
++    time->QuadPart = tick;
++    return TRUE;
++}
++
++static BOOL fake_frequency(LARGE_INTEGER* freq)
++{
++    freq->QuadPart = 1000;
++    return TRUE;
++}
++
++static BOOL fake_thread_times(HANDLE thread, FILETIME* created, FILETIME* exited,
++                              FILETIME* kernel, FILETIME* user)
++{
++    (void)thread; (void)created; (void)exited;
++    *kernel = (FILETIME){0};
++    *user = (FILETIME){.dwLowDateTime = (DWORD)(cpu_ms * 10000)};
++    return TRUE;
++}
++
++static int record_log(FILE* stream, const char* format, ...)
++{
++    (void)stream;
++    va_list args;
++    va_start(args, format);
++    const int result = vsnprintf(last_message, sizeof(last_message), format, args);
++    va_end(args);
++    if (strstr(last_message, "phase=guest-spike")) ++spikes;
++    if (strstr(last_message, "[PERF guest] n=20")) ++blocks;
++    return result;
++}
++
++#define QueryPerformanceCounter fake_qpc
++#define QueryPerformanceFrequency fake_frequency
++#define GetThreadTimes fake_thread_times
++#define fprintf record_log
++#include "../runtime/diag/guest_perf.c"
++#undef fprintf
++
++static void flip(unsigned id, ps3_guest_perf_sample* sample)
++{
++    ps3_gp_boundary(id);
++    ps3_gp_sample_flip(id, sample);
++}
++
++int main(void)
++{
++    _putenv_s("PERF", "0");
++    _putenv_s("RSX_STALL_TRACE", "0");
++    ps3_guest_perf_init();
++    CHECK(!ps3_guest_perf_enabled);
++    CHECK(!ps3_gp_begin(PS3_GP_FIFO) && !ps3_gp_begin_wait(PS3_GP_SPU_WAIT));
++    ps3_gp_boundary(1);
++    CHECK(qpc_calls == 0);
++
++    _putenv_s("PERF", "1");
++    _putenv_s("RSX_STALL_TRACE", "1");
++    ps3_guest_perf_init();
++    CHECK(ps3_guest_perf_enabled && main_ppu);
++    ps3_guest_perf_sample sample;
++    tick = 100;
++    flip(1, &sample);
++    ps3_gp_present(&sample, 105);
++
++    tick = 110;
++    int spu_active = ps3_gp_begin_wait(PS3_GP_SPU_WAIT);
++    CHECK(spu_active && !ps3_gp_begin_wait(PS3_GP_SPU_WAIT));
++    tick = 120;
++    uint64_t fifo = ps3_gp_begin(PS3_GP_FIFO);
++    tick = 122;
++    uint64_t fetch = ps3_gp_begin(PS3_GP_VFETCH);
++    tick = 130;
++    ps3_gp_end(PS3_GP_VFETCH, fetch);
++    tick = 132;
++    uint64_t render = ps3_gp_begin(PS3_GP_RENDER);
++    tick = 133;
++    uint64_t tex = ps3_gp_begin(PS3_GP_TEX);
++    tick = 135;
++    ps3_gp_end(PS3_GP_TEX, tex);
++    tick = 136;
++    ps3_gp_end(PS3_GP_RENDER, render);
++    tick = 141;
++    uint64_t blit = ps3_gp_begin(PS3_GP_BLIT);
++    tick = 146;
++    ps3_gp_end(PS3_GP_BLIT, blit);
++    tick = 154;
++    ps3_gp_end(PS3_GP_FIFO, fifo);
++    tick = 158;
++    int sleep_active = ps3_gp_begin_wait(PS3_GP_SLEEP);
++    tick = 166;
++    cpu_ms = 18;
++    flip(2, &sample);
++    CHECK(sample.dt_ms == 66 && sample.guest_ms == 62);
++    CHECK(sample.elapsed.fifo_other_ms == 22 && sample.elapsed.blit_ms == 5 && sample.elapsed.tex_ms == 2);
++    CHECK(sample.elapsed.spu_wait_ms == 56 && sample.elapsed.spu_main_ms == 56);
++    CHECK(sample.elapsed.sleep_ms == 8 && sample.elapsed.ppu_ms == 18);
++    ps3_gp_present(&sample, 171.1234);
++    CHECK(spikes == 1 && strstr(last_message, "qpc_end_ms=171.123"));
++
++    tick = 176;
++    ps3_gp_end_wait(PS3_GP_SPU_WAIT, spu_active);
++    ps3_gp_end_wait(PS3_GP_SLEEP, sleep_active);
++    tick = 178;
++    render = ps3_gp_begin(PS3_GP_RENDER);
++    tick = 208;
++    ps3_gp_end(PS3_GP_RENDER, render);
++    tick = 232;
++    flip(3, &sample);
++    CHECK(sample.elapsed.spu_wait_ms == 10 && sample.elapsed.sleep_ms == 10);
++    CHECK(sample.dt_ms == 66 && sample.guest_ms == 36);
++    ps3_gp_present(&sample, 237);
++    CHECK(spikes == 1);
++
++    ps3_gp_note_present_wait(0.030);
++    tick = 298;
++    flip(4, &sample);
++    CHECK(sample.dt_ms == 66 && sample.guest_ms == 36);
++    ps3_gp_present(&sample, 303);
++    CHECK(spikes == 1);
++
++    /* Flip 5 has no presentation. Its PPU time still belongs to the block. */
++    tick = 331;
++    cpu_ms = 20;
++    flip(5, &sample);
++    for (unsigned id = 6; id <= 21; ++id) {
++        tick += 33;
++        flip(id, &sample);
++        ps3_gp_present(&sample, (double)tick + 5);
++    }
++    CHECK(spikes == 1 && blocks == 1);
++    CHECK(strstr(last_message, "ppu_exec=0.020000 fifo_other=0.022000 tex_upload=0.002000"));
++    CHECK(strstr(last_message, "spu_wait=0.066000 spu_wait_main=0.066000 guest_sleep=0.018000"));
++    ps3_guest_perf_shutdown();
++    puts("PASS: guest time, open waits, host stall exclusion and 20-present aggregation");
++    return 0;
++}

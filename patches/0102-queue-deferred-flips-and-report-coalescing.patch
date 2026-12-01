@@ -1,0 +1,228 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 572cc14..39fd20e 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -14,12 +14,13 @@
+  * define GUIDs manually).
+  */
+ 
++#include "rsx_d3d12_backend.h"
++
+ #ifdef _WIN32
+ 
+ #include <time.h>
+ #include "ps3emu/log_first.h"
+ #include "../../runtime/ppu/ppu_context.h"   /* g_active_ctx: guest PC at a bind */
+-#include "rsx_d3d12_backend.h"
+ #include "rsx_primitives.h"
+ #include "rsx_vertex_fetch.h"
+ #include "rsx_vp_decompiler.h"
+@@ -7205,7 +7206,7 @@ typedef struct {
+     ID3D12GraphicsCommandList* list;
+     ID3D12Resource* output;
+     u64 fence_value, frame;
+-    u32 flip;
++    rsx_d3d12_present_flip flip;
+     int display, interval, timed, trace;
+     HRESULT present_result, signal_result;
+ } FramePacket;
+@@ -7218,6 +7219,7 @@ static struct {
+     volatile LONG published, finished;
+     u32 submitted, collected;
+     int timed;
++    rsx_d3d12_present_flip flip;
+     const ps3_guest_perf_sample* guest;
+     double wait_started;
+     u32 wait_in_flight;
+@@ -7227,7 +7229,7 @@ static void trace_packet_span(const FramePacket* p, const char* phase, double st
+ {
+     if (p->trace && end - start >= 0.004)
+         fprintf(stderr, "[RSX stall] qpc_end_ms=%.3f frame=%llu flip=%u phase=%s ms=%.3f arg=%u\n",
+-                end * 1000.0, (unsigned long long)p->frame, p->flip,
++                end * 1000.0, (unsigned long long)p->frame, p->flip.id,
+                 phase, (end - start) * 1000.0, value);
+ }
+ 
+@@ -7300,7 +7302,7 @@ static DWORD WINAPI render_thread(void* unused)
+             if (timed) {
+                 const double end_ms = end * 1000.0;
+                 if (ps3_guest_perf_enabled) ps3_gp_present(&guest, end_ms);
+-                s_present_worker.completed(end_ms, (end - submitted) * 1000.0);
++                s_present_worker.completed(end_ms, (end - submitted) * 1000.0, p.flip);
+             }
+         }
+     }
+@@ -7313,7 +7315,9 @@ static void enqueue_frame_packet(u32 parity, ID3D12GraphicsCommandList* list)
+     const FramePacket packet = {
+         .list = list, .output = s_output_pass_ready ? s_d3d.output_targets[parity] : s_d3d.render_targets[parity],
+         .fence_value = ++s_d3d.next_fence_value, .frame = s_d3d.frame_count,
+-        .flip = cellGcm_flip_request_count(), .display = s_present_this_frame,
++        .flip = s_present_worker.timed ? s_present_worker.flip
++              : (rsx_d3d12_present_flip){.id = cellGcm_flip_request_count()},
++        .display = s_present_this_frame,
+         .interval = presentation_vsync(), .timed = s_present_worker.timed,
+         .trace = rsx_stall_mark() != 0.0
+     };
+@@ -7350,9 +7354,10 @@ static void end_present_wait(void)
+ }
+ 
+ /* Called before FIFO draining: VB/IB/CB writes start there, before render_frame. */
+-int rsx_d3d12_backend_frame_ready(void)
++rsx_d3d12_frame_slot rsx_d3d12_backend_frame_slot(void)
+ {
+-    if (!s_present_worker.thread) return !s_d3d.window_closed;
++    if (!s_present_worker.thread)
++        return s_d3d.window_closed ? RSX_D3D12_SLOT_CLOSED : RSX_D3D12_SLOT_READY;
+     collect_frame_packets();
+     const u32 in_flight = s_present_worker.submitted - s_present_worker.collected;
+     const u64 completed = s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
+@@ -7366,7 +7371,14 @@ int rsx_d3d12_backend_frame_ready(void)
+         s_present_worker.wait_started = rsx_stall_mark();
+         s_present_worker.wait_in_flight = in_flight;
+     }
+-    return ready;
++    if (s_d3d.window_closed) return RSX_D3D12_SLOT_CLOSED;
++    if (in_flight >= FRAME_COUNT) return RSX_D3D12_SLOT_FULL;
++    return ready ? RSX_D3D12_SLOT_READY : RSX_D3D12_SLOT_GPU_BUSY;
++}
++
++int rsx_d3d12_backend_frame_ready(void)
++{
++    return rsx_d3d12_backend_frame_slot() == RSX_D3D12_SLOT_READY;
+ }
+ 
+ /* DXGI can send messages to the HWND owner during Present. */
+@@ -7468,8 +7480,9 @@ fallback:
+     return 0;
+ }
+ 
+-int rsx_d3d12_backend_present_guest(const ps3_guest_perf_sample* guest)
++int rsx_d3d12_backend_present_guest(const ps3_guest_perf_sample* guest, rsx_d3d12_present_flip flip)
+ {
++    s_present_worker.flip = flip;
+     s_present_worker.guest = guest;
+     s_present_worker.timed = 1;
+     rsx_d3d12_backend_present();
+@@ -11979,7 +11992,6 @@ void rsx_d3d12_backend_present(void)
+ 
+ #else /* !_WIN32 */
+ 
+-#include <ps3emu/ps3types.h>   /* u32 (header includes above are inside the _WIN32 guard) */
+ #include <stdio.h>
+ 
+ /* Stub for non-Windows — D3D12 is Windows-only */
+@@ -11991,10 +12003,15 @@ int rsx_d3d12_backend_init(u32 w, u32 h, const char* t)
+ }
+ void rsx_d3d12_backend_shutdown(void) {}
+ void rsx_d3d12_backend_flush_shader_cache(void) {}
+-int rsx_d3d12_backend_start_present_worker(void (*completed)(double, double)) { (void)completed; return 0; }
++int rsx_d3d12_backend_start_present_worker(rsx_d3d12_present_completed completed) { (void)completed; return 0; }
++rsx_d3d12_frame_slot rsx_d3d12_backend_frame_slot(void) { return RSX_D3D12_SLOT_READY; }
+ int rsx_d3d12_backend_frame_ready(void) { return 1; }
+ int rsx_d3d12_backend_wait_shared_uploads(void) { return 1; }
+-int rsx_d3d12_backend_present_guest(const ps3_guest_perf_sample* guest) { (void)guest; return 0; }
++int rsx_d3d12_backend_present_guest(const ps3_guest_perf_sample* guest, rsx_d3d12_present_flip flip)
++{
++    (void)guest; (void)flip;
++    return 0;
++}
+ int rsx_d3d12_backend_pump_messages(void) { return 0; }
+ void rsx_d3d12_backend_present(void) {}
+ void rsx_d3d12_backend_video_frame(const u8* pixels, u32 width, u32 height)
+diff --git a/libs/video/rsx_d3d12_backend.h b/libs/video/rsx_d3d12_backend.h
+index d5ee7a1..9a77370 100644
+--- a/libs/video/rsx_d3d12_backend.h
++++ b/libs/video/rsx_d3d12_backend.h
+@@ -131,16 +131,29 @@ void rsx_d3d12_backend_flush_shader_cache(void);
+ /* Process Win32 messages. Returns 0 normally, -1 if window closed. */
+ int rsx_d3d12_backend_pump_messages(void);
+ 
++/* Producer flip metadata is copied into its packet before publication. */
++typedef struct {
++    u32 id, deferred, coalesced;
++} rsx_d3d12_present_flip;
++
+ /* Optional native presentation worker, started by the window/FIFO owner.
+  * The callback runs on the worker after a guest frame reaches Present.
+  * Times are QPC milliseconds, before applying the output frame cap. */
+-typedef void (*rsx_d3d12_present_completed)(double end_ms, double present_ms);
++typedef void (*rsx_d3d12_present_completed)(double end_ms, double present_ms,
++                                           rsx_d3d12_present_flip flip);
+ int rsx_d3d12_backend_start_present_worker(rsx_d3d12_present_completed completed);
+-/* Readiness includes the fence protecting the next parity's CPU writes. */
++/* A pending GPU fence can block the current parity with room in the queue. */
++typedef enum {
++    RSX_D3D12_SLOT_READY,
++    RSX_D3D12_SLOT_GPU_BUSY,
++    RSX_D3D12_SLOT_FULL,
++    RSX_D3D12_SLOT_CLOSED
++} rsx_d3d12_frame_slot;
++rsx_d3d12_frame_slot rsx_d3d12_backend_frame_slot(void);
+ int rsx_d3d12_backend_frame_ready(void);
+ /* Used only by callbacks that will update a shared CPU-written GPU resource. */
+ int rsx_d3d12_backend_wait_shared_uploads(void);
+-int rsx_d3d12_backend_present_guest(const ps3_guest_perf_sample* guest);
++int rsx_d3d12_backend_present_guest(const ps3_guest_perf_sample* guest, rsx_d3d12_present_flip flip);
+ 
+ /* Force a present (useful for debugging). */
+ void rsx_d3d12_backend_present(void);
+diff --git a/tests/test_d3d12_frame_packets.c b/tests/test_d3d12_frame_packets.c
+index af57d9d..bb26d7b 100644
+--- a/tests/test_d3d12_frame_packets.c
++++ b/tests/test_d3d12_frame_packets.c
+@@ -171,7 +171,15 @@ static void record_probe(u32 sequence, ID3D12PipelineState* pso)
+     s_d3d.vp_parity ^= 1;
+ }
+ 
+-static void unused_timing(double end_ms, double present_ms) { (void)end_ms; (void)present_ms; }
++static unsigned timing_seen;
++
++static void check_timing(double end_ms, double present_ms, rsx_d3d12_present_flip flip)
++{
++    (void)end_ms;
++    (void)present_ms;
++    CHECK(flip.id == 17 && flip.deferred == 1 && flip.coalesced == 2);
++    ++timing_seen;
++}
+ 
+ int main(void)
+ {
+@@ -223,22 +231,26 @@ int main(void)
+         CHECK(s_d3d.render_targets[i]);
+     }
+ 
+-    CHECK(!rsx_d3d12_backend_start_present_worker(unused_timing));
++    CHECK(!rsx_d3d12_backend_start_present_worker(check_timing));
+     _putenv_s("PS3_FRAME_GEN", "off");
+-    CHECK(rsx_d3d12_backend_start_present_worker(unused_timing));
++    CHECK(rsx_d3d12_backend_start_present_worker(check_timing));
+     ID3D12PipelineState* pso = create_probe();
+     OK(s_d3d.cmd_queue->lpVtbl->Wait(s_d3d.cmd_queue, fixture.gpu_gate, 1));
++    s_present_worker.timed = 1;
++    s_present_worker.flip = (rsx_d3d12_present_flip){17, 1, 2};
+     record_probe(0, pso);
++    s_present_worker.timed = 0;
+     CHECK(WaitForSingleObject(fixture.entered[0], 10000) == WAIT_OBJECT_0);
++    CHECK(rsx_d3d12_backend_frame_slot() == RSX_D3D12_SLOT_READY);
+     record_probe(1, pso);
+     CHECK(s_present_worker.submitted - s_present_worker.collected == FRAME_COUNT);
+-    CHECK(!rsx_d3d12_backend_frame_ready());
++    CHECK(rsx_d3d12_backend_frame_slot() == RSX_D3D12_SLOT_FULL);
+     CHECK(s_present_worker.wait_started > 0.0 && s_present_worker.wait_in_flight == FRAME_COUNT);
+     CHECK(s_frame_psos[0][0] && s_frame_psos[1][0]);
+     CHECK(s_d3d.cmd_allocators[0] != s_d3d.cmd_allocators[1] && s_d3d.cmd_lists[0] != s_d3d.cmd_lists[1]);
+     SetEvent(fixture.resume[0]);
+     CHECK(WaitForSingleObject(fixture.entered[1], 10000) == WAIT_OBJECT_0);
+-    CHECK(!rsx_d3d12_backend_frame_ready());
++    CHECK(rsx_d3d12_backend_frame_slot() == RSX_D3D12_SLOT_GPU_BUSY);
+     CHECK(s_present_worker.submitted - s_present_worker.collected == 1);
+     CHECK(fixture.frame_fence->lpVtbl->GetCompletedValue(fixture.frame_fence) == 0);
+     OK(fixture.gpu_gate->lpVtbl->Signal(fixture.gpu_gate, 1));
+@@ -252,6 +264,7 @@ int main(void)
+     CHECK(finish);
+     SetEvent(fixture.shutdown);
+     rsx_d3d12_backend_shutdown();
++    CHECK(timing_seen == 1);
+     CHECK(WaitForSingleObject(finish, 10000) == WAIT_OBJECT_0);
+     CloseHandle(finish);
+     const u64 completed = fixture.frame_fence->lpVtbl->GetCompletedValue(fixture.frame_fence);

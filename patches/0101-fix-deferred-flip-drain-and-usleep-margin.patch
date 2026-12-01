@@ -1,0 +1,308 @@
+diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
+index 3c05aca..d1fd82f 100644
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -1851,7 +1851,7 @@ static int gcm_title_recycle_allowed(u32 ctx)
+     return !callback || vm_read32(callback) != GCM_FIFO_CALLBACK_SENTINEL_EA;
+ }
+ 
+-static void gcm_rsx_process_fifo_unlocked(void);
++static void gcm_rsx_process_fifo_unlocked(int sync_only);
+ 
+ /* Kick event: a game thread whose fence wait finds the queue DRY signals the
+  * present thread to run the FIFO walker NOW instead of on its next 16 ms
+@@ -1933,14 +1933,14 @@ void cellGcm_ref_on_poll(void)
+ 
+ static uint64_t s_ft_sema_t0;          /* PS3_FTRACE: when the walker began waiting on the current acquire */
+ 
+-void cellGcm_rsx_process_fifo(void)
++static void gcm_rsx_process_fifo(int sync_only)
+ {
+     const uint64_t fifo_start = ps3_gp_begin(PS3_GP_FIFO);
+     const uint64_t ft_t0 = PS3_FT_ON() ? ps3_ft_now() : 0;
+     const ps3_gp_fifo_span lock_span = ps3_gp_fifo_begin();
+     AcquireSRWLockExclusive(&s_gcm_fifo_lock);
+     ps3_gp_fifo_end(lock_span, PS3_GP_FIFO_LOCK, 0);
+-    gcm_rsx_process_fifo_unlocked();
++    gcm_rsx_process_fifo_unlocked(sync_only);
+     ReleaseSRWLockExclusive(&s_gcm_fifo_lock);
+     ps3_gp_end(PS3_GP_FIFO, fifo_start);
+     if (ft_t0) {
+@@ -1950,6 +1950,16 @@ void cellGcm_rsx_process_fifo(void)
+     }
+ }
+ 
++void cellGcm_rsx_process_fifo(void)
++{
++    gcm_rsx_process_fifo(0);
++}
++
++void cellGcm_rsx_process_fifo_sync(void)
++{
++    gcm_rsx_process_fifo(1);
++}
++
+ /* Plain, contiguous guest RAM only. The scalar VM accessors still own
+  * MMIO, diagnostic watches, malformed ranges and wrapped FIFO segments. */
+ static int gcm_bulk_ram(u32 ea, u32 bytes)
+@@ -2008,7 +2018,18 @@ static int gcm_get_eq_put(void)
+     return eq;
+ }
+ 
+-static void gcm_rsx_process_fifo_unlocked(void)
++static int gcm_fifo_sync_packet(u32 word, u32 method, u32 subch, u32 count)
++{
++    if (!word) return 1;
++    if (subch || !count) return 0;
++    const u32 last = (word >> 29) == 0 ? method + (count - 1) * 4 : method;
++    return (method == 0x50u && last == method) ||     /* reference */
++           (method >= 0x64u && last <= 0x6Cu) ||     /* NV406E semaphore */
++           (method >= 0x1D6Cu && last <= 0x1D74u) || /* NV4097 semaphore */
++           (method == 0x01A4u && last == method);    /* semaphore DMA */
++}
++
++static void gcm_rsx_process_fifo_unlocked(int sync_only)
+ {
+     { static unsigned _n = 0; static unsigned long long _t0 = 0;
+       extern unsigned long long ps3_ms_now(void);
+@@ -2131,6 +2152,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+     while (s_fifo_getoff != put && budget-- > 0) {
+         u32 ea = gcm_io2ea(s_fifo_getoff);
+         if (!ea) {
++            if (sync_only) break;
+             /* get is sitting on an IO offset with no mapping -- the title
+              * branched into a region and then unmapped it, or the offset was
+              * never valid. Breaking silently (what this did) leaves get stuck
+@@ -2195,6 +2217,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+         u32 type = w >> 29;
+ 
+         if ((w & 0xFFFF0000u) == 0xFEAD0000u) {
++            if (sync_only) { why = "present-slot"; break; }
+             const ps3_gp_fifo_span flip_span = ps3_gp_fifo_begin();
+             /* lv1 driver flip: statically-linked libgcm cellGcmSetFlip writes
+              * this word into the FIFO instead of calling any import. Fire the
+@@ -2255,7 +2278,13 @@ static void gcm_rsx_process_fifo_unlocked(void)
+               if (_rd) fprintf(stderr, "[JMP] %08X -> %08X (put=%08X)\n",
+                                s_fifo_getoff, w & 0x1FFFFFFCu, put); }
+             { u32 tgt = w & 0x1FFFFFFCu;
+-              if (!gcm_io2ea(tgt)) { gcm_fifo_bad_branch("JUMP", tgt, w); gcm_fifo_dump_around(s_fifo_getoff); gcm_fifo_resync_why("unmapped-JUMP", &s_fifo_getoff, put); break; }
++              if (!gcm_io2ea(tgt)) {
++                  if (sync_only) break;
++                  gcm_fifo_bad_branch("JUMP", tgt, w);
++                  gcm_fifo_dump_around(s_fifo_getoff);
++                  gcm_fifo_resync_why("unmapped-JUMP", &s_fifo_getoff, put);
++                  break;
++              }
+               /* A JUMP to its own address is the "park the RSX here" idiom:
+                * the title leaves it at the write head so the GPU stops if it
+                * catches up, and overwrites it when the next segment is
+@@ -2288,7 +2317,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+                       const unsigned long long now = ps3_ms_now();
+                       if (park_off != s_fifo_getoff || park_put != put) {
+                           park_off = s_fifo_getoff; park_put = put; park_since = now;
+-                      } else if (now - park_since >= GCM_PARK_GRACE_MS) {
++                      } else if (!sync_only && now - park_since >= GCM_PARK_GRACE_MS) {
+                           park_off = 0;
+                           gcm_fifo_dump_around(s_fifo_getoff);
+                           gcm_fifo_resync_why("jump-park", &s_fifo_getoff, put);
+@@ -2305,12 +2334,18 @@ static void gcm_rsx_process_fifo_unlocked(void)
+                * The end of the pass, where get is otherwise published, can
+                * come tens of milliseconds later. GCM_GET_EQ_PUT keeps its
+                * own value. */
+-              if (!gcm_get_eq_put()) vm_write32(GCM_CONTROL_GUEST_ADDR + 4, tgt); }
++              if (sync_only || !gcm_get_eq_put()) vm_write32(GCM_CONTROL_GUEST_ADDR + 4, tgt); }
+             continue;
+         }
+         if ((w & 3) == 2) {                    /* CALL: offset | 2 */
+             { u32 tgt = w & 0x1FFFFFFCu;
+-              if (!gcm_io2ea(tgt)) { gcm_fifo_bad_branch("CALL", tgt, w); gcm_fifo_dump_around(s_fifo_getoff); gcm_fifo_resync_why("unmapped-CALL", &s_fifo_getoff, put); break; }
++              if (!gcm_io2ea(tgt)) {
++                  if (sync_only) break;
++                  gcm_fifo_bad_branch("CALL", tgt, w);
++                  gcm_fifo_dump_around(s_fifo_getoff);
++                  gcm_fifo_resync_why("unmapped-CALL", &s_fifo_getoff, put);
++                  break;
++              }
+               s_fifo_calloff = s_fifo_getoff + 4;
+               s_fifo_getoff  = tgt; }
+             continue;
+@@ -2324,6 +2359,13 @@ static void gcm_rsx_process_fifo_unlocked(void)
+             u32 count  = (w >> 18) & 0x7FF;
+             u32 method = w & 0x1FFCu;
+             u32 subch  = (w >> 13) & 7;
++            /* Leave the entire next render packet in order, including any
++             * labels it precedes. It may touch the deferred batch or uploads
++             * still owned by the GPU. */
++            if (sync_only && !gcm_fifo_sync_packet(w, method, subch, count)) {
++                why = "present-slot";
++                break;
++            }
+             u32 start_io = s_fifo_getoff + 4;
+             u32 end_io   = s_fifo_getoff + count * 4;
+             u32 base_ea  = (count > 0 && (start_io >> 20) == (end_io >> 20)) ? gcm_io2ea(start_io) : 0;
+@@ -2393,7 +2435,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+                          * its own `put` equals it, which a snapshot from
+                          * before the RELEASE never does. GCM_GET_EQ_PUT keeps
+                          * publishing put at the end of the pass instead. */
+-                        if (!gcm_get_eq_put())
++                        if (sync_only || !gcm_get_eq_put())
+                             vm_write32(GCM_CONTROL_GUEST_ADDR + 4, s_fifo_getoff + 4 + count * 4);
+                         atomic_thread_fence(memory_order_release);
+                         vm_write32(la, v);
+@@ -2624,6 +2666,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+             s_fifo_getoff += 4 + count * 4;
+             continue;
+         }
++        if (sync_only) break;
+         { static int _uw = 0; if (PS3_LOG_FIRST(_uw, 16) && getenv("RTT_DUMP"))
+             fprintf(stderr, "[FIFOUW] unknown word 0x%08X at getoff 0x%X\n", w, s_fifo_getoff); }
+         /* Packet types 3..7 are not valid RSX commands: the walker has drifted
+@@ -2667,7 +2710,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+     { static int burned = 0, passes = -1;
+       if (passes < 0) { const char* e = getenv("GCM_FIFO_CIRCLE_PASSES");
+                         passes = e ? atoi(e) : 4; }
+-      if (passes && budget <= 0 && s_fifo_getoff != put) {
++      if (!sync_only && passes && budget <= 0 && s_fifo_getoff != put) {
+           if (++burned >= passes) {
+               static int n = 0;
+               if (PS3_LOG_FIRST(n, 8))
+@@ -2701,8 +2744,9 @@ static void gcm_rsx_process_fifo_unlocked(void)
+      * ring start, and the resync dropped them: inFAMOUS 2 stopped presenting
+      * for good that way in about one New Marais run in five ("stuck-get" at a
+      * self-jump with no "jump-park" before it). */
++    /* A sync-only pass can legitimately stop at the same render packet each tick. */
+     { static u32 last = 0xFFFFFFFFu; static int stuck = 0;
+-      if (s_sema_blocked_pass || s_park_pass) {
++      if (sync_only || s_sema_blocked_pass || s_park_pass) {
+           stuck = 0; last = s_fifo_getoff; s_sema_blocked_pass = 0; s_park_pass = 0; }
+       else if (s_fifo_getoff == last && s_fifo_getoff != put) {
+           if (++stuck >= 8) { gcm_fifo_dump_around(s_fifo_getoff);
+@@ -2737,7 +2781,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+      *
+      * ponytail: append the JUMP at `current` the way the SDK's own callback
+      * does, rather than tracking a second copy of the ring's geometry. */
+-    if (s_gcm_ctx_out_ea) {
++    if (!sync_only && s_gcm_ctx_out_ea) {
+         u32 ctx = vm_read32(s_gcm_ctx_out_ea);
+         u32 begin = ctx ? vm_read32(ctx + 0x0) : 0;
+         u32 end   = ctx ? vm_read32(ctx + 0x4) : 0;
+@@ -2812,7 +2856,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+      * to answer one question for a title that reports its ring full while the
+      * walker says it is drained: is the title reading `get`, or something else?
+      * If the overflow survives this, `get` is not what it consults. */
+-    vm_write32(GCM_CONTROL_GUEST_ADDR + 4, gcm_get_eq_put() ? put : s_fifo_getoff);
++    vm_write32(GCM_CONTROL_GUEST_ADDR + 4, !sync_only && gcm_get_eq_put() ? put : s_fifo_getoff);
+ 
+     const ps3_gp_fifo_span ref_span = ps3_gp_fifo_begin();
+     AcquireSRWLockExclusive(&s_ref_pub_lock);                           /* ref */
+diff --git a/libs/video/cellGcmSys.h b/libs/video/cellGcmSys.h
+index eab83e1..44f985b 100644
+--- a/libs/video/cellGcmSys.h
++++ b/libs/video/cellGcmSys.h
+@@ -445,6 +445,8 @@ void cellGcmSetVBlankFrequency(u32 freq);
+ void cellGcmSetUserCommand(u32 cmd);
+ /* Host FIFO consumer: defer the retired command to ppu_gcm_pump. */
+ void cellGcmQueueUserCommand(u32 cmd);
++/* Advance the ordered FIFO sync prefix while render uploads are busy. */
++void cellGcm_rsx_process_fifo_sync(void);
+ 
+ /* Invalidate tile */
+ s32 cellGcmSetInvalidateTile(u8 index);
+diff --git a/runtime/syscalls/sys_timer_pacing.h b/runtime/syscalls/sys_timer_pacing.h
+index 65f4da3..5cb7220 100644
+--- a/runtime/syscalls/sys_timer_pacing.h
++++ b/runtime/syscalls/sys_timer_pacing.h
+@@ -5,10 +5,11 @@
+ 
+ static void wait_usleep_qpc(int64_t deadline, uint64_t freq, int use_timer)
+ {
+-    const int64_t spin_start = deadline - (int64_t)(freq / 5000u); /* at most 200 us */
++    const int64_t wake_margin_qpc = (int64_t)(freq / 5000u); /* 200 us */
++    const int64_t spin_start = deadline - wake_margin_qpc;
+     /* The timer signals before Windows schedules this thread again. Arm
+      * early for that wake latency and yield any slack before the QPC tail. */
+-    const int64_t timer_target = spin_start - (int64_t)(freq * 550u / 1000000u);
++    const int64_t timer_target = spin_start - wake_margin_qpc;
+     LARGE_INTEGER now;
+     QueryPerformanceCounter(&now);
+     if (use_timer && now.QuadPart < timer_target) {
+diff --git a/tests/test_gcm_bulk.c b/tests/test_gcm_bulk.c
+index c7fb1a7..39ee226 100644
+--- a/tests/test_gcm_bulk.c
++++ b/tests/test_gcm_bulk.c
+@@ -82,6 +82,47 @@ static void test_fifo_order(void)
+           vm_read32(dst + 12) == 4 && vm_read32(dst + 16) == 8);
+ }
+ 
++static void test_sync_prefix(void)
++{
++    const u32 io = 0x100000, get = 0x200, dst = io + 0x3000;
++    const u32 words[] = {
++        0, (3u << 18) | 0x64u, 0x10, 0, 0xCAFE, /* NV406E semaphore */
++        (2u << 18) | 0x1D6Cu, 0x20, 0x12345678, /* NV4097 semaphore */
++        (1u << 18) | 0x50u, 0x17,                /* SET_REFERENCE */
++        (1u << 18) | (5u << 13) | 0x0400u, 9,    /* NV308A inline data */
++        (1u << 18) | 0x50u, 0x18,
++        GCM_FLIP_MARKER | 1u
++    };
++    const u32 render = get + 10 * 4, end = get + sizeof(words);
++    s_fifo_getoff = get;
++    for (u32 i = 0; i < sizeof words / sizeof words[0]; ++i)
++        vm_write32(io + get + i * 4, words[i]);
++    vm_write32(GCM_CONTROL_GUEST_ADDR, end);
++    const u32 flip = s_flip_request_count;
++
++    /* A long wait must never trip the stuck-GET recovery. */
++    for (unsigned i = 0; i < 10; ++i) cellGcm_rsx_process_fifo_sync();
++    CHECK(vm_read32(GCM_CONTROL_GUEST_ADDR + 4) == render);
++    CHECK(vm_read32(GCM_CONTROL_GUEST_ADDR + 8) == 0x17);
++    CHECK(vm_read32(GCM_LABEL_GUEST_BASE + 0x10) == 0xCAFE);
++    CHECK(vm_read32(GCM_LABEL_GUEST_BASE + 0x20) == 0x12785634);
++    CHECK(vm_read32(dst) == 7 && s_flip_request_count == flip);
++
++    const u32 flip_marker = end - 4;
++    vm_write32(GCM_CONTROL_GUEST_ADDR, flip_marker);
++    cellGcm_rsx_process_fifo();
++    CHECK(vm_read32(GCM_CONTROL_GUEST_ADDR + 4) == flip_marker);
++    CHECK(vm_read32(GCM_CONTROL_GUEST_ADDR + 8) == 0x18);
++    CHECK(vm_read32(dst) == 9);
++    vm_write32(GCM_CONTROL_GUEST_ADDR, end);
++    cellGcm_rsx_process_fifo_sync();
++    CHECK(vm_read32(GCM_CONTROL_GUEST_ADDR + 4) == flip_marker);
++    CHECK(s_flip_request_count == flip);
++    cellGcm_rsx_process_fifo();
++    CHECK(vm_read32(GCM_CONTROL_GUEST_ADDR + 4) == end);
++    CHECK(s_flip_request_count == flip + 1);
++}
++
+ int main(void)
+ {
+     ppu_vm_size = 0x200000;
+@@ -90,7 +131,8 @@ int main(void)
+     test_constants();
+     test_inline();
+     test_fifo_order();
++    test_sync_prefix();
+     free(vm_base);
+-    puts("PASS: bulk constants, dirty-generation equivalence and coherent inline RAM copy");
++    puts("PASS: bulk constants, inline RAM copy and ordered sync during a deferred flip");
+     return 0;
+ }
+diff --git a/tests/test_usleep_qpc.c b/tests/test_usleep_qpc.c
+index eee1432..fba8f05 100644
+--- a/tests/test_usleep_qpc.c
++++ b/tests/test_usleep_qpc.c
+@@ -65,7 +65,12 @@ int main(void)
+     early_wake_us = 90;
+     wait_usleep_qpc(3000, FREQ, 1);
+     CHECK(creates == 1 && waits == 1 && closes == 1 && yields > 0);
+-    CHECK(due_us == 2228 && first_spin >= 2800 && tick == 3001);
++    CHECK(due_us == 2578 && first_spin >= 2800 && tick == 3001);
++
++    reset();
++    late_wake_us = 200;
++    wait_usleep_qpc(1000, FREQ, 1);
++    CHECK(due_us == 578 && waits == 1 && first_spin >= 800 && tick == 1001);
+ 
+     reset();
+     fail_arm = 1;

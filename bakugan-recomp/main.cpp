@@ -40,6 +40,7 @@
  * passthrough to <windows.h>; off Windows the toolkit's shim supplies the same
  * names over pthreads and mmap, so the call sites below are written once. */
 #include "win32_compat.h"
+#include "rsx_d3d12_backend.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -117,6 +118,7 @@ void     cellGcmTickVBlank(void);
 void     cellGcmTickFlip(void);
 int      cellGcm_take_flip_pending(void);
 void     cellGcm_rsx_process_fifo(void);      /* drain get -> put */
+void     cellGcm_rsx_process_fifo_sync(void); /* stop before rendering work */
 #ifdef _WIN32
 void     cellGcm_fifo_kick_wait(unsigned ms);
 int      cellGcm_fifo_has_commands(void);
@@ -138,12 +140,6 @@ unsigned cellGcm_flip_request_count(void);
 #include "scene_state.h"
 #include "player_config.h"
 #include "third_party/FidelityFX/fidelityfx_boot_report.h"
-extern "C" int  rsx_d3d12_backend_init(uint32_t w, uint32_t h, const char* title);
-extern "C" void rsx_d3d12_backend_present(void);
-extern "C" void rsx_d3d12_backend_flush_shader_cache(void);
-extern "C" void rsx_d3d12_backend_shutdown(void);
-extern "C" int  rsx_d3d12_backend_pump_messages(void);
-extern "C" void rsx_d3d12_backend_set_button_prompts(int style);
 #  define rsx_backend_init    rsx_d3d12_backend_init
 #  define rsx_backend_present rsx_d3d12_backend_present
 #  define rsx_backend_pump    rsx_d3d12_backend_pump_messages
@@ -220,12 +216,20 @@ extern "C" unsigned ppu_boot_frames_presented(void)
     return (unsigned)g_frames_presented;
 }
 
-static void present_guest_frame(void)
+static bool present_guest_frame(const ps3_guest_perf_sample* guest, rsx_d3d12_present_flip flip)
 {
+#ifdef _WIN32
+    const bool delegated = rsx_d3d12_backend_present_guest(guest, flip) != 0;
+#else
+    (void)guest;
+    (void)flip;
     rsx_backend_present();
+    const bool delegated = false;
+#endif
     /* This thread increments and guest threads read, so interlocked rather
      * than a volatile ++, which on arm64 is neither atomic nor a fence. */
     InterlockedIncrement(&g_frames_presented);
+    return delegated;
 }
 
 /* The vblank tick drives the guest frame loop. 60 Hz is the title's native
@@ -308,7 +312,8 @@ static void fps_cap_wait(void)
         }
         if (cap < 0 || cap > 240) cap = 0;
 #ifdef _WIN32
-        vsync_on = getenv("PS3_NOVSYNC") == NULL ? 1 : 0;
+        const char* novsync = getenv("PS3_NOVSYNC");
+        vsync_on = !novsync || !strcmp(novsync, "0");
 #else
         vsync_on = 0;
 #endif
@@ -369,23 +374,24 @@ static void fps_cap_wait(void)
     }
 }
 
-static void present_timed(void)
+static void report_present_timing(double now_ms, double pres_ms_this, rsx_d3d12_present_flip flip)
 {
-    if (s_qpc_freq2 == 0.0) { LARGE_INTEGER f; QueryPerformanceFrequency(&f); s_qpc_freq2 = (double)f.QuadPart; }
-    LARGE_INTEGER a, b; QueryPerformanceCounter(&a);
-    present_guest_frame();
-    QueryPerformanceCounter(&b);
-    const double pres_ms_this = (double)(b.QuadPart - a.QuadPart) / s_qpc_freq2 * 1000.0;
-    s_pres_s += (double)(b.QuadPart - a.QuadPart) / s_qpc_freq2;
-    s_pres_n++;
     fps_cap_wait();
     if (av_sync_debug()) {
         LARGE_INTEGER end; QueryPerformanceCounter(&end);
         const double t_ms = (double)end.QuadPart * 1000.0 / s_qpc_freq2;
         static double win_start_ms = 0.0, prev_ms = 0.0;
         static double win_sum_ms = 0.0, win_max_ms = 0.0, win_pres_ms = 0.0, win_wait0_ms = 0.0;
-        static unsigned win_frames = 0;
+        static unsigned win_frames = 0, win_deferred = 0, win_coalesced = 0, win_delayed = 0;
         static uint64_t win_disp0 = 0;
+        win_deferred += flip.deferred;
+        win_coalesced += flip.coalesced;
+        win_delayed += flip.delayed;
+        if (flip.coalesced) {
+            // A one-second total cannot tell which frame in frames.bin lost a flip.
+            fprintf(stderr, "[AVSYNC][FLIP] qpc_end_ms=%.3f flip=%u coalesced=%u\n",
+                    now_ms, flip.id, flip.coalesced);
+        }
 #ifdef _WIN32
         const uint64_t disp_now = bakugan_frame_generation_dispatches();
         const int interp_now = bakugan_frame_generation_active() ? 1 : 0;
@@ -413,12 +419,14 @@ static void present_timed(void)
             const double real_fps = (double)win_frames / elapsed_s;
             const double est_pres_fps = (double)(win_frames + fg_disp_delta) / elapsed_s;
             fprintf(stderr,
-                "[AVSYNC][PACE] t=%.3fs real_fps=%.2f est_pres_fps=%.2f fg_disp=%llu mean_ms=%.2f max_ms=%.2f pres_ms=%.2f wait_ms=%.2f interp=%d\n",
+                "[AVSYNC][PACE] t=%.3fs real_fps=%.2f est_pres_fps=%.2f fg_disp=%llu mean_ms=%.2f max_ms=%.2f pres_ms=%.2f wait_ms=%.2f interp=%d deferred=%u coalesced=%u delayed=%u\n",
                 av_sync_now_sec(), real_fps, est_pres_fps,
                 (unsigned long long)fg_disp_delta,
-                win_sum_ms / win_frames, win_max_ms, win_pres_ms, wait_ms_delta, interp_now);
+                win_sum_ms / win_frames, win_max_ms, win_pres_ms, wait_ms_delta, interp_now,
+                win_deferred, win_coalesced, win_delayed);
             win_start_ms = t_ms;
             win_frames = 0;
+            win_deferred = win_coalesced = win_delayed = 0;
             win_sum_ms = 0.0;
             win_max_ms = 0.0;
             win_pres_ms = 0.0;
@@ -443,7 +451,6 @@ static void present_timed(void)
         static double previous = 0.0, intervals[120];
         static double raw[120][2]; /* QPC end in milliseconds, interval in milliseconds */
         static unsigned count = 0;
-        double now_ms = (double)b.QuadPart * 1000.0 / s_qpc_freq2;
         if (previous > 0.0) {
             intervals[count] = now_ms - previous;
             raw[count][0] = now_ms;
@@ -474,9 +481,36 @@ static void present_timed(void)
         }
     }
 }
+static void present_timed(rsx_d3d12_present_flip flip)
+{
+    LARGE_INTEGER a, b;
+    const ps3_guest_perf_sample* guest = nullptr;
+#ifdef _WIN32
+    ps3_guest_perf_sample sample;
+    if (ps3_guest_perf_enabled) {
+        ps3_gp_sample_flip(flip.id, &sample);
+        guest = &sample;
+    }
+#endif
+    QueryPerformanceCounter(&a);
+    const bool delegated = present_guest_frame(guest, flip);
+    QueryPerformanceCounter(&b);
+    const double elapsed = (double)(b.QuadPart - a.QuadPart) / s_qpc_freq2;
+    s_pres_s += elapsed;
+    ++s_pres_n;
+    if (!delegated) {
+        const double end_ms = (double)b.QuadPart * 1000.0 / s_qpc_freq2;
+#ifdef _WIN32
+        if (guest) ps3_gp_present(guest, end_ms);
+#endif
+        report_present_timing(end_ms, elapsed * 1000.0, flip);
+    }
+}
+
 static double s_pump_s = 0.0;
 extern "C" int cellAudioQuit(void);
 static volatile LONG s_shutdown_started = 0;
+static volatile LONG s_frame_clock_stop = 0;
 
 static void shutdown_subsystems(void)
 {
@@ -515,6 +549,7 @@ static DWORD WINAPI frame_clock(LPVOID)
 {
     LARGE_INTEGER _f; QueryPerformanceFrequency(&_f);
     const double s_qpc_freq = (double)_f.QuadPart;
+    s_qpc_freq2 = s_qpc_freq;
     double s_drain_s = 0.0; unsigned s_drain_n = 0;
     unsigned s_outer_n = 0, s_due_sum = 0, s_pump_n = 0;
     ULONGLONG s_drain_t0 = GetTickCount64();
@@ -531,20 +566,101 @@ static DWORD WINAPI frame_clock(LPVOID)
      * from the guest threads and the port's other workers. */
     fprintf(stderr, "[frame_clock] host tid=%lu\n", (unsigned long)GetCurrentThreadId());
 
-    unsigned  last_flip = 0;
+#ifdef _WIN32
+    if (rsx_ok) rsx_d3d12_backend_start_present_worker(report_present_timing);
+#endif
+    unsigned last_flip = 0;
+    bool flip_pending = false;
+    bool flip_notified = false;
+    rsx_d3d12_present_flip pending_flip{};
+    LONGLONG flip_wait_start = 0;
+    const auto qpc_now = [] {
+        LARGE_INTEGER qpc;
+        QueryPerformanceCounter(&qpc);
+        return qpc.QuadPart;
+    };
+    const auto frame_slot = [&] {
+#ifdef _WIN32
+        // The native worker owns a 3-parity ring. FSR3 never starts it.
+        const auto slot = rsx_d3d12_backend_frame_slot(flip_pending ? &pending_flip : nullptr);
+        if (flip_pending && slot != RSX_D3D12_SLOT_CLOSED) {
+            if (slot == RSX_D3D12_SLOT_READY && flip_wait_start) {
+                pending_flip.delayed = (qpc_now() - flip_wait_start) * 1000.0 / s_qpc_freq > 16.7;
+                flip_wait_start = 0;
+            } else if (slot != RSX_D3D12_SLOT_READY && !flip_wait_start) {
+                pending_flip.deferred = 1;
+                flip_wait_start = qpc_now();
+            }
+        }
+        return slot;
+#else
+        return RSX_D3D12_SLOT_READY;
+#endif
+    };
+    const auto slot_ready = [&] { return frame_slot() == RSX_D3D12_SLOT_READY; };
+    const auto service_flip = [&](bool after_drain) {
+        const unsigned newest = cellGcm_flip_request_count();
+        if (!flip_pending) {
+            // A direct flip can signal before the toolkit publishes its ID.
+            flip_notified |= cellGcm_take_flip_pending() != 0;
+            if (newest != last_flip) {
+                pending_flip = {};
+                pending_flip.id = newest;
+                flip_pending = true;
+                flip_notified = false;
+            }
+        }
+        const auto slot = frame_slot();
+        if (slot != RSX_D3D12_SLOT_READY) {
+            if (flip_pending && slot == RSX_D3D12_SLOT_FULL && newest != pending_flip.id) {
+                cellGcm_take_flip_pending();
+                pending_flip.coalesced += newest - pending_flip.id;
+                pending_flip.id = newest;
+                // Time the replacement starting when it inherits the pending slot.
+                flip_wait_start = qpc_now();
+            }
+            return false;
+        }
+        if (!flip_pending) return !flip_notified;
+
+        // Commit the flip actually handed to the backend. A guest flip arriving
+        // during submission still belongs to the next batch.
+        present_timed(pending_flip);
+        last_flip = pending_flip.id;
+        flip_pending = false;
+        // A pre-drain present can rotate parity. Preserve any new flip boundary
+        // before writes begin into the next slot.
+        if (after_drain) return true;
+        flip_notified = cellGcm_take_flip_pending() != 0;
+        return !flip_notified && cellGcm_flip_request_count() == last_flip && slot_ready();
+    };
+    const auto drain_fifo = [&] {
+        const bool can_record = service_flip(false);
+        LARGE_INTEGER a, b;
+        QueryPerformanceCounter(&a);
+        if (can_record) cellGcm_rsx_process_fifo();
+        else cellGcm_rsx_process_fifo_sync();
+        QueryPerformanceCounter(&b);
+        s_drain_s += (double)(b.QuadPart - a.QuadPart) / s_qpc_freq;
+        ++s_drain_n;
+    };
     LARGE_INTEGER _qpc_init;
     QueryPerformanceCounter(&_qpc_init);
     double next_tick = (double)_qpc_init.QuadPart * 1000.0 / s_qpc_freq;
     double last_boot_present_ms = next_tick - 100.0;
     tick_rate_init();
 
-    for (;;) {
+    while (InterlockedCompareExchange(&s_frame_clock_stop, 0, 0) == 0) {
 #ifdef _WIN32
+        /* When the 3-parity ring is full or the next parity's GPU fence is
+         * still pending, keep pumping window messages and guest ticks. */
+        const bool waiting_for_slot = rsx_ok && !slot_ready();
+        if (waiting_for_slot) Sleep(1);
         /* A guest waiting on an RSX reference wakes the consumer immediately.
          * A fixed sleep here adds a scheduler delay to every render-pass fence. */
         static int kw = -1;
         if (kw < 0) { const char* e = getenv("PS3_KICKWAIT"); kw = e ? atoi(e) : 1; }
-        if (kw > 0 && !cellGcm_fifo_has_commands()) {
+        if (!waiting_for_slot && !flip_pending && !flip_notified && kw > 0 && !cellGcm_fifo_has_commands()) {
             unsigned spun = 0;
             while (spun < 64 && !cellGcm_fifo_has_commands()) {
                 YieldProcessor();
@@ -571,30 +687,12 @@ static DWORD WINAPI frame_clock(LPVOID)
             if (rsx_ok && (s_pump_n++, pump_timed()) != 0) rsx_ok = 0;
             cellGcmTickVBlank();
             cellGcmTickFlip();
-            /* Present a pending flip BEFORE draining any further. The flip
-             * fires at a get==put frame boundary on the guest thread, so the
-             * batch held right now is exactly the completed frame; presenting
-             * after the drain races the guest's next-frame writes and shows a
-             * mixed one. */
-            if (rsx_ok && cellGcm_take_flip_pending()) {
-                present_timed();
-                last_flip = cellGcm_flip_request_count();
-            }
-            /* Drain the FIFO every tick. This is what writes the RSX sync-fence
-             * labels the game's per-frame logic blocks on, so it has to keep
-             * advancing at 60 Hz even while present() throttles. */
             if (rsx_ok) {
-                LARGE_INTEGER _a, _b; QueryPerformanceCounter(&_a);
-                cellGcm_rsx_process_fifo();
-                QueryPerformanceCounter(&_b);
-                s_drain_s += (double)(_b.QuadPart - _a.QuadPart) / s_qpc_freq;
-                s_drain_n++;
-                unsigned fc = cellGcm_flip_request_count();
-                if (fc != last_flip) {
-                    cellGcm_take_flip_pending();
-                    present_timed();
-                    last_flip = fc;
-                } else if (fc == 0 && now - last_boot_present_ms >= 100.0) {
+                // Retire FIFO sync commands every tick, including while a
+                // deferred flip is holding the accumulated render batch.
+                drain_fifo();
+                if (service_flip(true) && last_flip == 0 &&
+                    now - last_boot_present_ms >= 100.0 && slot_ready()) {
                     rsx_backend_present();
                     last_boot_present_ms = now;
                 }
@@ -606,15 +704,7 @@ static DWORD WINAPI frame_clock(LPVOID)
          * those at 16 ms apiece paces the guest into single-figure frame rates.
          * The real RSX writes them in microseconds. */
         if (rsx_ok && due == 0) {
-            if (cellGcm_take_flip_pending()) {
-                present_timed();
-                last_flip = cellGcm_flip_request_count();
-            }
-            { LARGE_INTEGER _a, _b; QueryPerformanceCounter(&_a);
-              cellGcm_rsx_process_fifo();
-              QueryPerformanceCounter(&_b);
-              s_drain_s += (double)(_b.QuadPart - _a.QuadPart) / s_qpc_freq;
-              s_drain_n++; }
+            drain_fifo();
             if ((s_pump_n++, pump_timed()) != 0) {
                 rsx_ok = 0;              /* window closed */
                 continue;
@@ -622,14 +712,8 @@ static DWORD WINAPI frame_clock(LPVOID)
             /* Present on a guest flip. A present on a fixed clock can catch the
              * drain mid-frame and flash a partial one. Before the first flip
              * present freely, so the window is not blank during boot. */
-            unsigned fc = cellGcm_flip_request_count();
-            if (fc != last_flip) {
-                /* This drain reached the marker. Consume its pending flag here
-                 * too, or the next pre-drain check presents an empty batch. */
-                cellGcm_take_flip_pending();
-                present_timed();
-                last_flip = fc;
-            } else if (fc == 0 && now - last_boot_present_ms >= 100.0) {
+            if (service_flip(true) && last_flip == 0 &&
+                now - last_boot_present_ms >= 100.0 && slot_ready()) {
                 rsx_backend_present();
                 last_boot_present_ms = now;
             }
@@ -645,6 +729,8 @@ static DWORD WINAPI frame_clock(LPVOID)
         /* Optional F5/F9 checkpoints. Disabled unless PS3_SCENE_DIR is set. */
         scene_state_tick();
     }
+    /* The window owner must drain DXGI and join its worker before exiting. */
+    shutdown_subsystems();
     return 0;
 }
 
@@ -1091,7 +1177,7 @@ int main(int argc, char** argv)
             "PS3_NOVSYNC", "SPU_CH_BLOCK"};
         for (size_t i = 0; i < sizeof kBreaksImage / sizeof kBreaksImage[0]; i++) {
             const char* value = getenv(kBreaksImage[i]);
-            if (value) {
+            if (value && (strcmp(kBreaksImage[i], "PS3_NOVSYNC") || strcmp(value, "0"))) {
                 fprintf(stderr, "[boot] ignoring %s=%s (breaks HUD/cinematics)\n",
                         kBreaksImage[i], value);
                 _putenv_s(kBreaksImage[i], "");
@@ -1216,8 +1302,17 @@ int main(int argc, char** argv)
     if (bakugan_output_configure() != 0) return 1;
 #ifdef _WIN32
     if (bakugan_frame_generation_configure() != 0) return 1;
+    ps3_guest_perf_init();
 #endif
-    CreateThread(NULL, 4u * 1024 * 1024, frame_clock, NULL, 0, NULL);
+    HANDLE frame_clock_handle = CreateThread(NULL, 4u * 1024 * 1024, frame_clock, NULL, 0, NULL);
+    if (!frame_clock_handle) {
+        fprintf(stderr, "[frame_clock] thread creation failed\n");
+        shutdown_subsystems();
+#ifdef _WIN32
+        ps3_guest_perf_shutdown();
+#endif
+        return 1;
+    }
     if (getenv("BAKUGAN_DUMP_TEX"))
         CreateThread(NULL, 256u * 1024, debug_dump_tex, NULL, 0, NULL);
     if (getenv("BAKUGAN_WATCH_TEX"))
@@ -1228,7 +1323,12 @@ int main(int argc, char** argv)
 
     int rc = ppu_run(entry, STACK_TOP);
     printf("\n[boot] ppu_run returned %d (entry function unwound)\n", rc);
-    shutdown_subsystems();
+    InterlockedExchange(&s_frame_clock_stop, 1);
+    WaitForSingleObject(frame_clock_handle, INFINITE);
+    CloseHandle(frame_clock_handle);
+#ifdef _WIN32
+    ps3_guest_perf_shutdown();
+#endif
 
     /* A title that called sys_process_exit never reaches this line: that path
      * ends in the host exit(). Getting here means the entry function returned
