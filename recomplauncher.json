@@ -58,7 +58,7 @@
         "Graphics/Anisotropy": "16",
         "Input/Motion": "0",
         "Input/SixaxisProfile": "1",
-        "Input/VibrationStrength": "80",
+        "Input/VibrationStrength": "100",
         "Input/button_prompts": "auto"
       }
     }
@@ -202,28 +202,15 @@
       "id": "button_prompts",
       "label": "Button icons",
       "group": "Controls",
-      "help": "In-game button prompt style. Auto matches your connected controller.",
+      "help": "Auto uses player 1's device in menus and the current player's device during battle turns.",
       "choices": [
         { "label": "Auto", "set": { "Input/button_prompts": "auto" } },
         { "label": "PlayStation", "set": { "Input/button_prompts": "playstation" } },
         { "label": "Xbox", "set": { "Input/button_prompts": "xbox" } },
-        { "label": "Nintendo", "set": { "Input/button_prompts": "nintendo" } }
+        { "label": "Nintendo", "set": { "Input/button_prompts": "nintendo" } },
+        { "label": "Keyboard and mouse", "set": { "Input/button_prompts": "keyboard_mouse" } }
       ],
       "defaults": { "Input/button_prompts": "auto" }
-    },
-    {
-      "id": "vibration",
-      "label": "Controller vibration",
-      "group": "Controls",
-      "help": "Rumble intensity percentage for SDL3 and XInput controllers.",
-      "slider": {
-        "key": "Input/VibrationStrength",
-        "min": 0,
-        "max": 100,
-        "step": 5,
-        "format": "%d"
-      },
-      "defaults": { "Input/VibrationStrength": "80" }
     },
     {
       "id": "motion",

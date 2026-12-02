@@ -29,6 +29,10 @@ Shooting Battle.
 
 ## Controles unificados (PcControls=1)
 
+Activa **Usar teclado y ratón como control** en el launcher para habilitar
+el mapa nativo de PC y su puntero. La casilla está desmarcada por defecto
+y el launcher guarda la elección como `[Input] PcControls` en `player.ini`.
+
 Los botones del mando se mantienen consistentes en todas las pantallas para no
 romper menús, selección de Bakugan ni minijuegos:
 
@@ -36,9 +40,8 @@ romper menús, selección de Bakugan ni minijuegos:
 | --- | --- |
 | Clic izquierdo (`LMB`) | `Cross` (X) |
 | Clic derecho (`RMB`) / `Esc` | `Circle` (O) |
-| Clic en rueda (`MMB`) | `R2` |
 | Rueda arriba / abajo | `L3` |
-| `Espacio` | `R2` (mantenido, igual que `MMB`) |
+| Espacio | R2 (mantener para cargar, pulsar para disparar) |
 | `WASD` / Flechas | D-pad (`Arriba` / `Izquierda` / `Abajo` / `Derecha`) |
 | `Enter` | `Start` |
 | `Backspace` | `Select` |
@@ -54,7 +57,30 @@ En la bandeja 3D, el marco de selección sigue a J1 según las posiciones
 proyectadas de los Bakugan. El clic izquierdo actúa como X para elegir el
 Bakugan resaltado y aceptar el lanzamiento.
 En Shooting Battle, acercar J1 a un icono del anillo apunta a ese icono.
-`Espacio` y el clic central disparan al pulsarlos.
+Pulsa Espacio para disparar.
+
+## Iconos de teclado y ratón
+
+Con **Iconos de botones → Automático**, los menús y la pausa muestran los
+iconos del dispositivo que ocupa J1. Al conectar o desconectar un mando,
+los iconos siguen la nueva asignación. Durante el turno de un jugador
+local, los avisos de batalla siguen el dispositivo de ese jugador.
+En las pantallas de cartas de inicio, cartas de habilidades y minijuegos de
+duelo, los avisos de cada lado corresponden a su participante.
+La guía compartida de la parte inferior muestra ambos iconos en el orden
+de los retratos si usan dispositivos distintos.
+El estilo de teclado y ratón corresponde al mapa nativo de PC, que se
+activa con **Usar teclado y ratón como control**.
+
+En el launcher, elige **Iconos de botones → Teclado y ratón**. Los avisos
+2D usan los atlas del esquema PC, incluida la tecla Espacio para R2 y el
+desplazamiento de rueda para L3. Las indicaciones de sacudida muestran
+el ratón con marcas de movimiento. La selección de los iconos se guarda como
+`button_prompts=keyboard_mouse` en `player.ini`.
+
+Los atlas se generan localmente desde el volcado del juego con
+`python tools/build_button_prompts.py --styles keyboard_mouse`.
+La compilación copia los atlas a la carpeta de salida.
 
 ## Puntero: espejo, cursor y activación
 
@@ -85,11 +111,11 @@ el flujo correcto.
 
 ## Compatibilidad
 
-- `[Input] PcControls=0` en `player.ini` desactiva todo el esquema; vuelve el
-  comportamiento anterior (solo mapeo de teclas a botones).
-- Si el puerto 0 lo ocupa un mando físico, el puente **no** inyecta el puntero
-  ni el esquema, así que Sixaxis, rumble, `PAD_REPLAY` y `MOUSE_SCRIPT` siguen
-  igual.
+- Con la casilla desmarcada y un mando conectado en modo automático, el
+  teclado y el ratón no ocupan un puerto y el cursor se oculta dentro de la
+  imagen del juego. El selector de partidas mantiene su entrada de escritorio.
+- Si no hay un mando conectado en modo automático, queda disponible el mapa
+  editable de teclado y ratón, sin el puntero del esquema nativo de PC.
 - `Esc` ya no abre el diálogo de cierre (es "Atrás"); `Alt+F4` sigue cerrando.
 
 ## Pendiente de validación en el juego

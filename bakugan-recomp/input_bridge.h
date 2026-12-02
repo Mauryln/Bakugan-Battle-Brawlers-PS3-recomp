@@ -5,7 +5,11 @@ bool bakugan_input_install();
 void bakugan_input_shutdown();
 // A configured keyboard-only mode owns the picker too, with a neutral pad.
 bool bakugan_input_gamepad_snapshot(ps3_host_pad_report *out);
+bool bakugan_input_gamepad_owns_port(unsigned port);
 int bakugan_input_button_prompt_style();
+void bakugan_input_update_battle_prompt_port(int port);
+void bakugan_input_update_duel_prompt_ports(int left, int right);
+void bakugan_input_update_pause_prompts();
 int bakugan_input_pc_mouse_port();
 bool bakugan_input_pc_mouse_enabled();
 // PC mouse position in the title's 1280x720 space, valid inside the image

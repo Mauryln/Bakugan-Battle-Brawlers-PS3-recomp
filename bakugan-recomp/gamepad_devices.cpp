@@ -85,6 +85,8 @@ void Gamepads::refresh() {
         d.guid = guid;
         d.gyro = SDL_GamepadHasSensor(handle, SDL_SENSOR_GYRO);
         d.accel = SDL_GamepadHasSensor(handle, SDL_SENSOR_ACCEL);
+        d.rumble = SDL_GetBooleanProperty(SDL_GetGamepadProperties(handle),
+                                          SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
         enable_device_sensors(d);
         items.push_back(d);
     }

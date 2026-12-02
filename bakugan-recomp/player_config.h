@@ -41,7 +41,7 @@ struct Binding {
 enum class InputMode { Auto, KeyboardMouse, Gamepad };
 enum class MotionMode { Auto, Sensors, RightStick };
 enum class SixaxisProfile { Smooth, Standard, Fast, Custom };
-enum class ButtonPromptStyle : int { PlayStation = 0, Xbox = 1, Nintendo = 2 };
+enum class ButtonPromptStyle : int { PlayStation = 0, Xbox = 1, Nintendo = 2, KeyboardMouse = 3 };
 struct Config {
     std::wstring output = L"1080p", display_mode = L"borderless";
     std::wstring fsr = L"auto", aa_mode = L"smaa", language = L"auto", ui_language = L"auto";
@@ -61,7 +61,7 @@ struct Config {
     bool mouse_look = true, mouse_left_cross = true;
     /* Native PC control scheme: per-phase keyboard/mouse routing plus the Wii
      * pointer. Off restores the pre-scheme pad-only behaviour. */
-    bool pc_controls = true;
+    bool pc_controls = false;
     bool unlock_hidden_bakugan = true;
 };
 void apply_sixaxis_profile(Config &config, SixaxisProfile profile);

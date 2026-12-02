@@ -35,6 +35,7 @@ int main() {
     CHECK(c.deadzone == 0.15f && c.gyro_sensitivity == 1.00f && c.sixaxis_smoothing == 0.45f);
     CHECK(c.vibration_strength == 80);
     CHECK(c.button_prompts == L"auto");
+    CHECK(!c.pc_controls);
     CHECK(!has_input_overrides(c));
     c.vibration_strength = 60;
     CHECK(has_input_overrides(c));
@@ -73,6 +74,7 @@ int main() {
           std::wstring(fps) == L"30");
     Config loaded;
     CHECK(load(loaded, path.wstring(), &error));
+    CHECK(!loaded.pc_controls);
     CHECK(loaded.vibration_strength == 45);
     CHECK(WritePrivateProfileStringW(L"Input", L"VibrationStrength", L"-5", path.c_str()));
     CHECK(load(loaded, path.wstring(), &error) && loaded.vibration_strength == 0);
@@ -178,12 +180,13 @@ int main() {
         CHECK(normalize_button_prompts(L"PlayStation") == L"playstation");
         CHECK(normalize_button_prompts(L"XBOX") == L"xbox");
         CHECK(normalize_button_prompts(L"NiNtEnDo") == L"nintendo");
+        CHECK(normalize_button_prompts(L"KEYBOARD_MOUSE") == L"keyboard_mouse");
         CHECK(normalize_button_prompts(L"bogus") == L"auto");
         CHECK(normalize_button_prompts(L"bogus", L"") == L"");
 
         auto prompt_ini = std::filesystem::temp_directory_path() / L"bakugan-button-prompts-test.ini";
         std::filesystem::remove(prompt_ini);
-        for (const wchar_t *mode : {L"auto", L"playstation", L"xbox", L"nintendo"}) {
+        for (const wchar_t *mode : {L"auto", L"playstation", L"xbox", L"nintendo", L"keyboard_mouse"}) {
             Config pc = defaults();
             pc.button_prompts = mode;
             CHECK(save(pc, prompt_ini.wstring(), &error));
@@ -226,10 +229,12 @@ int main() {
         CHECK(resolve_prompt_style(L"xbox", ButtonPromptStyle::Nintendo) == ButtonPromptStyle::Xbox);
         CHECK(resolve_prompt_style(L"nintendo", ButtonPromptStyle::Xbox) == ButtonPromptStyle::Nintendo);
         CHECK(resolve_prompt_style(L"playstation", ButtonPromptStyle::Xbox) == ButtonPromptStyle::PlayStation);
+        CHECK(resolve_prompt_style(L"keyboard_mouse", ButtonPromptStyle::Xbox) == ButtonPromptStyle::KeyboardMouse);
 
         CHECK(std::string(prompt_style_name(ButtonPromptStyle::PlayStation)) == "playstation");
         CHECK(std::string(prompt_style_name(ButtonPromptStyle::Xbox)) == "xbox");
         CHECK(std::string(prompt_style_name(ButtonPromptStyle::Nintendo)) == "nintendo");
+        CHECK(std::string(prompt_style_name(ButtonPromptStyle::KeyboardMouse)) == "keyboard_mouse");
 
         CHECK(prompt_style_from_gamepad_type(SDL_GAMEPAD_TYPE_XBOX360) == ButtonPromptStyle::Xbox);
         CHECK(prompt_style_from_gamepad_type(SDL_GAMEPAD_TYPE_XBOXONE) == ButtonPromptStyle::Xbox);
@@ -330,6 +335,30 @@ int main() {
     shape_aim_stick(1.f, 0.f, aim_deadzone, sx, sy);
     CHECK(sx == 1.f && sy == 0.f);
 
+    // Equal travel gives equal camera speed and crosses the shooting gate
+    // at the same point for cardinal and diagonal directions.
+    constexpr float guest_deadzone = 0.2f;
+    for (float radius : {0.5f, 0.74f, 0.78f, 1.0f}) {
+        const float expected_speed = (radius - guest_deadzone) / (1.0f - guest_deadzone);
+        for (int k = 0; k < 8; ++k) {
+            const float angle = static_cast<float>(k) * (3.14159265f / 4.0f);
+            const float dx = std::cos(angle), dy = std::sin(angle);
+            const auto raw_x = static_cast<uint16_t>(std::lround(127.0f - 127.0f * radius * dx));
+            const auto raw_y = static_cast<uint16_t>(std::lround(127.0f - 127.0f * radius * dy));
+            CHECK(shape_radial_gamepad_stick(raw_x, raw_y, guest_deadzone, sx, sy));
+            const float speed = std::hypot(sx, sy);
+            CHECK(std::abs(speed - expected_speed) < 0.009f);
+            CHECK((speed > 0.7f) == (expected_speed > 0.7f));
+            CHECK(std::abs(sx * dy - sy * dx) < 0.012f);
+            CHECK(sx * dx + sy * dy > 0.0f);
+        }
+    }
+    CHECK(shape_radial_gamepad_stick(127, 128, guest_deadzone, sx, sy));
+    CHECK(sx == 0.0f && sy == 0.0f);
+    CHECK(shape_radial_gamepad_stick(0, 0, guest_deadzone, sx, sy));
+    CHECK(std::abs(std::hypot(sx, sy) - 1.0f) < 1e-5f);
+    CHECK(!shape_radial_gamepad_stick(256, 128, guest_deadzone, sx, sy));
+
     // Sixaxis radial deadzone + smooth response curve + NaN safety
     shape_sixaxis_2d(0.10f, -0.10f, 0.15f, 0.80f, sx, sy);
     CHECK(sx == 0.f && sy == 0.f);
@@ -344,12 +373,15 @@ int main() {
 
     // FPS-independent EMA step response, monotonic rest convergence, and zero drift
     Config smooth_cfg = defaults();
+    smooth_cfg.pc_controls = true;
+    CHECK(has_input_overrides(smooth_cfg));
     apply_sixaxis_profile(smooth_cfg, SixaxisProfile::Smooth);
     CHECK(smooth_cfg.sixaxis_profile == SixaxisProfile::Smooth);
     CHECK(save(smooth_cfg, path.wstring(), &error));
     Config reloaded;
     CHECK(load(reloaded, path.wstring(), &error));
     CHECK(reloaded.sixaxis_profile == SixaxisProfile::Smooth);
+    CHECK(reloaded.pc_controls);
     CHECK(std::abs(reloaded.sixaxis_curve - 0.80f) < 0.001f);
     CHECK(std::abs(reloaded.sixaxis_smoothing - 0.75f) < 0.001f);
 
@@ -363,6 +395,7 @@ int main() {
     CHECK(legacy_cfg.sixaxis_profile == SixaxisProfile::Standard);
     CHECK(legacy_cfg.vibration_strength == 80);
     CHECK(legacy_cfg.button_prompts == L"auto");
+    CHECK(!legacy_cfg.pc_controls);
     CHECK(legacy_cfg.frame_gen == L"off");
     CHECK(legacy_cfg.display_mode == L"borderless");
     CHECK(std::abs(legacy_cfg.deadzone - 0.22f) < 0.001f);
@@ -591,6 +624,36 @@ int main() {
     CHECK(r_lo == 0 && r_hi == 0);
     scale_rumble_motors(65535, 65535, 200, r_lo, r_hi);
     CHECK(r_lo == 65535 && r_hi == 45875);
+
+    // Rumble requested on the keyboard/mouse port (no host motor) reaches the pads.
+    uint16_t src_lo = 0, src_hi = 0;
+    resolve_rumble_source(0, 0, 65535, 65535, src_lo, src_hi);
+    CHECK(src_lo == 65535 && src_hi == 65535);
+    resolve_rumble_source(1234, 0, 65535, 65535, src_lo, src_hi);
+    CHECK(src_lo == 1234 && src_hi == 0);
+    resolve_rumble_source(0, 0, 0, 0, src_lo, src_hi);
+    CHECK(src_lo == 0 && src_hi == 0);
+
+    // Sixaxis mirroring: a physical pad's tilt reaches the keyboard/mouse pad report.
+    {
+        Config mirror_cfg = defaults();
+        mirror_cfg.motion = MotionMode::Auto;
+        SixaxisState mirror_state;
+        MotionPulse mirror_pulse;
+        HostMotion mirror_motion;
+        mirror_motion.valid = true;
+        mirror_motion.accel = {9.4f, 0.0f, 0.0f};
+        Report mirrored{};
+        for (int i = 0; i < 60; ++i)
+            mirrored = make_keyboard_mouse_report({}, 0.0f, 0.0f, mirror_cfg, 0.008f,
+                                                  20000 + static_cast<uint64_t>(i) * 8,
+                                                  mirror_state, mirror_pulse, true, mirror_motion);
+        CHECK(mirrored.sensors[0] < 450);
+        CHECK(mirrored.rx != 128);
+        const Report neutral_mirror = make_keyboard_mouse_report(
+            {}, 0.0f, 0.0f, mirror_cfg, 0.008f, 30000, mirror_state, mirror_pulse, false, mirror_motion);
+        CHECK(neutral_mirror.rx == 128 || neutral_mirror.rx == 127);
+    }
 
     // Mouse leaky virtual stick: captures 1px sweeps, responds symmetrically in X/Y on the calibrated
     // +-113 range without jump-spike workarounds, counter-steers crisply, and returns smoothly to 0
@@ -930,9 +993,9 @@ int main() {
 
         out = {};
         raw = {};
-        raw.mmb = true;
-        apply_pc_scheme(GameInputContext::PowerAndThrow, raw, out);
-        CHECK(out.values[R2] > 0.25f && out.look_with_mouse);
+        raw.space = true;
+        apply_pc_scheme(GameInputContext::ShootingBattle, raw, out);
+        CHECK(out.values[R2] > 0.25f && out.use_pointer);
 
         out = {};
         raw = {};
@@ -951,7 +1014,8 @@ int main() {
         raw = {};
         raw.wheel = 1;
         apply_pc_scheme(GameInputContext::Aiming, raw, out);
-        CHECK(out.values[L3] > 0.25f && out.values[R1] == 0.0f && out.values[L1] == 0.0f);
+        CHECK(out.values[L3] > 0.25f && out.values[R2] == 0.0f &&
+              out.values[R1] == 0.0f && out.values[L1] == 0.0f);
         out = {};
         raw.wheel = -1;
         apply_pc_scheme(GameInputContext::Menu, raw, out);
@@ -995,7 +1059,7 @@ int main() {
         apply_pc_scheme(GameInputContext::PowerBattle, raw, out);
         CHECK(out.values[MOTION_THROW] > 0.25f);
         out = {};
-        raw.mmb = true;
+        raw.space = true;
         apply_pc_scheme(GameInputContext::Menu, raw, out);
         CHECK(out.values[MOTION_THROW] > 0.25f && out.values[R2] > 0.25f);
 
@@ -1228,8 +1292,7 @@ int main() {
     /* --- keyboard report regression with the scheme off ------------------- */
     {
         Config plain = defaults();
-        plain.pc_controls = false;
-        CHECK(!has_input_overrides(plain) == false); /* pc_controls counts as an override */
+        CHECK(!plain.pc_controls && !has_input_overrides(plain));
         std::array<float, ACTION_COUNT> values{};
         values[CROSS] = 1.0f;
         SixaxisState six;
@@ -1244,7 +1307,7 @@ int main() {
     /* --- 0..4 gamepad port assignment & hot-plug/unplug transitions ------- */
     {
         auto check_auto = [&](int pads, int expected_kb, int expected_count) {
-            const PortAssignment a = assign_player_ports(InputMode::Auto, pads, false);
+            const PortAssignment a = assign_player_ports(InputMode::Auto, pads, true);
             CHECK(a.gamepad_count == std::min(pads, kMaxPlayerPorts));
             CHECK(a.keyboard_port == expected_kb);
             CHECK(a.count == expected_count);
@@ -1258,6 +1321,13 @@ int main() {
         check_auto(4, -1, 4);
         check_auto(5, -1, 4);
 
+        const PortAssignment unplugged = assign_player_ports(InputMode::Auto, 0, false);
+        CHECK(unplugged.gamepad_count == 0 && unplugged.keyboard_port == 0 && unplugged.count == 1);
+        for (int pads = 1; pads <= kMaxPlayerPorts; ++pads) {
+            const PortAssignment a = assign_player_ports(InputMode::Auto, pads, false);
+            CHECK(a.gamepad_count == pads && a.keyboard_port == -1 && a.count == pads);
+        }
+
         const PortAssignment kb_only = assign_player_ports(InputMode::KeyboardMouse, 2, false);
         CHECK(kb_only.gamepad_count == 0 && kb_only.keyboard_port == 0 && kb_only.count == 1);
 
@@ -1267,17 +1337,18 @@ int main() {
         const PortAssignment gp_only2 = assign_player_ports(InputMode::Gamepad, 2, false);
         CHECK(gp_only2.gamepad_count == 2 && gp_only2.keyboard_port == -1 && gp_only2.count == 2);
 
-        const PortAssignment scripted = assign_player_ports(InputMode::Auto, 2, true);
+        const PortAssignment scripted = assign_player_ports(InputMode::Auto, 2, false, true);
         CHECK(scripted.gamepad_count == 0 && scripted.keyboard_port == 0 && scripted.count == 1);
 
         // Hot-plug / hot-unplug sequence 0 -> 1 -> 2 -> 3 -> 4 -> 3 -> 1 -> 0
         const int seq[] = {0, 1, 2, 3, 4, 3, 1, 0};
         for (int n : seq) {
-            const PortAssignment a = assign_player_ports(InputMode::Auto, n, false);
+            const PortAssignment a = assign_player_ports(InputMode::Auto, n, true);
             const int expected_kb = n < 4 ? n : -1;
             CHECK(a.keyboard_port == expected_kb);
             CHECK(should_show_os_cursor(expected_kb >= 0, true, false, nullptr) == (expected_kb < 0));
-            CHECK(should_show_os_cursor(false, true, false, nullptr)); // PcControls=0 keeps OS cursor
+            const PortAssignment disabled = assign_player_ports(InputMode::Auto, n, false);
+            CHECK(disabled.keyboard_port == (n == 0 ? 0 : -1));
         }
     }
 

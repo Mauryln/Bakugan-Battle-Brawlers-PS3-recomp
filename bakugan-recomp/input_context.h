@@ -7,6 +7,7 @@
 #include "player_config.h"
 #include <array>
 #include <cstdint>
+#include <optional>
 
 namespace player {
 
@@ -136,7 +137,7 @@ private:
 
 /* Raw host state for one input tick. */
 struct PcRawInput {
-    bool lmb = false, rmb = false, mmb = false;
+    bool lmb = false, rmb = false;
     bool space = false, enter = false, esc = false, backspace = false;
     bool tab = false, shift = false;
     bool q = false, e = false;
@@ -160,8 +161,32 @@ unsigned pc_button_bit(const char *name);
 int action_from_pc_button(unsigned bit);
 const char *pc_scheme_name(GameInputContext context);
 int pick_bakugan_slot(float x, float y, int count);
+bool shape_radial_gamepad_stick(uint16_t raw_x, uint16_t raw_y, float deadzone,
+                                float &x, float &y);
 
 constexpr int kMaxPlayerPorts = 4;
+
+using PortPromptStyles = std::array<std::optional<ButtonPromptStyle>, kMaxPlayerPorts>;
+
+// Guest battle and pause tasks update these observations under the input bridge lock.
+class ButtonPromptTurn {
+public:
+    void update_battle_port(int port, unsigned flip);
+    void update_duel_ports(int left, int right, unsigned flip);
+    void update_pause(unsigned flip);
+    ButtonPromptStyle detected_style(unsigned flip, const PortPromptStyles &styles,
+                                     bool menu_open) const;
+    std::optional<std::array<ButtonPromptStyle, 2>> duel_styles(
+        unsigned flip, const PortPromptStyles &styles, bool menu_open) const;
+
+private:
+    bool pause_open(unsigned flip) const;
+    int battle_port_ = -1;
+    unsigned battle_flip_ = 0;
+    std::optional<unsigned> pause_flip_;
+    std::array<int, 2> duel_ports_{-1, -1};
+    unsigned duel_flip_ = 0;
+};
 
 struct PortAssignment {
     int count = 0;
@@ -170,7 +195,7 @@ struct PortAssignment {
     std::array<int, kMaxPlayerPorts> gamepad_index{-1, -1, -1, -1};
 };
 
-PortAssignment assign_player_ports(InputMode mode, int physical_gamepads,
+PortAssignment assign_player_ports(InputMode mode, int physical_gamepads, bool pc_controls,
                                    bool mouse_script_active = false);
 
 void apply_pc_scheme(GameInputContext context, const PcRawInput &in, PcSchemeOutput &out);

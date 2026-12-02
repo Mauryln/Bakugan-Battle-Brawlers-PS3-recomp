@@ -286,7 +286,7 @@ bool load(Config &c, const std::wstring &path, std::wstring *error) {
     c.mouse_sensitivity = number(get(L"Input", L"MouseSensitivity", L"0.5", path), 0.5f, 0.05f, 2);
     c.mouse_look = get(L"Input", L"MouseLook", L"1", path) != L"0";
     c.mouse_left_cross = get(L"Input", L"MouseLeftCross", L"1", path) != L"0";
-    c.pc_controls = get(L"Input", L"PcControls", L"1", path) != L"0";
+    c.pc_controls = get(L"Input", L"PcControls", L"0", path) == L"1";
     c.gyro_sensitivity = input_number(L"GyroSensitivity", c.gyro_sensitivity, 0.1f, 5.0f);
     c.gyro_deadzone = input_number(L"GyroDeadzone", c.gyro_deadzone, 0.0f, 0.5f);
     c.sixaxis_curve = input_number(L"SixaxisCurve", c.sixaxis_curve, 0.0f, 1.0f);
@@ -441,7 +441,7 @@ std::wstring normalize_button_prompts(const std::wstring &value, const std::wstr
     std::wstring lowered = value;
     for (auto &ch : lowered)
         ch = (wchar_t)towlower(ch);
-    return choose(lowered, {L"auto", L"playstation", L"xbox", L"nintendo"}, fallback);
+    return choose(lowered, {L"auto", L"playstation", L"xbox", L"nintendo", L"keyboard_mouse"}, fallback);
 }
 
 std::wstring resolve_button_prompts(const Config &c) {
@@ -462,6 +462,8 @@ ButtonPromptStyle resolve_prompt_style(const std::wstring &setting, ButtonPrompt
         return ButtonPromptStyle::Xbox;
     if (norm == L"nintendo")
         return ButtonPromptStyle::Nintendo;
+    if (norm == L"keyboard_mouse")
+        return ButtonPromptStyle::KeyboardMouse;
     if (norm == L"playstation")
         return ButtonPromptStyle::PlayStation;
     return detected;
@@ -473,6 +475,8 @@ const char *prompt_style_name(ButtonPromptStyle style) {
         return "xbox";
     case ButtonPromptStyle::Nintendo:
         return "nintendo";
+    case ButtonPromptStyle::KeyboardMouse:
+        return "keyboard_mouse";
     case ButtonPromptStyle::PlayStation:
     default:
         return "playstation";

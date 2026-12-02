@@ -41,10 +41,9 @@ enum {
     ID_AA_MODE,
     ID_SHARPNESS,
     ID_FRAME_GEN,
-    ID_VIBRATION,
-    ID_VIBRATION_LABEL,
     ID_BUTTON_PROMPTS,
-    ID_BUTTON_PROMPTS_STATUS
+    ID_BUTTON_PROMPTS_STATUS,
+    ID_PC_CONTROLS
 };
 constexpr UINT WM_APP_REBUILD = WM_APP + 1;
 constexpr int WIDTH = 1000, HEIGHT = 800;
@@ -99,12 +98,19 @@ const wchar_t *outputs[] = {L"720p", L"1080p", L"1440p", L"2160p", L"auto", L"na
 const wchar_t *windows[] = {L"windowed", L"borderless", L"fullscreen"};
 const wchar_t *languages[] = {L"auto", L"es", L"en", L"fr", L"de", L"it", L"nl", L"sv"};
 const wchar_t *ui_languages[] = {L"auto", L"es", L"en"};
-const wchar_t *button_prompt_values[] = {L"auto", L"playstation", L"xbox", L"nintendo"};
+const wchar_t *button_prompt_values[] = {L"auto", L"playstation", L"xbox", L"nintendo", L"keyboard_mouse"};
 ButtonPromptStyle last_prompt_style = ButtonPromptStyle::PlayStation;
 
 ButtonPromptStyle detected_prompt_style() {
-    Device *device = pads.selected(config);
-    return device ? prompt_style_from_gamepad_type(device->type) : ButtonPromptStyle::PlayStation;
+    if (config.input != InputMode::KeyboardMouse) {
+        Device *device = pads.selected(config);
+        if (!device)
+            device = pads.at(0);
+        if (device)
+            return prompt_style_from_gamepad_type(device->type);
+    }
+    return config.input != InputMode::Gamepad && config.pc_controls
+        ? ButtonPromptStyle::KeyboardMouse : ButtonPromptStyle::PlayStation;
 }
 
 ButtonPromptStyle active_prompt_style() {
@@ -117,6 +123,8 @@ const wchar_t *prompt_style_display_name(ButtonPromptStyle style) {
         return L"Xbox";
     case ButtonPromptStyle::Nintendo:
         return L"Nintendo";
+    case ButtonPromptStyle::KeyboardMouse:
+        return S(L"Teclado y ratón", L"Keyboard and mouse");
     case ButtonPromptStyle::PlayStation:
     default:
         return L"PlayStation";
@@ -129,16 +137,9 @@ void update_prompt_style_label() {
         return;
     const ButtonPromptStyle active = active_prompt_style();
     const wchar_t *name = prompt_style_display_name(active);
-    std::wstring text;
-    if (normalize_button_prompts(config.button_prompts, L"auto") == L"auto") {
-        if (pads.selected(config)) {
-            text = std::wstring(S(L"Estilo detectado: ", L"Detected style: ")) + name;
-        } else {
-            text = std::wstring(S(L"Estilo activo: ", L"Active style: ")) + name + L" (Auto)";
-        }
-    } else {
-        text = std::wstring(S(L"Estilo activo: ", L"Active style: ")) + name;
-    }
+    const bool automatic = config.button_prompts == L"auto";
+    const std::wstring text = std::wstring(automatic ? S(L"J1 (Auto): ", L"P1 (Auto): ")
+                                                   : S(L"Estilo activo: ", L"Active style: ")) + name;
     SetWindowTextW(lbl, text.c_str());
 }
 
@@ -293,16 +294,12 @@ void read_controls() {
     read_slider(ID_DEADZONE, config.deadzone);
     read_slider(ID_SIXAXIS_SMOOTH, config.sixaxis_smoothing);
     read_slider(ID_SENSITIVITY, config.mouse_sensitivity);
-    config.vibration_strength = std::clamp(position(ID_VIBRATION), 0, 100);
+    config.vibration_strength = 100;
     config.mouse_look = checked(ID_MOUSE_LOOK);
     config.mouse_left_cross = checked(ID_MOUSE_CROSS);
+    config.pc_controls = checked(ID_PC_CONTROLS);
+    config.unlock_hidden_bakugan = true;
     read_device();
-}
-
-void update_vibration_label(int strength) {
-    const int pct = std::clamp(strength, 0, 100);
-    std::wstring text = S(L"Vibración: ", L"Vibration: ") + std::to_wstring(pct) + L"%";
-    SetWindowTextW(GetDlgItem(window, ID_VIBRATION_LABEL), text.c_str());
 }
 
 void sync_sixaxis_sliders() {
@@ -336,12 +333,10 @@ void fill_controls() {
     choose(ID_MOTION_MODE, (int)config.motion);
     choose(ID_BUTTON_PROMPTS, button_prompt_values, normalize_button_prompts(config.button_prompts, L"auto"));
     sync_sixaxis_sliders();
-    const int vib = std::clamp(config.vibration_strength, 0, 100);
-    SendMessageW(GetDlgItem(window, ID_VIBRATION), TBM_SETPOS, TRUE, vib);
-    update_vibration_label(vib);
     SendMessageW(GetDlgItem(window, ID_SENSITIVITY), TBM_SETPOS, TRUE, (int)std::lround(config.mouse_sensitivity * 100.f));
     check(ID_MOUSE_LOOK, config.mouse_look);
     check(ID_MOUSE_CROSS, config.mouse_left_cross);
+    check(ID_PC_CONTROLS, config.pc_controls);
     update_bindings();
     refresh_devices(true);
 }
@@ -705,6 +700,27 @@ const wchar_t *prompt_button_label(const ButtonHotspot &b, ButtonPromptStyle sty
         case player::SQUARE:   return L"Y";
         default: break;
         }
+    } else if (style == ButtonPromptStyle::KeyboardMouse) {
+        switch (b.action) {
+        case player::SELECT:       return L"Bksp";
+        case player::START:        return L"Enter";
+        case player::L3:           return L"↕";
+        case player::R3:           return L"–";
+        case player::UP:           return L"W";
+        case player::RIGHT:        return L"D";
+        case player::DOWN:         return L"S";
+        case player::LEFT:         return L"A";
+        case player::L2:           return L"3";
+        case player::R2:           return L"Space";
+        case player::L1:           return L"2";
+        case player::R1:           return L"1";
+        case player::TRIANGLE:     return L"E";
+        case player::CIRCLE:       return L"RMB";
+        case player::CROSS:        return L"LMB";
+        case player::SQUARE:       return L"Q";
+        case player::MOTION_THROW: return L"↔";
+        default: break;
+        }
     }
     return b.ps_name;
 }
@@ -851,7 +867,7 @@ void draw_gamepad(Gdiplus::Graphics &g, int width, int height) {
                 sym_col = Color(255, 95, 185, 255);
             else if (b.action == player::MOTION_THROW)
                 sym_col = Color(255, 238, 193, 97);
-        } else {
+        } else if (prompt_style == ButtonPromptStyle::PlayStation) {
             if (b.action == player::TRIANGLE)
                 sym_col = Color(255, 70, 220, 120);
             else if (b.action == player::CIRCLE)
@@ -865,8 +881,10 @@ void draw_gamepad(Gdiplus::Graphics &g, int width, int height) {
         }
 
         SolidBrush sym_brush(sym_col);
-        const Font &label_font =
-            (b.action == player::SELECT || b.action == player::START) ? small_sym_font : sym_font;
+        const bool mouse_label = prompt_style == ButtonPromptStyle::KeyboardMouse &&
+                                 (b.action == player::CROSS || b.action == player::CIRCLE);
+        const Font &label_font = (mouse_label || b.action == player::SELECT || b.action == player::START)
+                                 ? small_sym_font : sym_font;
         g.DrawString(prompt_button_label(b, prompt_style), -1, &label_font, r, &sf_center, &sym_brush);
 
         // Conflict exclamation badge
@@ -903,7 +921,10 @@ void draw_gamepad(Gdiplus::Graphics &g, int width, int height) {
     g.DrawString(title.c_str(), -1, &head_font, PointF(24.f, 290.f), &gold_txt);
 
     std::wstring b_text = binding_name(bindings[cur_act], ui_english);
-    std::wstring bind_label = S(L"Asignación actual: [ ", L"Current binding: [ ") + b_text + L" ]";
+    const wchar_t *binding_caption = !is_gamepad && config.pc_controls
+        ? S(L"Mapa editable (PcControls=0): [ ", L"Editable map (PcControls=0): [ ")
+        : S(L"Asignación actual: [ ", L"Current binding: [ ");
+    std::wstring bind_label = binding_caption + b_text + L" ]";
     g.DrawString(bind_label.c_str(), -1, &val_font, PointF(24.f, 315.f), &white_txt);
 
     std::wstring dev_mode_str = is_gamepad ? S(L"Editando Mando (SDL3)", L"Editing Gamepad (SDL3)")
@@ -1050,7 +1071,9 @@ void create_controls() {
     label(S(L"Sensibilidad del ratón", L"Mouse sensitivity"), 32, 632, 270);
     slider(ID_SENSITIVITY, 28, 652, 274, 5, 200, 50);
 
-    label(S(L"Controles", L"Controls"), 348, 136, 350);
+    label(S(L"Controles", L"Controls"), 348, 136, 285);
+    add(L"BUTTON", S(L"Usar teclado y ratón como control", L"Use keyboard and mouse as a controller"),
+        ID_PC_CONTROLS, 649, 134, 319, 24, BS_AUTOCHECKBOX | WS_TABSTOP);
     label(S(L"Idioma del juego", L"Game language"), 348, 173, 112);
     combo(ID_LANG, 465, 169, 163,
           {S(L"Automático", L"Automatic"), L"Español", L"English",
@@ -1067,7 +1090,8 @@ void create_controls() {
            S(L"Solo stick R", L"Right stick only")});
     label(S(L"Iconos de botones", L"Button icons"), 348, 237, 115);
     combo(ID_BUTTON_PROMPTS, 465, 233, 163,
-          {S(L"Automático", L"Auto"), L"PlayStation", L"Xbox", L"Nintendo"});
+          {S(L"Automático", L"Auto"), L"PlayStation", L"Xbox", L"Nintendo",
+           prompt_style_display_name(ButtonPromptStyle::KeyboardMouse)});
     label(S(L"Mapeo a editar", L"Mapping to edit"), 646, 237, 103);
     combo(ID_MAP_MODE, 751, 233, 217,
           {S(L"Teclado y ratón", L"Keyboard and mouse"), S(L"Mando", L"Controller")});
@@ -1078,8 +1102,6 @@ void create_controls() {
     slider(ID_DEADZONE, 503, 282, 147, 2, 50, 15);
     label(S(L"Suavizado Sixaxis", L"Sixaxis smoothing"), 666, 265, 143);
     slider(ID_SIXAXIS_SMOOTH, 662, 282, 147, 0, 100, 45);
-    add(L"STATIC", S(L"Vibración: 80%", L"Vibration: 80%"), ID_VIBRATION_LABEL, 825, 265, 143, 22);
-    slider(ID_VIBRATION, 821, 282, 147, 0, 100, 80);
 
     add(L"STATIC", L"", ID_BUTTON_PROMPTS_STATUS, 348, 314, 390, 20);
     add(L"BUTTON", S(L"Restaurar mapeo", L"Reset mapping"), ID_DEFAULTS, 751, 311, 217, 25, WS_TABSTOP);
@@ -1175,11 +1197,9 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_HSCROLL: {
         HWND slider_hwnd = (HWND)lp;
-        if (slider_hwnd == GetDlgItem(window, ID_VIBRATION)) {
-            update_vibration_label(position(ID_VIBRATION));
-        } else if (slider_hwnd == GetDlgItem(window, ID_GYRO_SENS) ||
-                   slider_hwnd == GetDlgItem(window, ID_DEADZONE) ||
-                   slider_hwnd == GetDlgItem(window, ID_SIXAXIS_SMOOTH)) {
+        if (slider_hwnd == GetDlgItem(window, ID_GYRO_SENS) ||
+            slider_hwnd == GetDlgItem(window, ID_DEADZONE) ||
+            slider_hwnd == GetDlgItem(window, ID_SIXAXIS_SMOOTH)) {
             choose(ID_SIXAXIS_PROFILE, (int)SixaxisProfile::Custom);
         }
         return 0;
@@ -1204,6 +1224,11 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (id == ID_BUTTON_PROMPTS && HIWORD(wp) == CBN_SELCHANGE) {
             config.button_prompts = button_prompt_values[std::clamp(
                 selected(ID_BUTTON_PROMPTS), 0, static_cast<int>(std::size(button_prompt_values)) - 1)];
+            last_prompt_style = active_prompt_style();
+            update_prompt_style_label();
+            update_bindings();
+        } else if (id == ID_PC_CONTROLS && HIWORD(wp) == BN_CLICKED) {
+            config.pc_controls = checked(ID_PC_CONTROLS);
             last_prompt_style = active_prompt_style();
             update_prompt_style_label();
             update_bindings();

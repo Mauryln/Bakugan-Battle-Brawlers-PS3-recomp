@@ -13,35 +13,40 @@ def main():
         config = work / "BakuganRecomp/player.ini"
         config.parent.mkdir()
         contents = (
-            "[Player]\nVersion=1\nLanguage=es\n[Graphics]\n"
+            "[Player]\nVersion=1\nLanguage=es\n{player_cfg}[Graphics]\n"
             "Output=1080p\nFSR=fsr1\nAAMode=smaa\nSharpness=0.8\nAnisotropy=8\n"
             "Window=windowed\n{graphics}[Input]\n{input_cfg}[Keyboard]\n14=key:66\n")
-        for graphics, input_cfg, overrides, expected_frame_gen, expected_vib, expected_prompts in (
-            ("", "", {}, "off", "80", "auto"),
-            ("FPS=60\n", "", {}, "off", "80", "auto"),
-            ("FPS=120\nframe_gen=fsr3\n", "", {}, "fsr3", "80", "auto"),
-            ("FPS=60\n", "", {"PS3_FPS_CAP": "90"}, "off", "80", "auto"),
-            ("FPS=invalid\n", "", {}, "off", "80", "auto"),
-            ("frame_gen=fsr3\ndisplay_mode=fullscreen\n", "", {}, "fsr3", "80", "auto"),
-            ("display_mode=borderless\n", "", {"PS3_WINDOW_MODE": "windowed"}, "off", "80", "auto"),
-            ("frame_gen=fsr3\n", "", {"PS3_FRAME_GEN": "off", "PS3_OUTPUT": "720p", "PS3_FSR": "0",
-                                      "PS3_AA": "off", "PS3_FSR_SHARPNESS": "0.25", "PS3_ANISO": "4",
-                                      "PS3_LANG": "de"}, "off", "80", "auto"),
-            ("frame_gen=off\n", "", {"PS3_FRAME_GEN": "fsr3"}, "fsr3", "80", "auto"),
-            ("frame_gen=fsr3\n", "", {"PS3_FRAME_GEN": "invalid"}, "fsr3", "80", "auto"),
-            ("frame_gen=invalid\n", "", {"PS3_FRAME_GEN": "invalid"}, "off", "80", "auto"),
-            ("", "VibrationStrength=50\n", {}, "off", "50", "auto"),
-            ("", "VibrationStrength=50\n", {"PS3_VIBRATION_STRENGTH": "25"}, "off", "25", "auto"),
-            ("", "button_prompts=auto\n", {}, "off", "80", "auto"),
-            ("", "button_prompts=playstation\n", {}, "off", "80", "playstation"),
-            ("", "button_prompts=xbox\n", {}, "off", "80", "xbox"),
-            ("", "button_prompts=nintendo\n", {}, "off", "80", "nintendo"),
-            ("", "button_prompts=invalid\n", {}, "off", "80", "auto"),
-            ("", "button_prompts=xbox\n", {"PS3_BUTTON_PROMPTS": "Nintendo"}, "off", "80", "nintendo"),
-            ("", "button_prompts=xbox\n", {"PS3_BUTTON_PROMPTS": "playstation"}, "off", "80", "playstation"),
-            ("", "button_prompts=xbox\n", {"PS3_BUTTON_PROMPTS": "invalid"}, "off", "80", "xbox"),
+        for player_cfg, graphics, input_cfg, overrides, expected_frame_gen, expected_vib, expected_prompts, expected_unlock in (
+            ("", "", "", {}, "off", "80", "auto", "on"),
+            ("unlock_hidden_bakugan=off\n", "", "", {}, "off", "80", "auto", "off"),
+            ("unlock_hidden_bakugan=off\n", "", "", {"PS3_UNLOCK_HIDDEN_BAKUGAN": "on"}, "off", "80", "auto", "on"),
+            ("unlock_hidden_bakugan=on\n", "", "", {"PS3_UNLOCK_HIDDEN_BAKUGAN": "0"}, "off", "80", "auto", "off"),
+            ("unlock_hidden_bakugan=invalid\n", "", "", {}, "off", "80", "auto", "on"),
+            ("", "FPS=60\n", "", {}, "off", "80", "auto", "on"),
+            ("", "FPS=120\nframe_gen=fsr3\n", "", {}, "fsr3", "80", "auto", "on"),
+            ("", "FPS=60\n", "", {"PS3_FPS_CAP": "90"}, "off", "80", "auto", "on"),
+            ("", "FPS=invalid\n", "", {}, "off", "80", "auto", "on"),
+            ("", "frame_gen=fsr3\ndisplay_mode=fullscreen\n", "", {}, "fsr3", "80", "auto", "on"),
+            ("", "display_mode=borderless\n", "", {"PS3_WINDOW_MODE": "windowed"}, "off", "80", "auto", "on"),
+            ("", "frame_gen=fsr3\n", "", {"PS3_FRAME_GEN": "off", "PS3_OUTPUT": "720p", "PS3_FSR": "0",
+                                          "PS3_AA": "off", "PS3_FSR_SHARPNESS": "0.25", "PS3_ANISO": "4",
+                                          "PS3_LANG": "de"}, "off", "80", "auto", "on"),
+            ("", "frame_gen=off\n", "", {"PS3_FRAME_GEN": "fsr3"}, "fsr3", "80", "auto", "on"),
+            ("", "frame_gen=fsr3\n", "", {"PS3_FRAME_GEN": "invalid"}, "fsr3", "80", "auto", "on"),
+            ("", "frame_gen=invalid\n", "", {"PS3_FRAME_GEN": "invalid"}, "off", "80", "auto", "on"),
+            ("", "", "VibrationStrength=50\n", {}, "off", "50", "auto", "on"),
+            ("", "", "VibrationStrength=50\n", {"PS3_VIBRATION_STRENGTH": "25"}, "off", "25", "auto", "on"),
+            ("", "", "button_prompts=auto\n", {}, "off", "80", "auto", "on"),
+            ("", "", "button_prompts=playstation\n", {}, "off", "80", "playstation", "on"),
+            ("", "", "button_prompts=xbox\n", {}, "off", "80", "xbox", "on"),
+            ("", "", "button_prompts=nintendo\n", {}, "off", "80", "nintendo", "on"),
+            ("", "", "button_prompts=keyboard_mouse\n", {}, "off", "80", "keyboard_mouse", "on"),
+            ("", "", "button_prompts=invalid\n", {}, "off", "80", "auto", "on"),
+            ("", "", "button_prompts=xbox\n", {"PS3_BUTTON_PROMPTS": "Nintendo"}, "off", "80", "nintendo", "on"),
+            ("", "", "button_prompts=xbox\n", {"PS3_BUTTON_PROMPTS": "playstation"}, "off", "80", "playstation", "on"),
+            ("", "", "button_prompts=xbox\n", {"PS3_BUTTON_PROMPTS": "invalid"}, "off", "80", "xbox", "on"),
         ):
-            config.write_text(contents.format(graphics=graphics, input_cfg=input_cfg), encoding="ascii")
+            config.write_text(contents.format(player_cfg=player_cfg, graphics=graphics, input_cfg=input_cfg), encoding="ascii")
             report_path = work / "boot.txt"
             report_path.unlink(missing_ok=True)
             env = {k: v for k, v in os.environ.items()
@@ -62,6 +67,7 @@ def main():
             expected.update(overrides)
             expected["PS3_FRAME_GEN"] = expected_frame_gen
             expected["PS3_BUTTON_PROMPTS"] = expected_prompts
+            expected["PS3_UNLOCK_HIDDEN_BAKUGAN"] = expected_unlock
             for key, value in expected.items():
                 assert report[key] == value, f"{key}: expected {value}, got {report[key]}"
             expected_sharp = float(overrides.get("PS3_FSR_SHARPNESS", "0.8"))

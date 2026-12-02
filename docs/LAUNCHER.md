@@ -22,8 +22,11 @@ El instalador está documentado en [INSTALLER.md](INSTALLER.md).
 - Derecha: idioma, mando concreto, sensibilidad de giroscopio/Sixaxis,
   zona muerta y editor interactivo gráfico de gamepad con representación visual
   completa del mando y detección inteligente de conflictos.
-- Entrada simultánea: teclado y mando funcionan en paralelo sin necesidad de
-  un selector exclusivo. Se puede alternar entre ambos al instante durante la partida.
+- **Usar teclado y ratón como control** está desactivado por defecto. Actívalo
+  para usar el esquema nativo de PC y su puntero, incluso junto a mandos si
+  hay un puerto libre. Con la casilla desmarcada, el modo automático da
+  prioridad a los mandos conectados y ofrece el mapa editable de teclado y
+  ratón si no hay un mando disponible.
 - Sixaxis unificado: giroscopio físico y stick derecho funcionan simultáneamente sin dropdown
   ni advertencias de conflicto (ambas fuentes se combinan de forma determinista para la bola).
 - Idiomas manuales de esta edición EU: inglés, español, francés, alemán, italiano,

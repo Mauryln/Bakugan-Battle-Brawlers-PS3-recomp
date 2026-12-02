@@ -10,6 +10,7 @@
  * no lifted PRX and no overrides needs.
  */
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdio>
@@ -145,8 +146,11 @@ static void trace_pause_task(ppu_context* ctx)
     const u32 state = vm_read32(self + 0x14);
     pause_task_state = state;
     /* An open pause menu owns the pointer and the click routing again. */
-    if (state >= 2 && bakugan_input_pc_mouse_enabled())
-        enter_context(player::GameInputContext::Menu);
+    if (state >= 2) {
+        bakugan_input_update_pause_prompts();
+        if (bakugan_input_pc_mouse_enabled())
+            enter_context(player::GameInputContext::Menu);
+    }
     if (pause_trace_on() &&
         (last_flip == ~0u || flip - last_flip > 20 || state != last_state)) {
         fprintf(stderr, "[PAUSE TASK] flip=%u state=%u object=%08X\n",
@@ -262,6 +266,7 @@ static int input_trace_on()
 }
 
 static void trace_pointer_state(ppu_context* ctx, const char* where, bool allowed, bool injected, int port);
+static void trace_player_pads(ppu_context* ctx);
 
 /* Guest layout verified against EBOOT.elf. Every lift restores r2 with the same
  * module TOC, so a different value means the hook ran with the wrong context
@@ -297,14 +302,29 @@ static uint32_t pointer_slot(uint32_t mgr, int port)
     return mgr + static_cast<uint32_t>(port) * 0x18u;
 }
 
-static int battle_player_pad_port(ppu_context* ctx, uint32_t player_index)
+static uint32_t battle_player_record(ppu_context* ctx, uint32_t player_index)
 {
     if (static_cast<uint32_t>(ctx->gpr[2]) != kModuleToc || player_index >= kMaxPointerPorts)
-        return -1;
+        return 0;
     const uint32_t app = vm_read32(vm_read32(kModuleToc - 0x3814));
     if (!valid_guest_ptr(app))
-        return -1;
-    return static_cast<int>(vm_read8(app + 0x1B90u + player_index * 0xA0u + 0x97u));
+        return 0;
+    return app + 0x1B90u + player_index * 0xA0u;
+}
+
+static int battle_player_pad_port(ppu_context* ctx, uint32_t player_index)
+{
+    const uint32_t player = battle_player_record(ctx, player_index);
+    return player ? vm_read8(player + 0x97) : -1;
+}
+
+static int update_battle_prompt_player(ppu_context* ctx, uint32_t player_index)
+{
+    const uint32_t player = battle_player_record(ctx, player_index);
+    const int port = player ? vm_read8(player + 0x97) : -1;
+    // The turn task creates the human shot controller when the CPU flag is zero.
+    bakugan_input_update_battle_prompt_port(player && vm_read8(player + 0x9C) == 0 ? port : -1);
+    return port;
 }
 
 static void clear_pointer_port(ppu_context* ctx, int port)
@@ -389,6 +409,7 @@ static void inject_pointer(ppu_context* ctx, int port, float x, float y, bool va
 static void pointer_hid_update(ppu_context* ctx)
 {
     func_002A6AA0(ctx);
+    trace_player_pads(ctx);
     const int kb_port = bakugan_input_pc_mouse_port();
     clear_other_pointer_ports(ctx, kb_port);
     float x = 0.0f, y = 0.0f;
@@ -730,20 +751,64 @@ static void sys2d_update_frame(ppu_context* ctx)
     }
 }
 
-/* CHidManagerWii's left-stick getter, called by CMiniGame01Task at 0x17CFDC.
- * The caller recomputes the target from this vector before checking the
- * pressed R2 bit and uses that same target for both the reticle and the shot. */
-static void shoot_battle_left_stick(ppu_context* ctx)
+static void radial_gamepad_left_stick(unsigned port, uint32_t out)
 {
-    const int kb_port = bakugan_input_pc_mouse_port();
-    const bool shooting = ctx->lr == 0x0017CFE0 && ctx->gpr[2] == kModuleToc &&
-                          kb_port >= 0 && ctx->gpr[5] == static_cast<uint64_t>(kb_port) &&
-                          ctx->gpr[3] == ctx->gpr[1] + 0x78;
+    static const bool replay = [] {
+        const char* path = getenv("PAD_REPLAY");
+        return path && *path;
+    }();
+    if (!bakugan_input_gamepad_owns_port(port) || (port == 0 && replay))
+        return;
+
+    const uint32_t manager = vm_read32(vm_read32(kModuleToc + 0x2240));
+    if (!valid_guest_ptr(manager))
+        return;
+    const uint32_t pads = vm_read32(manager + 4);
+    if (!valid_guest_ptr(pads))
+        return;
+    const uint32_t pad = vm_read32(pads + port * sizeof(uint32_t));
+    if (!valid_guest_ptr(pad) || vm_read32(pad + 4) != port || !vm_read8(pad + 8))
+        return;
+
+    // Keep the guest's CellPadData sample in sync with its buttons. Applying
+    // manager+0x20 per axis (0x2E3930) changes angles and costs diagonal speed.
+    constexpr uint32_t buttons = 0x1AC + offsetof(CellPadData, button);
+    const uint16_t raw_x = vm_read16(pad + buttons + CELL_PAD_BTN_OFFSET_ANALOG_LEFT_X * sizeof(uint16_t));
+    const uint16_t raw_y = vm_read16(pad + buttons + CELL_PAD_BTN_OFFSET_ANALOG_LEFT_Y * sizeof(uint16_t));
+    const float deadzone = std::bit_cast<float>(vm_read32(manager + 0x20));
+    float x = 0.0f, y = 0.0f;
+    if (player::shape_radial_gamepad_stick(raw_x, raw_y, deadzone, x, y)) {
+        vm_write32(out, std::bit_cast<uint32_t>(x));
+        vm_write32(out + 4, std::bit_cast<uint32_t>(y));
+    }
+}
+
+/* The aiming camera (0xF2948) and Shooting Battle (0x17CFDC) read this stick.
+ * Override only those samples so their native camera and R2 logic can
+ * consume the corrected vector. */
+static void battle_left_stick(ppu_context* ctx)
+{
+    const bool title_toc = ctx->gpr[2] == kModuleToc;
+    const bool aiming = title_toc && ctx->lr == 0x000F294C && ctx->gpr[3] == ctx->gpr[1] + 0x70;
+    const bool shooting = title_toc && ctx->lr == 0x0017CFE0 && ctx->gpr[3] == ctx->gpr[1] + 0x78;
     const uint32_t out = static_cast<uint32_t>(ctx->gpr[3]);
+    const unsigned port = static_cast<unsigned>(ctx->gpr[5]);
     func_002A7788(ctx);
+    if (aiming) {
+        radial_gamepad_left_stick(port, out);
+        return;
+    }
+    if (!shooting)
+        return;
+
+    const int kb_port = bakugan_input_pc_mouse_port();
+    if (kb_port < 0 || port != static_cast<unsigned>(kb_port)) {
+        radial_gamepad_left_stick(port, out);
+        return;
+    }
 
     float mx = 0.0f, my = 0.0f;
-    if (!shooting || !bakugan_input_pointer(&mx, &my))
+    if (!bakugan_input_pointer(&mx, &my))
         return;
 
     const uint32_t app = vm_read32(vm_read32(kModuleToc - 0x2084));
@@ -789,8 +854,69 @@ static void shoot_battle_left_stick(ppu_context* ctx)
     }
 }
 
+static int duel_human_port(uint32_t player)
+{
+    return valid_guest_ptr(player) && vm_read8(player + 0x9C) == 0
+        ? static_cast<int>(vm_read8(player + 0x97)) : -1;
+}
+
+static void update_duel_prompt_context(uint32_t duel)
+{
+    if (!valid_guest_ptr(duel))
+        return;
+    bakugan_input_update_duel_prompt_ports(duel_human_port(vm_read32(duel + 0x2C)),
+                                         duel_human_port(vm_read32(duel + 0x30)));
+}
+
+static void update_duel_card_prompts(ppu_context* ctx)
+{
+    const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+    if (ctx->gpr[2] != kModuleToc || !valid_guest_ptr(self))
+        return;
+    const uint32_t app_slot = vm_read32(kModuleToc - 0x2AFC);
+    if (!valid_guest_ptr(app_slot))
+        return;
+    const uint32_t app = vm_read32(app_slot);
+    if (!valid_guest_ptr(app))
+        return;
+    const uint32_t first = vm_read32(app + 0x2184);
+    const uint32_t second = vm_read32(app + 0x2194);
+    if (!valid_guest_ptr(first) || !valid_guest_ptr(second))
+        return;
+
+    // The card screens use the same player-index order as guest helper 0014B41C.
+    const uint32_t first_index = vm_read8(first + 0x19);
+    const uint32_t second_index = vm_read8(second + 0x19);
+    const auto [left, right] = std::minmax(first_index, second_index);
+    if (left == right || right >= kMaxPointerPorts)
+        return;
+    bakugan_input_update_duel_prompt_ports(duel_human_port(battle_player_record(ctx, left)),
+                                         duel_human_port(battle_player_record(ctx, right)));
+}
+
+static void ctx_ability_card_prompts(ppu_context* ctx)
+{
+    update_duel_card_prompts(ctx);
+    func_00157CC4(ctx);
+}
+
+static void ctx_gate_card_prompts(ppu_context* ctx)
+{
+    update_duel_card_prompts(ctx);
+    func_0015D668(ctx);
+}
+
+static void update_minigame_prompts(ppu_context* ctx)
+{
+    const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+    // All three minigames keep a pointer to the same ordered duel context.
+    if (ctx->gpr[2] == kModuleToc && valid_guest_ptr(self))
+        update_duel_prompt_context(vm_read32(self + 0x20));
+}
+
 static void shoot_battle_frame(ppu_context* ctx)
 {
+    update_minigame_prompts(ctx);
     if (bakugan_input_pc_mouse_enabled())
         enter_context(player::GameInputContext::ShootingBattle);
     func_0017E270(ctx);
@@ -837,12 +963,32 @@ static void trace_pointer_state(ppu_context* ctx, const char* where, bool allowe
             player::pointer_drawn(flip) ? 1 : 0, x, y);
 }
 
+static void ctx_duel_prompts(ppu_context* ctx)
+{
+    const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+    // The parent lays out the two combatants in display order.
+    if (ctx->gpr[2] == kModuleToc && valid_guest_ptr(self))
+        update_duel_prompt_context(self + 0x20);
+    func_00177958(ctx);
+}
+
+static void ctx_battle_turn(ppu_context* ctx)
+{
+    const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+    if (valid_guest_ptr(self)) {
+        // The turn update indexes the player table with +0xAC before
+        // creating the card placement and launch tasks.
+        update_battle_prompt_player(ctx, vm_read32(self + 0xAC));
+    }
+    func_000FDFC8(ctx);
+}
+
 static void ctx_aiming(ppu_context* ctx)
 {
     const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+    const int port = valid_guest_ptr(self) ? update_battle_prompt_player(ctx, vm_read32(self + 0x30)) : -1;
     const int kb_port = bakugan_input_pc_mouse_port();
-    if (kb_port >= 0 && valid_guest_ptr(self) &&
-        battle_player_pad_port(ctx, vm_read32(self + 0x30)) == kb_port) {
+    if (kb_port >= 0 && port == kb_port) {
         enter_context(player::GameInputContext::Aiming);
     }
     func_000F2EC4(ctx);
@@ -851,9 +997,9 @@ static void ctx_aiming(ppu_context* ctx)
 static void ctx_rolling(ppu_context* ctx)
 {
     const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+    const int port = valid_guest_ptr(self) ? update_battle_prompt_player(ctx, vm_read32(self + 0x24)) : -1;
     const int kb_port = bakugan_input_pc_mouse_port();
-    if (kb_port >= 0 && valid_guest_ptr(self) &&
-        battle_player_pad_port(ctx, vm_read32(self + 0x24)) == kb_port) {
+    if (kb_port >= 0 && port == kb_port) {
         enter_context(player::GameInputContext::Rolling);
     }
     func_000E0484(ctx);
@@ -930,9 +1076,9 @@ static void tray_cursor_index(ppu_context* ctx)
 static void ctx_throw(ppu_context* ctx)
 {
     const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+    const int port = valid_guest_ptr(self) ? update_battle_prompt_player(ctx, vm_read32(self + 0x34)) : -1;
     const int kb_port = bakugan_input_pc_mouse_port();
-    if (kb_port >= 0 && valid_guest_ptr(self) &&
-        battle_player_pad_port(ctx, vm_read32(self + 0x34)) == kb_port) {
+    if (kb_port >= 0 && port == kb_port) {
         const uint32_t state = vm_read32(self + 0x14);
         enter_context(state == 4 || state == 5 ? player::GameInputContext::BakuganTray
                                                : player::GameInputContext::PowerAndThrow);
@@ -942,6 +1088,7 @@ static void ctx_throw(ppu_context* ctx)
 
 static void ctx_power(ppu_context* ctx)
 {
+    update_minigame_prompts(ctx);
     if (bakugan_input_pc_mouse_enabled())
         enter_context(player::GameInputContext::PowerBattle);
     func_0017A0B4(ctx);
@@ -949,6 +1096,7 @@ static void ctx_power(ppu_context* ctx)
 
 static void ctx_sync(ppu_context* ctx)
 {
+    update_minigame_prompts(ctx);
     if (bakugan_input_pc_mouse_enabled())
         enter_context(player::GameInputContext::SyncBattle);
     func_00186100(ctx);
@@ -957,9 +1105,9 @@ static void ctx_sync(ppu_context* ctx)
 static void ctx_arena(ppu_context* ctx)
 {
     const uint32_t arg5 = static_cast<uint32_t>(ctx->gpr[5]);
+    const int port = valid_guest_ptr(arg5) ? update_battle_prompt_player(ctx, vm_read32(arg5 + 0x34)) : -1;
     const int kb_port = bakugan_input_pc_mouse_port();
-    if (kb_port >= 0 && valid_guest_ptr(arg5) &&
-        battle_player_pad_port(ctx, vm_read32(arg5 + 0x34)) == kb_port) {
+    if (kb_port >= 0 && port == kb_port) {
         enter_context(player::GameInputContext::ArenaCardSelect);
     }
     func_004439C8(ctx);
@@ -1107,8 +1255,56 @@ static void chara_icon_item_update(ppu_context* ctx)
     ctx->gpr[3] = 0;
 }
 
+/* The title's only rumble driver: CHidManagerWii::vibrate(port, small, large)
+ * through vtable[27]. Trace it so a silent pad can be told apart from a title
+ * that never asks for vibration. */
+static void trace_vibrate_call(ppu_context* ctx)
+{
+    static unsigned calls = 0;
+    if (input_trace_on() && (calls++ % 8u) == 0u) {
+        const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+        const uint32_t slot = static_cast<uint32_t>(ctx->gpr[4]) & 3u;
+        const uint32_t levels = vm_read32(kModuleToc - 0x5A80);
+        float level = 0.0f;
+        if (valid_guest_ptr(levels)) {
+            const uint32_t bits = vm_read32(levels + slot * 4u);
+            std::memcpy(&level, &bits, sizeof level);
+        }
+        fprintf(stderr, "[input] vibrate port=%u gate=%u slot=%u level=%.3f\n",
+                valid_guest_ptr(self) ? vm_read8(self + 0x97) : 99u,
+                valid_guest_ptr(self) ? vm_read8(self + 0x9C) : 99u,
+                slot, level);
+    }
+    func_00094768(ctx);
+}
+
+/* Once per second in battle, show what the title thinks about each human pad:
+ * +0x97 pad port and +0x9C turn flag. */
+static void trace_player_pads(ppu_context* ctx)
+{
+    static unsigned last_flip = 0;
+    const unsigned flip = cellGcm_flip_request_count();
+    if (!input_trace_on() || flip - last_flip < 30u)
+        return;
+    last_flip = flip;
+    if (ctx->gpr[2] != kModuleToc ||
+        player::current_context(cellGcm_flip_request_count()) == player::GameInputContext::Menu)
+        return;
+    const uint32_t app = vm_read32(vm_read32(kModuleToc - 0x3814));
+    if (!valid_guest_ptr(app))
+        return;
+    fprintf(stderr, "[input] players:");
+    for (int i = 0; i < kMaxPointerPorts; ++i) {
+        const uint32_t rec = app + 0x1B90u + static_cast<uint32_t>(i) * 0xA0u;
+        fprintf(stderr, " p%d(port=%u gate=%u)", i + 1, vm_read8(rec + 0x97),
+                vm_read8(rec + 0x9C));
+    }
+    fprintf(stderr, "\n");
+}
+
 void bakugan_install_pc_input()
 {
+    ppu_register_function(0x00094768, trace_vibrate_call);
     ppu_register_function(0x002A6AA0, pointer_hid_update);
     ppu_register_function(0x002B4100, pointer_manager_frame);
     ppu_register_function(0x000411A0, autosave_popup_update);
@@ -1122,7 +1318,11 @@ void bakugan_install_pc_input()
     ppu_register_function(0x0003D2C0, bakugan_cursor_mgr_update);
     ppu_register_function(0x003FED28, tray_cursor_index);
     ppu_register_function(0x0017E270, shoot_battle_frame);
-    ppu_register_function(0x002A7788, shoot_battle_left_stick);
+    ppu_register_function(0x002A7788, battle_left_stick);
+    ppu_register_function(0x000FDFC8, ctx_battle_turn);
+    ppu_register_function(0x00157CC4, ctx_ability_card_prompts);
+    ppu_register_function(0x0015D668, ctx_gate_card_prompts);
+    ppu_register_function(0x00177958, ctx_duel_prompts);
     ppu_register_function(0x000F2EC4, ctx_aiming);
     ppu_register_function(0x000E0484, ctx_rolling);
     ppu_register_function(0x000E8C68, ctx_throw);

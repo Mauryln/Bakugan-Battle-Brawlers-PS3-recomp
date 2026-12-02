@@ -370,6 +370,8 @@ void render_picker(OverlayCanvas& canvas)
         legend = L"\u2191\u2193 / D-Pad Select     [A] / Enter Confirm     [B] / Esc Cancel";
     } else if (g.prompt_style == RSX_BUTTON_PROMPTS_NINTENDO) {
         legend = L"\u2191\u2193 / D-Pad Select     [B] / Enter Confirm     [A] / Esc Cancel";
+    } else if (g.prompt_style == RSX_BUTTON_PROMPTS_KEYBOARD_MOUSE) {
+        legend = L"\u2191\u2193 / Mouse Wheel Select     Enter / Space Confirm     Esc Cancel";
     }
     draw_text(gr, legend,
               RectF(l.px + 28 * s, l.py + l.ph - 50 * s, 680 * s, 24 * s),

@@ -54,8 +54,18 @@ if (-not (Test-Path -LiteralPath (Join-Path $launcherAssets 'Control.png') -Path
 Copy-Item -LiteralPath $launcherAssets -Destination (Join-Path $payload 'assets') -Recurse -Force
 $promptAssets = Join-Path $build 'assets\button_prompts'
 if (-not (Test-Path -LiteralPath (Join-Path $promptAssets 'xbox\a748b20fa470925a.png') -PathType Leaf) -or
-    -not (Test-Path -LiteralPath (Join-Path $promptAssets 'nintendo\a748b20fa470925a.png') -PathType Leaf)) {
-    throw "Falta $promptAssets (xbox/nintendo). Compila el port primero."
+    -not (Test-Path -LiteralPath (Join-Path $promptAssets 'nintendo\a748b20fa470925a.png') -PathType Leaf) -or
+    -not (Test-Path -LiteralPath (Join-Path $promptAssets 'keyboard_mouse\a748b20fa470925a.png') -PathType Leaf)) {
+    throw "Faltan atlas en $promptAssets. Genera los atlas con tools/build_button_prompts.py y compila el port."
+}
+foreach ($leftStyle in 0..3) {
+    foreach ($rightStyle in 0..3) {
+        if ($leftStyle -eq $rightStyle) { continue }
+        $duelAtlas = Join-Path $promptAssets "duel\$leftStyle-$rightStyle\a748b20fa470925a.png"
+        if (-not (Test-Path -LiteralPath $duelAtlas -PathType Leaf)) {
+            throw "Falta $duelAtlas. Genera los atlas con tools/build_button_prompts.py y compila el port."
+        }
+    }
 }
 $payloadPrompts = Join-Path $payload 'assets\button_prompts'
 if (Test-Path -LiteralPath $payloadPrompts) {

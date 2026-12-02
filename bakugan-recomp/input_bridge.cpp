@@ -17,6 +17,7 @@ namespace {
 extern "C" unsigned cellGcm_flip_request_count(void);
 extern "C" bool bakugan_savedata_overlay_active();
 extern "C" void rsx_d3d12_backend_set_button_prompts(int style);
+extern "C" void rsx_d3d12_backend_set_duel_button_prompts(int left, int right);
 extern "C" int rsx_d3d12_backend_take_mouse_wheel(void);
 extern "C" int rsx_d3d12_backend_content_rect(int *, int *, int *, int *);
 extern "C" void rsx_d3d12_backend_set_cursor_visible(int visible);
@@ -27,6 +28,12 @@ player::Config config;
 player::Gamepads pads;
 std::atomic<int> active_prompt_style{static_cast<int>(player::ButtonPromptStyle::PlayStation)};
 int last_published_prompt_style = -1;
+std::optional<player::ButtonPromptStyle> fixed_prompt_style;
+std::optional<std::array<player::ButtonPromptStyle, 2>> last_duel_prompt_styles;
+player::ButtonPromptTurn prompt_turn;
+player::PortPromptStyles port_prompt_styles;
+
+// Called under lock by both the input worker and the guest turn hooks.
 void publish_prompt_style(player::ButtonPromptStyle style) {
     const int next = static_cast<int>(style);
     active_prompt_style.store(next, std::memory_order_relaxed);
@@ -34,6 +41,27 @@ void publish_prompt_style(player::ButtonPromptStyle style) {
         last_published_prompt_style = next;
         rsx_d3d12_backend_set_button_prompts(next);
         fprintf(stderr, "[input] button prompts -> %s\n", player::prompt_style_name(style));
+    }
+}
+
+void refresh_prompt_style(unsigned flip) {
+    const bool menu_open = bakugan_savedata_overlay_active();
+    const auto style = fixed_prompt_style ? *fixed_prompt_style
+        : prompt_turn.detected_style(flip, port_prompt_styles, menu_open);
+    publish_prompt_style(style);
+    const auto duel = fixed_prompt_style ? std::nullopt
+        : prompt_turn.duel_styles(flip, port_prompt_styles, menu_open);
+    if (duel == last_duel_prompt_styles)
+        return;
+    last_duel_prompt_styles = duel;
+    if (duel) {
+        rsx_d3d12_backend_set_duel_button_prompts(static_cast<int>((*duel)[0]), static_cast<int>((*duel)[1]));
+        static const bool trace = getenv("BAKUGAN_INPUT_TRACE") != nullptr;
+        if (trace)
+            fprintf(stderr, "[input] duel prompts: left=%s right=%s flip=%u\n",
+                    player::prompt_style_name((*duel)[0]), player::prompt_style_name((*duel)[1]), flip);
+    } else {
+        rsx_d3d12_backend_set_duel_button_prompts(-1, -1);
     }
 }
 constexpr int MAX_PORTS = 7; // matches CELL_PAD_MAX_PORT_NUM
@@ -67,12 +95,23 @@ int actuator_sink(u32 port, u16 low_freq, u16 high_freq, void *) {
         return 0;
     AcquireSRWLockExclusive(&rumble_lock);
     auto &t = rumble_targets[port];
-    if (t.lo != low_freq || t.hi != high_freq) {
+    const bool changed = t.lo != low_freq || t.hi != high_freq;
+    if (changed) {
         t.lo = low_freq;
         t.hi = high_freq;
         t.dirty = true;
     }
     ReleaseSRWLockExclusive(&rumble_lock);
+    static const bool trace = getenv("BAKUGAN_INPUT_TRACE") != nullptr;
+    if (trace) {
+        static ULONGLONG last_ms = 0;
+        const ULONGLONG now_ms = GetTickCount64();
+        if (changed || now_ms - last_ms >= 250) {
+            last_ms = now_ms;
+            fprintf(stderr, "[input] actuator port=%u lo=%u hi=%u changed=%d\n", port,
+                    low_freq, high_freq, changed ? 1 : 0);
+        }
+    }
     return 1;
 }
 ps3_host_pad_report neutral_report() {
@@ -112,7 +151,7 @@ bool focused(HWND &hwnd) {
  *   # flip dx dy mouseButtons padMask
  *   flip   frames from script start (cellGcm_flip_request_count)
  *   dx,dy  mouse delta per input tick (pixels)
- *   mouseButtons  1=left, 2=right, 4=middle
+ *   mouseButtons  1=left, 2=right
  *   padMask       CELL_PAD_CTRL_* bits, OR-ed into the report
  *
  * The virtual deltas feed the same mouse->stick conversion as the real
@@ -289,12 +328,18 @@ ps3_host_pad_report to_host_report(const player::Report &r) {
     return out;
 }
 ps3_host_pad_report sample_gamepad(player::Device *device, bool foreground, ULONGLONG now,
-                                   float dt_sec, PortState &state) {
+                                   float dt_sec, PortState &state,
+                                   player::HostMotion *out_motion = nullptr) {
     std::array<float, player::ACTION_COUNT> gp_values{};
     std::array<float, 3> a{0.0f, 9.80665f, 0.0f}, g{};
     SDL_Gamepad *pad = device ? device->handle : nullptr;
     bool real = foreground && pad && config.motion != player::MotionMode::RightStick &&
                 pads.motion(device, a, g);
+    if (out_motion) {
+        out_motion->valid = real;
+        out_motion->accel = a;
+        out_motion->gyro = g;
+    }
     if (foreground && pad) {
         player::read_gamepad_actions(config, pad, gp_values);
     } else {
@@ -331,13 +376,13 @@ ps3_host_pad_report sample_keyboard(bool foreground, HWND hwnd, MouseCapture &ca
                                     float &mouse_look_x, float &mouse_look_y,
                                     player::SixaxisState &kb_sixaxis,
                                     const VirtualMouse &vm, ULONGLONG now, float dt_sec,
-                                    player::MotionPulse &pulse) {
+                                    player::MotionPulse &pulse,
+                                    const player::HostMotion &mirrored_motion) {
     std::array<float, player::ACTION_COUNT> kb_values{};
     const bool overlay_open = bakugan_savedata_overlay_active();
     if (foreground && !overlay_open) {
         int mouse_buttons = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) ? 1 : 0) |
-                            ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) ? 2 : 0) |
-                            ((GetAsyncKeyState(VK_MBUTTON) & 0x8000) ? 4 : 0);
+                            ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) ? 2 : 0);
         if (vm.active) mouse_buttons = vm.segs[vm.cur].buttons;
 
         /* Wheel notches become crisp L3 pulses with a short off-gap between notches. */
@@ -361,7 +406,6 @@ ps3_host_pad_report sample_keyboard(bool foreground, HWND hwnd, MouseCapture &ca
             player::PcRawInput raw;
             raw.lmb = (active_buttons & 1) != 0;
             raw.rmb = (active_buttons & 2) != 0;
-            raw.mmb = (active_buttons & 4) != 0;
             raw.space = (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
             raw.enter = (GetAsyncKeyState(VK_RETURN) & 0x8000) != 0;
             raw.esc = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
@@ -406,7 +450,7 @@ ps3_host_pad_report sample_keyboard(bool foreground, HWND hwnd, MouseCapture &ca
     }
     ps3_host_pad_report result = to_host_report(player::make_keyboard_mouse_report(
         kb_values, mouse_virt_x, mouse_virt_y, config, dt_sec, now, kb_sixaxis, pulse,
-        foreground && !overlay_open));
+        foreground && !overlay_open, mirrored_motion));
     if (foreground && !overlay_open && vm.active)
         result.buttons |= (uint16_t)vm.segs[vm.cur].pad;
     return result;
@@ -457,6 +501,17 @@ unsigned __stdcall run(void *arg) {
         } else if (!first_tick) {
             SDL_UpdateGamepads();
         }
+        /* BAKUGAN_RUMBLE_TEST=1 proves the SDL/host chain on this machine
+         * without waiting for a title event: every pad buzzes once for 1.5 s. */
+        static bool rumble_test = getenv("BAKUGAN_RUMBLE_TEST") != nullptr;
+        if (rumble_test) {
+            rumble_test = false;
+            for (const auto &d : pads.devices()) {
+                const bool ok = d.handle && SDL_RumbleGamepad(d.handle, 0xFFFF, 0xFFFF, 1500);
+                fprintf(stderr, "[input] rumble test dev=%s cap=%d ok=%d\n", d.name.c_str(),
+                        d.rumble ? 1 : 0, ok ? 1 : 0);
+            }
+        }
         // The script file is written by the launcher once the route replay is
         // spent; polling keeps the guest timeline anchored to that moment.
         if (now >= script_poll) {
@@ -475,19 +530,17 @@ unsigned __stdcall run(void *arg) {
                     ordered.push_back(d);
             }
         }
-        const player::ButtonPromptStyle detected_style = !ordered.empty()
-            ? player::prompt_style_from_gamepad_type(ordered[0]->type)
-            : player::ButtonPromptStyle::PlayStation;
-        publish_prompt_style(player::resolve_prompt_style(config.button_prompts, detected_style));
         HWND hwnd = nullptr;
         bool foreground = focused(hwnd);
         const player::PortAssignment assignment =
-            player::assign_player_ports(config.input, static_cast<int>(ordered.size()), vm.active);
+            player::assign_player_ports(config.input, static_cast<int>(ordered.size()), config.pc_controls, vm.active);
         if (assignment.keyboard_port < 0 || !foreground) {
             release_cursor_clip(capture.clipped);
             capture.window = nullptr;
         }
         std::array<PortState, MAX_PORTS> next_ports{};
+        player::PortPromptStyles next_prompt_styles{};
+        player::HostMotion primary_motion;
         std::string state;
         for (int p = 0; p < assignment.gamepad_count; ++p) {
             player::Device *dev = ordered[static_cast<size_t>(assignment.gamepad_index[p])];
@@ -501,20 +554,28 @@ unsigned __stdcall run(void *arg) {
             next_ports[p].connected = true;
             next_ports[p].is_gamepad = true;
             next_ports[p].device_id = dev->id;
-            next_ports[p].report = sample_gamepad(dev, foreground, now, dt_sec, next_ports[p]);
+            next_prompt_styles[p] = player::prompt_style_from_gamepad_type(dev->type);
+            player::HostMotion sampled_motion;
+            next_ports[p].report =
+                sample_gamepad(dev, foreground, now, dt_sec, next_ports[p], &sampled_motion);
+            if (p == 0)
+                primary_motion = sampled_motion;
             if (!state.empty()) state += " | ";
             state += "P" + std::to_string(p + 1) + ": " + dev->name +
                      " (gyro=" + std::to_string(dev->gyro ? 1 : 0) +
                      " accel=" + std::to_string(dev->accel ? 1 : 0) +
-                     " sensors=" + std::to_string(dev->sensors_enabled ? 1 : 0) + ")";
+                     " sensors=" + std::to_string(dev->sensors_enabled ? 1 : 0) +
+                     " rumble=" + std::to_string(dev->rumble ? 1 : 0) + ")";
         }
         if (assignment.keyboard_port >= 0) {
             const int kb_p = assignment.keyboard_port;
             next_ports[kb_p].connected = true;
             next_ports[kb_p].is_gamepad = false;
             next_ports[kb_p].device_id = 0;
+            next_prompt_styles[kb_p] = config.pc_controls ? player::ButtonPromptStyle::KeyboardMouse
+                                                         : player::ButtonPromptStyle::PlayStation;
             next_ports[kb_p].report = sample_keyboard(foreground, hwnd, capture, mouse_virt_x, mouse_virt_y,
-                mouse_look_x, mouse_look_y, kb_sixaxis, vm, now, dt_sec, kb_pulse);
+                mouse_look_x, mouse_look_y, kb_sixaxis, vm, now, dt_sec, kb_pulse, primary_motion);
             if (!state.empty()) state += " | ";
             state += "P" + std::to_string(kb_p + 1) + (vm.active ? ": keyboard/mouse (script)" : ": keyboard/mouse");
         } else {
@@ -532,6 +593,8 @@ unsigned __stdcall run(void *arg) {
         AcquireSRWLockExclusive(&lock);
         for (int i = 0; i < MAX_PORTS; ++i)
             ports[i] = next_ports[i];
+        port_prompt_styles = next_prompt_styles;
+        refresh_prompt_style(cellGcm_flip_request_count());
         ReleaseSRWLockExclusive(&lock);
         const int active_mouse_port =
             (config.pc_controls && assignment.keyboard_port >= 0) ? assignment.keyboard_port : -1;
@@ -543,7 +606,10 @@ unsigned __stdcall run(void *arg) {
                                     !vm.active && player::pointer_snapshot(nullptr, nullptr, nullptr);
         const bool j1_drawn = player::pointer_drawn(cellGcm_flip_request_count());
         const bool video_active = rsx_d3d12_backend_video_active() != 0;
+        const bool gamepad_only = !config.pc_controls && assignment.gamepad_count > 0 &&
+                                  assignment.keyboard_port < 0;
         const bool cursor_visible =
+            !(gamepad_only && foreground && !overlay_open) &&
             player::should_show_os_cursor(mouse_controls, j1_drawn, video_active, os_cursor);
         rsx_d3d12_backend_set_cursor_visible(cursor_visible);
 
@@ -575,13 +641,32 @@ unsigned __stdcall run(void *arg) {
                 applied_rumble[p] = {cur_id, 0, 0, 0};
             }
         }
+        /* A title derives rumble from the pad object bound to the active player.
+         * When keyboard/mouse owns a port, that binding can point at the
+         * keyboard port, which has no host motor: mirror that request onto every
+         * connected gamepad instead of dropping it. Only connected non-pad ports
+         * contribute, so a stale request on an unplugged port cannot buzz. */
+        uint16_t orphan_lo = 0, orphan_hi = 0;
+        for (int p = 0; p < MAX_PORTS; ++p) {
+            if (next_ports[p].connected && !next_ports[p].is_gamepad) {
+                orphan_lo = std::max(orphan_lo, targets[p].lo);
+                orphan_hi = std::max(orphan_hi, targets[p].hi);
+            }
+        }
+        static const bool rumble_trace = getenv("BAKUGAN_INPUT_TRACE") != nullptr;
         for (int p = 0; p < MAX_PORTS; ++p) {
             const SDL_JoystickID cur_id = next_ports[p].is_gamepad ? next_ports[p].device_id : 0;
             SDL_Gamepad *cur_pad = cur_id ? pads.handle_by_id(cur_id) : nullptr;
+            uint16_t src_lo = targets[p].lo, src_hi = targets[p].hi;
+            uint16_t resolved_lo = 0, resolved_hi = 0;
+            player::resolve_rumble_source(src_lo, src_hi, orphan_lo, orphan_hi,
+                                          resolved_lo, resolved_hi);
+            const bool mirrored = resolved_lo != src_lo || resolved_hi != src_hi;
+            src_lo = resolved_lo;
+            src_hi = resolved_hi;
             uint16_t eff_lo = 0, eff_hi = 0;
             if (cur_pad && foreground && !overlay_open) {
-                player::scale_rumble_motors(targets[p].lo, targets[p].hi,
-                                            config.vibration_strength, eff_lo, eff_hi);
+                player::scale_rumble_motors(src_lo, src_hi, config.vibration_strength, eff_lo, eff_hi);
             }
             const bool active = (eff_lo != 0 || eff_hi != 0);
             const bool changed = (eff_lo != applied_rumble[p].lo ||
@@ -591,10 +676,15 @@ unsigned __stdcall run(void *arg) {
                                           now - applied_rumble[p].last_sent_ms >= RUMBLE_RENEW_MS);
             if (cur_pad && (changed || renew)) {
                 if (active) {
-                    SDL_RumbleGamepad(cur_pad, eff_lo, eff_hi, RUMBLE_HOLD_MS);
+                    const bool ok = SDL_RumbleGamepad(cur_pad, eff_lo, eff_hi, RUMBLE_HOLD_MS);
+                    if (rumble_trace && changed)
+                        fprintf(stderr, "[input] rumble port=%d dev=%u lo=%u hi=%u mirrored=%d ok=%d\n",
+                                p, (unsigned)cur_id, eff_lo, eff_hi, mirrored ? 1 : 0, ok ? 1 : 0);
                     applied_rumble[p].last_sent_ms = now;
                 } else {
                     SDL_RumbleGamepad(cur_pad, 0, 0, 0);
+                    if (rumble_trace && changed)
+                        fprintf(stderr, "[input] rumble port=%d dev=%u stop\n", p, (unsigned)cur_id);
                     applied_rumble[p].last_sent_ms = 0;
                 }
                 applied_rumble[p].lo = eff_lo;
@@ -647,8 +737,15 @@ bool bakugan_input_install() {
             return false;
         }
     }
-    config.vibration_strength = player::resolve_vibration_strength(config);
+    config.vibration_strength = 100;
     config.button_prompts = player::resolve_button_prompts(config);
+    fixed_prompt_style.reset();
+    if (config.button_prompts != L"auto") {
+        fixed_prompt_style =
+            player::resolve_prompt_style(config.button_prompts, player::ButtonPromptStyle::PlayStation);
+    }
+    prompt_turn = {};
+    port_prompt_styles = {};
     for (int i = 0; i < MAX_PORTS; ++i) {
         ports[i] = {};
         ports[i].report = neutral_report();
@@ -706,8 +803,47 @@ bool bakugan_input_gamepad_snapshot(ps3_host_pad_report *out) {
     ReleaseSRWLockShared(&lock);
     return true;
 }
+
+bool bakugan_input_gamepad_owns_port(unsigned port) {
+    if (port >= MAX_PORTS || !installed.load(std::memory_order_relaxed))
+        return false;
+    AcquireSRWLockShared(&lock);
+    const bool owned = ports[port].connected && ports[port].is_gamepad;
+    ReleaseSRWLockShared(&lock);
+    return owned;
+}
 int bakugan_input_button_prompt_style() {
     return active_prompt_style.load(std::memory_order_relaxed);
+}
+
+void bakugan_input_update_battle_prompt_port(int port) {
+    if (!installed.load(std::memory_order_relaxed) || fixed_prompt_style)
+        return;
+    AcquireSRWLockExclusive(&lock);
+    const unsigned flip = cellGcm_flip_request_count();
+    prompt_turn.update_battle_port(port, flip);
+    refresh_prompt_style(flip);
+    ReleaseSRWLockExclusive(&lock);
+}
+
+void bakugan_input_update_duel_prompt_ports(int left, int right) {
+    if (!installed.load(std::memory_order_relaxed) || fixed_prompt_style)
+        return;
+    AcquireSRWLockExclusive(&lock);
+    const unsigned flip = cellGcm_flip_request_count();
+    prompt_turn.update_duel_ports(left, right, flip);
+    refresh_prompt_style(flip);
+    ReleaseSRWLockExclusive(&lock);
+}
+
+void bakugan_input_update_pause_prompts() {
+    if (!installed.load(std::memory_order_relaxed) || fixed_prompt_style)
+        return;
+    AcquireSRWLockExclusive(&lock);
+    const unsigned flip = cellGcm_flip_request_count();
+    prompt_turn.update_pause(flip);
+    refresh_prompt_style(flip);
+    ReleaseSRWLockExclusive(&lock);
 }
 
 int bakugan_input_pc_mouse_port() {

@@ -15,6 +15,14 @@ struct MotionPulse {
     uint64_t start = 0;
     bool held = false, active = false;
 };
+/* Raw physical motion sampled from a host gamepad in the same tick. It is
+ * mirrored into the keyboard/mouse pad so a title that binds the human player
+ * to that port still sees the controller's Sixaxis instead of ignoring it. */
+struct HostMotion {
+    bool valid = false;
+    std::array<float, 3> accel{0.0f, 9.80665f, 0.0f};
+    std::array<float, 3> gyro{0.0f, 0.0f, 0.0f};
+};
 // PS3 Sixaxis full-scale 1G range used by the game's sensor decoder (func_002E3374 / func_002E3930).
 constexpr float SIXAXIS_ONE_G_COUNTS = 113.0f;
 constexpr float SIXAXIS_YAW_COUNTS_PER_90DPS = 123.0f;
@@ -38,6 +46,20 @@ inline void scale_rumble_motors(uint16_t raw_lo, uint16_t raw_hi, int strength_p
     out_lo = static_cast<uint16_t>(std::clamp(std::lround(raw_lo * gain), 0l, 65535l));
     out_hi = static_cast<uint16_t>(
         std::clamp(std::lround(raw_hi * gain * SMALL_MOTOR_BALANCE), 0l, 65535l));
+}
+/* A title addresses motors per guest port. The keyboard/mouse player has no
+ * host motor, so a request for that port must fall back to the orphan levels
+ * instead of being dropped: the connected pads still vibrate. */
+inline void resolve_rumble_source(uint16_t own_lo, uint16_t own_hi,
+                                  uint16_t orphan_lo, uint16_t orphan_hi,
+                                  uint16_t &out_lo, uint16_t &out_hi) {
+    if (own_lo == 0 && own_hi == 0) {
+        out_lo = orphan_lo;
+        out_hi = orphan_hi;
+    } else {
+        out_lo = own_lo;
+        out_hi = own_hi;
+    }
 }
 inline uint8_t stick(float negative, float positive) {
     return (uint8_t)std::clamp(std::lround(128.f - 128.f * negative + 127.f * positive), 0l, 255l);
@@ -419,10 +441,16 @@ inline Report make_keyboard_mouse_report(const std::array<float, ACTION_COUNT> &
                                          float mouse_virt_x, float mouse_virt_y,
                                          const Config &config, float dt_sec, uint64_t now,
                                          SixaxisState &sixaxis, MotionPulse &pulse,
-                                         bool active = true) {
+                                         bool active = true,
+                                         const HostMotion &real = HostMotion{}) {
     auto out_values = values;
     float tilt_x = 0.0f, tilt_y = 0.0f;
     std::array<float, 3> a{0.0f, 9.80665f, 0.0f}, g{}, filt_a{0.0f, 9.80665f, 0.0f}, filt_g{};
+    const bool has_real = real.valid && finite_motion(real.accel, real.gyro);
+    if (has_real) {
+        a = real.accel;
+        g = real.gyro;
+    }
     if (active) {
         const float kb_tilt_x = out_values[R_RIGHT] - out_values[R_LEFT];
         const float kb_tilt_y = out_values[R_DOWN] - out_values[R_UP];
@@ -430,7 +458,7 @@ inline Report make_keyboard_mouse_report(const std::array<float, ACTION_COUNT> &
         const float my = std::isfinite(mouse_virt_y) ? mouse_virt_y : 0.0f;
         const float raw_tilt_x = std::clamp(kb_tilt_x + mx, -1.0f, 1.0f);
         const float raw_tilt_y = std::clamp(kb_tilt_y + my, -1.0f, 1.0f);
-        step_sixaxis(sixaxis, raw_tilt_x, raw_tilt_y, 0.0f, false, a, g,
+        step_sixaxis(sixaxis, raw_tilt_x, raw_tilt_y, 0.0f, has_real, a, g,
                      config, dt_sec, tilt_x, tilt_y, filt_a, filt_g);
         out_values[R_LEFT] = std::max(0.0f, -tilt_x);
         out_values[R_RIGHT] = std::max(0.0f, tilt_x);
@@ -443,7 +471,7 @@ inline Report make_keyboard_mouse_report(const std::array<float, ACTION_COUNT> &
         out_values[R_DOWN] = 0.0f;
     }
     const MotionMode kb_mode = config.motion == MotionMode::Sensors ? MotionMode::Auto : config.motion;
-    return make_report_with_tilt(out_values, tilt_x, tilt_y, kb_mode, false, filt_a, filt_g, now, pulse,
+    return make_report_with_tilt(out_values, tilt_x, tilt_y, kb_mode, has_real, filt_a, filt_g, now, pulse,
                                  false, config.gyro_sensitivity, active ? sixaxis.sensor_y_tilt : 0.0f);
 }
 inline Report make_report(const std::array<float, ACTION_COUNT> &values, MotionMode mode, bool real_motion,

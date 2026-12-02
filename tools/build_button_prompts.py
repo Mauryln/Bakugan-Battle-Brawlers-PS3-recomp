@@ -1,4 +1,4 @@
-"""Generate whitelisted 2D Xbox 360 and Nintendo Switch button prompt atlases for Bakugan."""
+"""Generate whitelisted 2D controller and keyboard/mouse prompt atlases for Bakugan."""
 from __future__ import annotations
 
 import argparse
@@ -20,6 +20,9 @@ U64_MASK = 0xFFFFFFFFFFFFFFFF
 SWITCH_FILL = (40, 42, 48, 255)
 SWITCH_RIM = (218, 222, 230, 255)
 WHITE = (255, 255, 255, 255)
+PC_FILL = (29, 39, 53, 255)
+PC_RIM = (185, 207, 229, 255)
+PC_ACCENT = (56, 199, 240, 255)
 
 STYLE_SPECS: dict[str, dict[str, tuple]] = {
     "xbox": {
@@ -54,6 +57,28 @@ STYLE_SPECS: dict[str, dict[str, tuple]] = {
         "pad": ("controller", "nintendo", False),
         "pad_glow": ("controller", "nintendo", True),
     },
+    "keyboard_mouse": {
+        "east": ("mouse", "right"),
+        "south": ("mouse", "left"),
+        "north": ("keycap", "E"),
+        "west": ("keycap", "Q"),
+        "select": ("keycap", "Bksp"),
+        "start": ("keycap", "Enter"),
+        "l1": ("keycap", "2"),
+        "r1": ("keycap", "1"),
+        "l2": ("keycap", "3"),
+        "r2": ("keycap", "Space"),
+        "l3": ("mouse", "scroll"),
+        "r3": ("keycap", "-"),
+        "move": ("mouse", "move"),
+        "dpad": ("wasd", ""),
+        "dpad_vertical": ("wasd", "WS"),
+        "dpad_horizontal": ("wasd", "AD"),
+        "dpad_right": ("wasd", "D"),
+        "dpad_left": ("wasd", "A"),
+        "pad": ("mouse_shake", False),
+        "pad_glow": ("mouse_shake", True),
+    },
 }
 
 
@@ -78,6 +103,19 @@ FONT_SLOTS: list[PatchSlot] = [
     PatchSlot((106, 32, 132, 50), "r2"),
     PatchSlot((140, 70, 167, 82), "l3_label"),
     PatchSlot((175, 70, 202, 82), "r3_label"),
+]
+
+# The PC style replaces the whole stick sprite and the four directional variants.
+PC_FONT_SLOTS = FONT_SLOTS[:-2] + [
+    PatchSlot((204, 2, 225, 27), "dpad"),
+    PatchSlot((1, 53, 22, 78), "dpad_vertical"),
+    PatchSlot((23, 53, 46, 78), "dpad_horizontal"),
+    PatchSlot((49, 53, 70, 78), "dpad_right"),
+    PatchSlot((74, 53, 95, 78), "dpad_left"),
+    PatchSlot((138, 31, 168, 57), "move"),
+    PatchSlot((172, 31, 202, 57), "move"),
+    PatchSlot((138, 70, 168, 99), "l3"),
+    PatchSlot((173, 70, 203, 99), "r3"),
 ]
 
 # Style-agnostic UV slot recipes across all spani/ UI GTF textures.
@@ -666,6 +704,37 @@ def render_controller(style: str, w: int, h: int, red_glow: bool = False) -> Ima
     return canvas.resize((w, h), Image.Resampling.LANCZOS)
 
 
+def draw_pc_key(draw: ImageDraw.ImageDraw, box: tuple, label: str, active: bool = False) -> None:
+    x0, y0, x1, y1 = box
+    w, h = x1 - x0, y1 - y0
+    unit = min(w, h)
+    rim = max(2, round(unit * 0.08))
+    draw.rounded_rectangle(box, radius=unit * 0.16, fill=PC_FILL,
+                           outline=PC_ACCENT if active else PC_RIM, width=rim)
+    if label:
+        draw_centered_text(draw, x0 + w * 0.5, y0 + h * 0.47, label,
+                           PC_ACCENT if active else WHITE, w * 0.86, h * 0.68, stroke_w=0)
+
+
+def draw_pc_mouse(draw: ImageDraw.ImageDraw, box: tuple, action: str = "") -> None:
+    x0, y0, x1, y1 = box
+    w, h = x1 - x0, y1 - y0
+    cx = (x0 + x1) * 0.5
+    split_y = y0 + h * 0.42
+    radius = min(w, h) * 0.42
+    rim = max(2, round(w * 0.08))
+    draw.rounded_rectangle(box, radius=radius, fill=PC_FILL)
+    if action in ("left", "right"):
+        button = (x0, y0, cx, split_y) if action == "left" else (cx, y0, x1, split_y)
+        draw.rounded_rectangle(button, radius=radius * 0.48, fill=PC_ACCENT)
+    draw.rounded_rectangle(box, radius=radius, outline=PC_RIM, width=rim)
+    draw.line((x0 + rim, split_y, x1 - rim, split_y), fill=PC_RIM, width=rim)
+    draw.line((cx, y0 + rim, cx, split_y), fill=PC_RIM, width=rim)
+    draw.rounded_rectangle((cx - w * 0.12, y0 + h * 0.11, cx + w * 0.12, y0 + h * 0.34),
+                           radius=w * 0.09, fill=PC_ACCENT if action == "scroll" else PC_FILL,
+                           outline=PC_RIM, width=max(2, rim // 2))
+
+
 def render_sprite(w: int, h: int, kind: tuple) -> Image.Image:
     shape = kind[0]
     if shape == "controller":
@@ -680,7 +749,50 @@ def render_sprite(w: int, h: int, kind: tuple) -> Image.Image:
     outer_pad = max(2, int(round(unit * 0.025)))
     txt_stroke = max(2, int(round(unit * 0.038)))
 
-    if shape == "circle":
+    if shape == "keycap":
+        pad_x = max(outer_pad, (sw - sh * 1.4) * 0.5) if len(kind[1]) == 1 else outer_pad
+        draw_pc_key(draw, (pad_x, outer_pad, sw - pad_x - 1, sh - outer_pad - 1), kind[1])
+    elif shape == "mouse":
+        action = kind[1]
+        mw = min(sw * 0.68, sh * 0.64)
+        mh = min(sh * 0.90, mw * 1.46)
+        cx, cy = sw * (0.38 if action == "scroll" else 0.50), sh * 0.50
+        draw_pc_mouse(draw, (cx - mw * 0.5, cy - mh * 0.5, cx + mw * 0.5, cy + mh * 0.5), action)
+        if action == "scroll":
+            ax = sw * 0.83
+            dx, dy = sw * 0.10, sh * 0.13
+            draw.polygon([(ax, cy - 2 * dy), (ax - dx, cy - dy), (ax + dx, cy - dy)], fill=WHITE)
+            draw.line((ax, cy - dy, ax, cy + dy), fill=WHITE, width=rim_w)
+            draw.polygon([(ax, cy + 2 * dy), (ax - dx, cy + dy), (ax + dx, cy + dy)], fill=WHITE)
+        elif action == "move":
+            cy += mh * 0.20
+            dx, dy = mw * 0.16, mh * 0.10
+            draw.polygon([(cx - 2 * dx, cy), (cx - dx, cy - dy), (cx - dx, cy + dy)], fill=WHITE)
+            draw.line((cx - dx, cy, cx + dx, cy), fill=WHITE, width=rim_w)
+            draw.polygon([(cx + 2 * dx, cy), (cx + dx, cy - dy), (cx + dx, cy + dy)], fill=WHITE)
+    elif shape == "wasd":
+        key_w, key_h = sw * 0.30, sh * 0.32
+        for label, x, y in (("W", 0.35, 0.16), ("A", 0.02, 0.51),
+                            ("S", 0.35, 0.51), ("D", 0.68, 0.51)):
+            x, y = x * sw, y * sh
+            draw_pc_key(draw, (x, y, x + key_w, y + key_h), label, label in kind[1])
+    elif shape == "mouse_shake":
+        cx, cy = sw * 0.5, sh * 0.5
+        mw = min(sw * 0.43, sh * 0.54)
+        mh = mw * 1.46
+        x0, y0, x1, y1 = cx - mw / 2, cy - mh / 2, cx + mw / 2, cy + mh / 2
+        if kind[1]:
+            outline = [(cx, y0), (x1, y0 + mh * 0.24), (x1, y1 - mh * 0.24),
+                       (cx, y1), (x0, y1 - mh * 0.24), (x0, y0 + mh * 0.24)]
+            apply_red_controller_glow(canvas, outline, sw, sh, mw, mh)
+        draw_pc_mouse(draw, (x0, y0, x1, y1))
+        for direction in (-1, 1):
+            for offset in (0.68, 0.91):
+                inner_x = cx + direction * mw * offset
+                tip_x = inner_x + direction * mw * 0.15
+                draw.line([(inner_x, cy - mh * 0.16), (tip_x, cy), (inner_x, cy + mh * 0.16)],
+                          fill=PC_ACCENT, width=max(3, round(mw * 0.07)), joint="curve")
+    elif shape == "circle":
         _, label, fill_col, rim_col, txt_col = kind
         d = min(sw, sh) - 2 * outer_pad
         x0 = (sw - d) * 0.5
@@ -827,6 +939,8 @@ def render_sprite(w: int, h: int, kind: tuple) -> Image.Image:
 def apply_patch_slots(base_atlas: Image.Image, slots: list[PatchSlot], style: str) -> Image.Image:
     out = base_atlas.copy()
     specs = STYLE_SPECS[style]
+    if slots is FONT_SLOTS and style == "keyboard_mouse":
+        slots = PC_FONT_SLOTS
     for item in slots:
         x0, y0, x1, y1 = item.box
         w, h = x1 - x0, y1 - y0
@@ -852,8 +966,49 @@ def apply_patch_slots(base_atlas: Image.Image, slots: list[PatchSlot], style: st
 
 def selected_styles(styles_arg: str) -> tuple[str, ...]:
     if styles_arg == "all":
-        return ("xbox", "nintendo")
+        return tuple(STYLE_SPECS)
     return (styles_arg,)
+
+
+def write_duel_font_atlases(font: Image.Image, tex_hash: str, out_dir: Path) -> int:
+    # Style numbers match rsx_button_prompt_style. Shared glyphs list the left
+    # player's input first so the two icons follow the HUD's portrait order.
+    names = ("playstation", "xbox", "nintendo", "keyboard_mouse")
+    atlases = [font] + [apply_patch_slots(font, FONT_SLOTS, name) for name in names[1:]]
+    slots = [slot for slot in PC_FONT_SLOTS if slot.slot not in ("move", "l3", "r3")]
+    count = 0
+    for left, left_atlas in enumerate(atlases):
+        for right, right_atlas in enumerate(atlases):
+            if left == right:
+                continue
+            mixed = left_atlas.copy()
+            for slot in slots:
+                x0, y0, x1, y1 = slot.box
+                w, h = x1 - x0, y1 - y0
+                icons = (left_atlas.crop(slot.box), right_atlas.crop(slot.box))
+                if icons[0].tobytes() == icons[1].tobytes():
+                    continue
+                mixed.paste((0, 0, 0, 0), slot.box)
+                for side, icon in enumerate(icons):
+                    name = names[(left, right)[side]]
+                    spec = STYLE_SPECS.get(name, {}).get(slot.slot)
+                    half_width = (w - 2) // 2
+                    if spec and spec[0] == "circle":
+                        # Use the full half-cell for the letter at the shared legend's small size.
+                        icon = render_sprite(half_width, min(h - 2, half_width + 4), ("keycap", spec[1]))
+                    else:
+                        bounds = icon.getchannel("A").getbbox()
+                        if not bounds:
+                            continue
+                        icon = icon.crop(bounds)
+                        icon.thumbnail((half_width, h - 2), Image.Resampling.LANCZOS)
+                    mixed.alpha_composite(icon, (x0 + side * (w // 2) + (w // 2 - icon.width) // 2,
+                                                 y0 + (h - icon.height) // 2))
+            directory = out_dir / "duel" / f"{left}-{right}"
+            directory.mkdir(parents=True, exist_ok=True)
+            mixed.save(directory / f"{tex_hash}.png", format="PNG")
+            count += 1
+    return count
 
 
 def build_from_disc(game_dir: Path, out_dir: Path, styles: tuple[str, ...]) -> int:
@@ -882,6 +1037,7 @@ def build_from_disc(game_dir: Path, out_dir: Path, styles: tuple[str, ...]) -> i
     font_hash, font_img = extract_font_atlas_from_disc(game_dir, entries)
     for style in styles:
         emit(style, font_hash, apply_patch_slots(font_img, FONT_SLOTS, style), f"font/font.bin {font_hash}")
+    written_count += write_duel_font_atlases(font_img, font_hash, out_dir)
 
     spani_entries = [e for e in entries if e.name.rsplit("/", 1)[0] in TARGET_SPANI_FOLDERS]
     with arc_path.open("rb") as arc_file:
@@ -931,6 +1087,8 @@ def process_dump_dir(dump_dir: Path, out_dir: Path, styles: tuple[str, ...]) -> 
 
         if slots is not None:
             base = Image.open(path).convert("RGBA")
+            if h == FONT_ATLAS_HASH:
+                generated += write_duel_font_atlases(base, h, out_dir)
             for style in styles:
                 dst_dir = out_dir / style
                 dst_dir.mkdir(parents=True, exist_ok=True)
@@ -961,7 +1119,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--styles",
-        choices=("xbox", "nintendo", "all"),
+        choices=(*STYLE_SPECS, "all"),
         default="all",
         help="Button prompt styles to generate (default: all)",
     )

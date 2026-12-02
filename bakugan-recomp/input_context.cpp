@@ -183,6 +183,24 @@ int WheelPulse::step(int notches, uint64_t now_ms) {
     return 0;
 }
 
+bool shape_radial_gamepad_stick(uint16_t raw_x, uint16_t raw_y, float deadzone,
+                                float &x, float &y) {
+    if (raw_x > 255 || raw_y > 255 || !std::isfinite(deadzone) || deadzone < 0.0f || deadzone >= 1.0f)
+        return false;
+
+    // The title decodes both stick axes in reverse. Both midpoint bytes
+    // represent neutral, including 128 from the host provider.
+    const float dx = raw_x == 128 ? 0.0f : (127.0f - raw_x) / 127.0f;
+    const float dy = raw_y == 128 ? 0.0f : (127.0f - raw_y) / 127.0f;
+    const float radius = std::hypot(dx, dy);
+    const float scale = radius > deadzone
+        ? (std::min(radius, 1.0f) - deadzone) / ((1.0f - deadzone) * radius)
+        : 0.0f;
+    x = dx * scale;
+    y = dy * scale;
+    return true;
+}
+
 int pick_bakugan_slot(float x, float y, int count) {
     if (count <= 0)
         return -1;
@@ -343,7 +361,7 @@ void apply_pc_scheme(GameInputContext context, const PcRawInput &in, PcSchemeOut
     if (in.lmb) raise(out.values, CROSS);
     if (in.rmb || in.esc) raise(out.values, CIRCLE);
     if (in.wheel != 0) raise(out.values, L3);
-    if (in.mmb || in.space) raise(out.values, R2);
+    if (in.space) raise(out.values, R2);
     if (in.up) raise(out.values, UP);
     if (in.down) raise(out.values, DOWN);
     if (in.left) raise(out.values, LEFT);
@@ -368,7 +386,50 @@ void apply_pc_scheme(GameInputContext context, const PcRawInput &in, PcSchemeOut
     out.look_with_mouse = !absolute;
 }
 
-PortAssignment assign_player_ports(InputMode mode, int physical_gamepads,
+void ButtonPromptTurn::update_battle_port(int port, unsigned flip) {
+    battle_port_ = (port >= 0 && port < kMaxPlayerPorts) ? port : -1;
+    battle_flip_ = flip;
+}
+
+void ButtonPromptTurn::update_pause(unsigned flip) {
+    pause_flip_ = flip;
+}
+
+void ButtonPromptTurn::update_duel_ports(int left, int right, unsigned flip) {
+    duel_ports_ = {left, right};
+    duel_flip_ = flip;
+}
+
+bool ButtonPromptTurn::pause_open(unsigned flip) const {
+    // The pause task may run before or after the battle task in a frame.
+    return pause_flip_ && flip - *pause_flip_ <= 1;
+}
+
+ButtonPromptStyle ButtonPromptTurn::detected_style(unsigned flip, const PortPromptStyles &styles,
+                                                  bool menu_open) const {
+    if (!menu_open && !pause_open(flip) && battle_port_ >= 0 && flip - battle_flip_ <= 12) {
+        if (const auto &style = styles[battle_port_])
+            return *style;
+    }
+    return styles[0].value_or(ButtonPromptStyle::PlayStation);
+}
+
+std::optional<std::array<ButtonPromptStyle, 2>> ButtonPromptTurn::duel_styles(
+    unsigned flip, const PortPromptStyles &styles, bool menu_open) const {
+    if (menu_open || pause_open(flip) || flip - duel_flip_ > 2)
+        return std::nullopt;
+    const auto style_at = [&](int port) -> std::optional<ButtonPromptStyle> {
+        return port >= 0 && port < kMaxPlayerPorts ? styles[port] : std::nullopt;
+    };
+    const auto left = style_at(duel_ports_[0]);
+    const auto right = style_at(duel_ports_[1]);
+    if (!left && !right)
+        return std::nullopt;
+    const auto human_style = left ? *left : *right;
+    return std::array{left.value_or(human_style), right.value_or(human_style)};
+}
+
+PortAssignment assign_player_ports(InputMode mode, int physical_gamepads, bool pc_controls,
                                    bool mouse_script_active) {
     PortAssignment out;
     const bool allow_keyboard = (mode == InputMode::Auto || mode == InputMode::KeyboardMouse);
@@ -383,7 +444,8 @@ PortAssignment assign_player_ports(InputMode mode, int physical_gamepads,
     for (int i = 0; i < pads; ++i)
         out.gamepad_index[i] = i;
     out.gamepad_count = pads;
-    if (allow_keyboard && pads < kMaxPlayerPorts) {
+    // Keep the editable keyboard fallback when no physical pad is available.
+    if (allow_keyboard && (pc_controls || pads == 0) && pads < kMaxPlayerPorts) {
         out.keyboard_port = pads;
         out.count = pads + 1;
     } else {

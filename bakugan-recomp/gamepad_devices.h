@@ -10,7 +10,7 @@ struct Device {
     SDL_Gamepad *handle = nullptr;
     SDL_GamepadType type = SDL_GAMEPAD_TYPE_UNKNOWN;
     std::string name, guid, serial;
-    bool gyro = false, accel = false, sensors_enabled = false;
+    bool gyro = false, accel = false, sensors_enabled = false, rumble = false;
 };
 class Gamepads {
     bool initialized = false;

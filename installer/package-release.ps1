@@ -18,9 +18,11 @@ if (-not (Test-Path -LiteralPath $controllerImage -PathType Leaf)) {
 }
 $xboxPromptAtlas = Join-Path $rel 'payload\assets\button_prompts\xbox\a748b20fa470925a.png'
 $nintendoPromptAtlas = Join-Path $rel 'payload\assets\button_prompts\nintendo\a748b20fa470925a.png'
+$keyboardMousePromptAtlas = Join-Path $rel 'payload\assets\button_prompts\keyboard_mouse\a748b20fa470925a.png'
 if (-not (Test-Path -LiteralPath $xboxPromptAtlas -PathType Leaf) -or
-    -not (Test-Path -LiteralPath $nintendoPromptAtlas -PathType Leaf)) {
-    throw "Faltan los atlas button_prompts (xbox/nintendo) en el paquete: $(Join-Path $rel 'payload\assets\button_prompts')"
+    -not (Test-Path -LiteralPath $nintendoPromptAtlas -PathType Leaf) -or
+    -not (Test-Path -LiteralPath $keyboardMousePromptAtlas -PathType Leaf)) {
+    throw "Faltan atlas en el paquete: $(Join-Path $rel 'payload\assets\button_prompts')"
 }
 Copy-Item (Join-Path $PSScriptRoot 'README.txt') (Join-Path $rel 'README.txt') -Force
 Copy-Item (Join-Path $root "docs\RELEASE_$version.md") (Join-Path $rel 'RELEASE_NOTES.md') -Force
