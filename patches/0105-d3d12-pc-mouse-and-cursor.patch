@@ -1,0 +1,182 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -1139,9 +1139,59 @@
+     fprintf(stderr, "[WINDOW] F11 mode=%s\n", display_mode_name());
+ }
+ 
++/* Host-side mouse wheel accumulator and OS cursor visibility. These are read by
++ * the port's input bridge (Bakugan PC control scheme); they are not part of the
++ * guest ABI. */
++static volatile LONG s_host_mouse_wheel;
++static volatile LONG s_host_cursor_visible = 1;
++#define WM_APP_REFRESH_CURSOR (WM_APP + 1)
++
++int rsx_d3d12_backend_take_mouse_wheel(void)
++{
++    return (int)InterlockedExchange(&s_host_mouse_wheel, 0);
++}
++
++void rsx_d3d12_backend_set_cursor_visible(int visible)
++{
++    if (InterlockedExchange(&s_host_cursor_visible, visible ? 1 : 0) == (visible ? 1 : 0))
++        return;
++    /* Refresh a stationary cursor on the window thread. The cursor may have
++     * left the client by the time the posted message is processed. */
++    if (s_d3d.hwnd)
++        PostMessageA(s_d3d.hwnd, WM_APP_REFRESH_CURSOR, 0, 0);
++}
++
++int rsx_d3d12_backend_content_rect(int* x, int* y, int* width, int* height)
++{
++    RECT client = {0};
++    POINT origin = {0, 0};
++    if (!s_d3d.hwnd || !GetClientRect(s_d3d.hwnd, &client))
++        return 0;
++    const LONG client_w = client.right - client.left;
++    const LONG client_h = client.bottom - client.top;
++    if (client_w <= 0 || client_h <= 0 || !ClientToScreen(s_d3d.hwnd, &origin))
++        return 0;
++    const rsx_d3d12_output_rect fit = rsx_d3d12_fit_16_9((u32)client_w, (u32)client_h);
++    if (x) *x = origin.x + (int)fit.x;
++    if (y) *y = origin.y + (int)fit.y;
++    if (width) *width = (int)fit.width;
++    if (height) *height = (int)fit.height;
++    return 1;
++}
++
+ static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+ {
+-    static int s_exit_prompt = 0;
++    if (msg == WM_APP_REFRESH_CURSOR) {
++        RECT client;
++        POINT pt;
++        if (GetForegroundWindow() != hwnd || !GetCursorPos(&pt) ||
++            WindowFromPoint(pt) != hwnd || !ScreenToClient(hwnd, &pt) ||
++            !GetClientRect(hwnd, &client) || !PtInRect(&client, pt))
++            return 0;
++        msg = WM_SETCURSOR;
++        wp = (WPARAM)hwnd;
++        lp = MAKELPARAM(HTCLIENT, WM_MOUSEMOVE);
++    }
+ 
+     if (msg == WM_KEYDOWN && (wp == VK_F11 || wp == VK_F12)) {
+         if (!(lp & (1LL << 30))) {
+@@ -1193,27 +1243,29 @@
+             fill_monitor(hwnd);
+         }
+         return 0;
+-    case WM_SETCURSOR:
+-        if (LOWORD(lp) == HTCLIENT && !s_exit_prompt && GetForegroundWindow() == hwnd) {
+-            SetCursor(NULL);
+-            return TRUE;
++    case WM_SETCURSOR: {
++        if (LOWORD(lp) == HTCLIENT && GetForegroundWindow() == hwnd &&
++            !InterlockedCompareExchange(&s_host_cursor_visible, 0, 0)) {
++            POINT pt;
++            int x, y, w, h;
++            if (GetCursorPos(&pt) && rsx_d3d12_backend_content_rect(&x, &y, &w, &h) &&
++                pt.x >= x && pt.x < x + w && pt.y >= y && pt.y < y + h) {
++                SetCursor(NULL);
++                return TRUE;
++            }
+         }
+         break;
++    }
+     case WM_KEYDOWN:
+-        if (wp == VK_ESCAPE && !(lp & (1LL << 30)) && !s_exit_prompt) {
+-            int spanish = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_SPANISH;
+-            s_exit_prompt = 1;
+-            int choice = MessageBoxW(
+-                hwnd,
+-                spanish ? L"¿Salir de Bakugan: Battle Brawlers?\nSe perderá el progreso no guardado."
+-                        : L"Exit Bakugan: Battle Brawlers?\nUnsaved progress will be lost.",
+-                L"Bakugan: Battle Brawlers",
+-                MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND);
+-            s_exit_prompt = 0;
+-            if (choice == IDYES) {
+-                s_d3d.window_closed = 1;
+-            }
++        /* Esc maps to Back/Skip in the game. Alt+F4 and WM_CLOSE close the
++         * window. */
+         return 0;
++    case WM_MOUSEWHEEL: {
++        const short notches = (short)HIWORD(wp);
++        if (notches)
++            InterlockedExchangeAdd(&s_host_mouse_wheel, notches);
++        return 0;
++    }
+     }
+     return DefWindowProcA(hwnd, msg, wp, lp);
+ }
+@@ -6776,6 +6828,7 @@
+ static SRWLOCK s_video_lock = SRWLOCK_INIT;
+ static u8* s_video_pixels;
+ static u32 s_video_width, s_video_height;
++static volatile LONG s_video_active = 0;
+ static ID3D12Resource* s_video_upload[FRAME_COUNT];
+ static ID3D12Resource* s_guest_fb_upload[FRAME_COUNT];
+ 
+@@ -6784,6 +6837,7 @@
+     AcquireSRWLockExclusive(&s_video_lock);
+     if (!pixels || !width || !height || width > 8192 || height > 8192) {
+         s_video_width = s_video_height = 0;
++        InterlockedExchange(&s_video_active, 0);
+     } else {
+         size_t size = (size_t)width * height * 4;
+         u8* copy = (u8*)realloc(s_video_pixels, size);
+@@ -6791,9 +6845,15 @@
+             s_video_pixels = copy;
+             memcpy(copy, pixels, size);
+             s_video_width = width; s_video_height = height;
++            InterlockedExchange(&s_video_active, 1);
+         }
+     }
+     ReleaseSRWLockExclusive(&s_video_lock);
++}
++
++int rsx_d3d12_backend_video_active(void)
++{
++    return InterlockedCompareExchange(&s_video_active, 0, 0) != 0 ? 1 : 0;
+ }
+ 
+ /* Native media presentation is independent of the guest's offscreen resolve.
+@@ -12100,6 +12160,7 @@
+ void rsx_d3d12_backend_present(void) {}
+ void rsx_d3d12_backend_video_frame(const u8* pixels, u32 width, u32 height)
+ { (void)pixels; (void)width; (void)height; }
++int rsx_d3d12_backend_video_active(void) { return 0; }
+ void rsx_d3d12_backend_alias_resolve(u32 dst_off, u32 src_off)
+ { (void)dst_off; (void)src_off; }
+ void rsx_d3d12_backend_depth_resolve_tile(u32 dst, u32 src, u32 w, u32 h, u32 cols)
+diff --git a/libs/video/rsx_d3d12_backend.h b/libs/video/rsx_d3d12_backend.h
+--- a/libs/video/rsx_d3d12_backend.h
++++ b/libs/video/rsx_d3d12_backend.h
+@@ -57,6 +57,18 @@
+     rect.y = (height - rect.height) / 2;
+     return rect;
+ }
++
++/* Host input glue for ports that drive the guest pad from a mouse/keyboard.
++ * Each call is safe from any thread and returns 0 when the window is gone. */
++
++/* Mouse wheel notches accumulated since the previous call (positive = up). */
++int rsx_d3d12_backend_take_mouse_wheel(void);
++
++/* Presented 16:9 content rect inside the window, in screen pixels. */
++int rsx_d3d12_backend_content_rect(int* x, int* y, int* width, int* height);
++
++/* Show the OS cursor over the client area (absolute pointer mode). */
++void rsx_d3d12_backend_set_cursor_visible(int visible);
+ 
+ /* Optional host output pass, registered before backend init. Guest render
+  * dimensions stay unchanged. Resources enter/leave record in COMMON state;
+@@ -161,6 +173,8 @@
+ /* Optional native media plane, BGRA8 top-down. NULL disables it. The backend
+  * owns a copy; callers may release their frame as soon as this returns. */
+ void rsx_d3d12_backend_video_frame(const u8* pixels, u32 width, u32 height);
++/* Non-zero while the native video plane is overwriting the RSX backbuffer. */
++int rsx_d3d12_backend_video_active(void);
+ 
+ /* Button prompt style for whitelisted 2D UI atlas replacement and host overlay. */
+ typedef enum rsx_button_prompt_style {
