@@ -249,6 +249,9 @@ bool load(Config &c, const std::wstring &path, std::wstring *error) {
                         {L"auto", L"en", L"fr", L"es", L"de", L"it", L"nl", L"sv"}, c.language);
     c.ui_language = choose(get(L"Player", L"LauncherLanguage", c.ui_language, path),
                            {L"auto", L"en", L"es"}, c.ui_language);
+    /* Hidden Bakugan in the store are part of the base experience in this
+     * port: the setting is no longer user-configurable and always stays on. */
+    c.unlock_hidden_bakugan = true;
     std::wstring sharp_raw = lower_ws(first_set(L"Sharpness", L"fsr_sharpness", L"0.6"));
     if (sharp_raw == L"low")
         c.sharpness = 1.2f;
@@ -343,6 +346,7 @@ bool save(const Config &c, const std::wstring &path, std::wstring *error) {
     put(L"Player", L"Version", L"1");
     put(L"Player", L"Language", c.language);
     put(L"Player", L"LauncherLanguage", c.ui_language);
+    put(L"Player", L"unlock_hidden_bakugan", L"on");
     put(L"Graphics", L"Output", c.output);
     put(L"Graphics", L"FPS", L"" PS3_DEFAULT_FPS_CAP);
     put(L"Graphics", L"display_mode", c.display_mode);
@@ -428,6 +432,11 @@ int resolve_vibration_strength(const Config &c) {
     return fallback;
 }
 
+bool resolve_unlock_hidden_bakugan(const Config &) {
+    /* Hidden Bakugan and store slots are always available. */
+    return true;
+}
+
 std::wstring normalize_button_prompts(const std::wstring &value, const std::wstring &fallback) {
     std::wstring lowered = value;
     for (auto &ch : lowered)
@@ -495,6 +504,7 @@ void apply_environment(const Config &c, const std::wstring &path) {
     env(L"PS3_WINDOW_MODE", c.display_mode);
     env(L"PS3_WINDOW_MONITOR", L"primary");
     env(L"PS3_LANG", c.language == L"auto" ? L"" : c.language);
+    env(L"PS3_UNLOCK_HIDDEN_BAKUGAN", L"on");
     env(L"PS3_VERBOSE", L"0");
     const wchar_t *probes[] = {L"PAD_RECORD",    L"PAD_REPLAY",      L"PAD_FILE",
                                L"PAD_AUTOPRESS", L"PAD_SCRIPT",      L"PAD_STICK",

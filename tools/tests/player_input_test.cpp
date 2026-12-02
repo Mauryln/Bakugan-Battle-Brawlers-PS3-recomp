@@ -4,6 +4,9 @@
 #include "fps_cap.h"
 #include "savedata_gdi_cache.h"
 #include "player_config.h"
+#include "d00_overlay.h"
+#include "store_patch.h"
+#include "portrait_patch.h"
 #include "gamepad_devices.h"
 #include "input_model.h"
 #include "input_context.h"
@@ -11,7 +14,9 @@
 #include <fstream>
 #include <cstdio>
 #include <cmath>
+#include <cstring>
 #include <limits>
+#include <vector>
 
 static int failures = 0;
 #define CHECK(x)                                                                                             \
@@ -1301,6 +1306,499 @@ int main() {
         CHECK(load(rl_loaded, resolved, &rl_err) && rl_loaded.output == L"1440p");
         SetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", nullptr);
         std::filesystem::remove_all(rl_dir);
+    }
+
+    {
+        ButtonPromptTurn turn;
+        PortPromptStyles styles;
+        using Style = ButtonPromptStyle;
+        CHECK(turn.detected_style(0, styles, false) == Style::PlayStation);
+
+        styles[0] = Style::KeyboardMouse;
+        CHECK(turn.detected_style(0, styles, false) == Style::KeyboardMouse);
+        styles = {Style::Nintendo, Style::KeyboardMouse};
+        CHECK(turn.detected_style(1, styles, false) == Style::Nintendo);
+        styles = {Style::KeyboardMouse};
+        CHECK(turn.detected_style(2, styles, false) == Style::KeyboardMouse);
+
+        styles = {Style::Nintendo, Style::PlayStation, Style::KeyboardMouse};
+        turn.update_battle_port(0, 10);
+        CHECK(turn.detected_style(10, styles, false) == Style::Nintendo);
+        turn.update_battle_port(1, 20);
+        CHECK(turn.detected_style(20, styles, false) == Style::PlayStation);
+        turn.update_battle_port(2, 30);
+        CHECK(turn.detected_style(30, styles, false) == Style::KeyboardMouse);
+        CHECK(turn.detected_style(30, styles, true) == Style::Nintendo);
+
+        turn.update_pause(31);
+        turn.update_battle_port(2, 31);
+        CHECK(turn.detected_style(31, styles, false) == Style::Nintendo);
+        CHECK(turn.detected_style(33, styles, false) == Style::KeyboardMouse);
+        CHECK(turn.detected_style(44, styles, false) == Style::Nintendo);
+        turn.update_battle_port(-1, 45);
+        CHECK(turn.detected_style(45, styles, false) == Style::Nintendo);
+
+        turn.update_battle_port(2, 46);
+        styles[2].reset();
+        CHECK(turn.detected_style(46, styles, false) == Style::Nintendo);
+        CHECK(resolve_prompt_style(L"xbox", turn.detected_style(46, styles, false)) == Style::Xbox);
+
+        styles = {Style::PlayStation, Style::Nintendo, Style::KeyboardMouse};
+        CHECK(!turn.duel_styles(50, styles, false));
+        turn.update_duel_ports(1, 2, 50);
+        const auto forward = turn.duel_styles(50, styles, false);
+        CHECK(forward && (*forward)[0] == Style::Nintendo && (*forward)[1] == Style::KeyboardMouse);
+        CHECK(!turn.duel_styles(50, styles, true));
+        CHECK(!turn.duel_styles(53, styles, false));
+        turn.update_duel_ports(2, 1, 54);
+        const auto reversed = turn.duel_styles(54, styles, false);
+        CHECK(reversed && (*reversed)[0] == Style::KeyboardMouse && (*reversed)[1] == Style::Nintendo);
+        turn.update_pause(54);
+        CHECK(!turn.duel_styles(54, styles, false));
+        turn.update_duel_ports(2, -1, 56);
+        const auto single_human = turn.duel_styles(56, styles, false);
+        CHECK(single_human && (*single_human)[0] == Style::KeyboardMouse &&
+              (*single_human)[1] == Style::KeyboardMouse);
+    }
+
+    /* --- unlock_hidden_bakugan config + store patch tests ----------------- */
+    {
+        Config uc = defaults();
+        CHECK(uc.unlock_hidden_bakugan);
+        uc.unlock_hidden_bakugan = false;
+        CHECK(!has_input_overrides(uc));
+
+        auto unlock_ini = std::filesystem::temp_directory_path() / L"bakugan-unlock-hidden-test.ini";
+        std::filesystem::remove(unlock_ini);
+        std::wstring uerr;
+        CHECK(save(uc, unlock_ini.wstring(), &uerr));
+        wchar_t ini_val[16];
+        CHECK(GetPrivateProfileStringW(L"Player", L"unlock_hidden_bakugan", L"", ini_val, 16, unlock_ini.c_str()) &&
+              std::wstring(ini_val) == L"on");
+        Config uloaded;
+        CHECK(load(uloaded, unlock_ini.wstring(), &uerr) && uloaded.unlock_hidden_bakugan);
+
+        CHECK(WritePrivateProfileStringW(L"Player", L"unlock_hidden_bakugan", L"0", unlock_ini.c_str()));
+        CHECK(load(uloaded, unlock_ini.wstring(), &uerr) && uloaded.unlock_hidden_bakugan);
+        CHECK(WritePrivateProfileStringW(L"Player", L"unlock_hidden_bakugan", L"bogus", unlock_ini.c_str()));
+        CHECK(load(uloaded, unlock_ini.wstring(), &uerr) && uloaded.unlock_hidden_bakugan);
+
+        uloaded.unlock_hidden_bakugan = false;
+        SetEnvironmentVariableW(L"PS3_UNLOCK_HIDDEN_BAKUGAN", nullptr);
+        CHECK(resolve_unlock_hidden_bakugan(uloaded));
+        SetEnvironmentVariableW(L"PS3_UNLOCK_HIDDEN_BAKUGAN", L"on");
+        CHECK(resolve_unlock_hidden_bakugan(uloaded));
+        SetEnvironmentVariableW(L"PS3_UNLOCK_HIDDEN_BAKUGAN", L"0");
+        CHECK(resolve_unlock_hidden_bakugan(uloaded));
+        SetEnvironmentVariableW(L"PS3_UNLOCK_HIDDEN_BAKUGAN", L"invalid");
+        CHECK(resolve_unlock_hidden_bakugan(uloaded));
+        SetEnvironmentVariableW(L"PS3_UNLOCK_HIDDEN_BAKUGAN", nullptr);
+
+        wchar_t env_val[32];
+        apply_environment(uloaded, unlock_ini.wstring());
+        CHECK(GetEnvironmentVariableW(L"PS3_UNLOCK_HIDDEN_BAKUGAN", env_val, 32) &&
+              std::wstring(env_val) == L"on");
+        uloaded.unlock_hidden_bakugan = true;
+        apply_environment(uloaded, unlock_ini.wstring());
+        CHECK(GetEnvironmentVariableW(L"PS3_UNLOCK_HIDDEN_BAKUGAN", env_val, 32) &&
+              std::wstring(env_val) == L"on");
+
+        SetEnvironmentVariableW(L"PS3_UNLOCK_HIDDEN_BAKUGAN", nullptr);
+        std::filesystem::remove(unlock_ini);
+
+        auto write_bytes = [](std::vector<uint8_t> &buf, uint32_t va, std::initializer_list<uint8_t> bytes) {
+            std::copy(bytes.begin(), bytes.end(), buf.begin() + va);
+        };
+        auto write_be32_list = [](std::vector<uint8_t> &buf, uint32_t va, std::initializer_list<uint32_t> vals) {
+            size_t off = va;
+            for (uint32_t v : vals) {
+                bakugan::detail::write_be32(buf.data() + off, v);
+                off += 4;
+            }
+        };
+        auto make_vanilla_vm = [&]() {
+            std::vector<uint8_t> mem(0x682000u, 0u);
+            write_bytes(mem, bakugan::kStoreTerrorclawVa,
+                        {0x00, 0x00, 0x00, 0x32, 0x00, 0x00, 0x2E, 0xE0, 0x00, 0x00,
+                         0x01, 0x0E, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x0C});
+            write_bytes(mem, bakugan::kStoreManionVa,
+                        {0x00, 0x00, 0x00, 0x38, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                         0x00, 0xE6, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0F});
+            write_bytes(mem, bakugan::kStoreRavenoidVa,
+                        {0x00, 0x00, 0x00, 0x3A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                         0x00, 0xFA, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10});
+            write_bytes(mem, bakugan::kStoreWariusVa,
+                        {0x00, 0x00, 0x00, 0x3C, 0x00, 0x00, 0x13, 0x88, 0x00, 0x00,
+                         0x00, 0xFA, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11});
+            // Duplicate Warius #2 (idx 38 at 0x624C18) must remain untouched.
+            write_bytes(mem, 0x624C18u,
+                        {0x00, 0x00, 0x00, 0x3C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                         0x00, 0xFA, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11});
+            write_be32_list(mem, bakugan::kModelManionRowVa, {655u, 655u, 655u, 661u, 655u, 667u});
+            write_be32_list(mem, bakugan::kUnlockRule3Va, {1u, 1u, 0xFFFFFFFFu, 0u, 0u, bakugan::kUnlockPair3Va, 1u});
+            write_be32_list(mem, bakugan::kUnlockRule4Va, {1u, 1u, 1u, 0u, 0u, bakugan::kUnlockPair4Va, 1u});
+            write_be32_list(mem, bakugan::kUnlockRule6Va, {1u, 2u, 0xFFFFFFFFu, 0u, 0u, bakugan::kUnlockPair6Va, 1u});
+            write_be32_list(mem, bakugan::kUnlockPair3Va, {0u, 3u});
+            write_be32_list(mem, bakugan::kUnlockPair4Va, {0u, 3u});
+            write_be32_list(mem, bakugan::kUnlockPair6Va, {0u, 3u});
+            return mem;
+        };
+
+        auto vm = make_vanilla_vm();
+        const std::vector<uint8_t> vanilla_dup(vm.begin() + 0x624C18u, vm.begin() + 0x624C18u + 20u);
+        CHECK(!bakugan::apply_hidden_bakugan_store_patch(nullptr, vm.size()));
+        CHECK(!bakugan::apply_hidden_bakugan_store_patch(vm.data(), bakugan::kStorePatchMinVmSize - 1u));
+        CHECK(bakugan::apply_hidden_bakugan_store_patch(vm.data(), vm.size()));
+
+        CHECK(vm[bakugan::kStoreTerrorclawVa + 17] == 1u);
+        CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kStoreManionVa + 4) == 5000u);
+        const uint8_t expected_manion_avail[6] = {0u, 1u, 1u, 1u, 1u, 1u};
+        CHECK(std::memcmp(vm.data() + bakugan::kStoreManionVa + 12, expected_manion_avail, 6) == 0);
+        CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kModelManionRowVa + 4) == 5391u);
+        CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kModelManionRowVa + 16) == 5385u);
+
+        CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kStoreRavenoidVa + 4) == 5000u);
+        const uint8_t expected_ravenoid_avail[6] = {1u, 0u, 0u, 1u, 0u, 1u};
+        CHECK(std::memcmp(vm.data() + bakugan::kStoreRavenoidVa + 12, expected_ravenoid_avail, 6) == 0);
+
+        CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kStoreWariusVa + 4) == 5000u);
+        const uint8_t expected_warius_avail[6] = {1u, 1u, 0u, 0u, 1u, 0u};
+        CHECK(std::memcmp(vm.data() + bakugan::kStoreWariusVa + 12, expected_warius_avail, 6) == 0);
+
+        CHECK(std::memcmp(vm.data() + 0x624C18u, vanilla_dup.data(), 20u) == 0);
+
+        CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kUnlockRule3Va) == 0u);
+        CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kUnlockPair3Va) == 31u);
+        CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kUnlockPair3Va + 4) == 0u);
+        CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kUnlockRule4Va) == 0u);
+        CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kUnlockPair4Va) == 32u);
+        CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kUnlockPair4Va + 4) == 0u);
+        CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kUnlockRule6Va) == 0u);
+        CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kUnlockPair6Va) == 33u);
+        CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kUnlockPair6Va + 4) == 0u);
+
+        // Re-running on an already patched buffer must be rejected.
+        CHECK(!bakugan::apply_hidden_bakugan_store_patch(vm.data(), vm.size()));
+
+        // A single-byte signature mismatch must abort without mutating any byte.
+        auto mismatched = make_vanilla_vm();
+        mismatched[bakugan::kStoreRavenoidVa + 3] = 0x99u;
+        const std::vector<uint8_t> before = mismatched;
+        CHECK(!bakugan::apply_hidden_bakugan_store_patch(mismatched.data(), mismatched.size()));
+        CHECK(mismatched == before);
+    }
+
+    // Runtime DXT5 portrait recoloring for Manion WA/DA and Terrorclaw WI
+    {
+        auto rgb565 = [](uint8_t r5, uint8_t g6, uint8_t b5) -> uint16_t {
+            return static_cast<uint16_t>((static_cast<uint16_t>(r5) << 11) |
+                                         (static_cast<uint16_t>(g6) << 5) |
+                                         static_cast<uint16_t>(b5));
+        };
+        auto unpack_rgb = [](uint16_t c, int &r, int &g, int &b) {
+            r = ((c >> 11) & 31) * 255 / 31;
+            g = ((c >> 5) & 63) * 255 / 63;
+            b = (c & 31) * 255 / 31;
+        };
+
+        // 1. DXT5 recolor preserves alpha (bytes 0..7) and indices (bytes 12..15), remaps c0/c1.
+        auto make_block = [&](uint16_t c0, uint16_t c1) {
+            std::array<uint8_t, 16> blk = {0xFF, 0x80, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
+                                           0,    0,    0,    0,    0xAA, 0xBB, 0xCC, 0xDD};
+            bakugan::portrait_detail::write_le16(blk.data() + 8, c0);
+            bakugan::portrait_detail::write_le16(blk.data() + 10, c1);
+            return blk;
+        };
+
+        // Emerald green (Ventus) -> Aquos blue
+        {
+            auto blk = make_block(rgb565(3, 46, 12), rgb565(0, 1, 0));
+            const auto orig = blk;
+            bakugan::recolor_dxt5_rgb565(blk.data(), blk.size(), bakugan::PortraitStyle::ManionAquos);
+            CHECK(std::memcmp(blk.data(), orig.data(), 8) == 0);
+            CHECK(std::memcmp(blk.data() + 12, orig.data() + 12, 4) == 0);
+            int r, g, b;
+            unpack_rgb(bakugan::portrait_detail::read_le16(blk.data() + 8), r, g, b);
+            CHECK(b > g && b > r && b > 140);
+            // Dark ink outline (c1) stays untouched
+            CHECK(bakugan::portrait_detail::read_le16(blk.data() + 10) == rgb565(0, 1, 0));
+        }
+
+        // Emerald green (Ventus) -> Darkus charcoal-violet (darkened purple)
+        {
+            auto blk = make_block(rgb565(4, 48, 22), rgb565(18, 52, 22));
+            bakugan::recolor_dxt5_rgb565(blk.data(), blk.size(), bakugan::PortraitStyle::ManionDarkus);
+            int r, g, b;
+            unpack_rgb(bakugan::portrait_detail::read_le16(blk.data() + 8), r, g, b);
+            CHECK(b >= g && r >= g && b < 200);
+        }
+
+        // Royal blue (Aquos) -> Ventus emerald green, keeping amber eye intact
+        {
+            const uint16_t amber_eye = rgb565(29, 44, 3);
+            auto blk = make_block(rgb565(2, 20, 29), amber_eye);
+            bakugan::recolor_dxt5_rgb565(blk.data(), blk.size(), bakugan::PortraitStyle::TerrorclawVentus);
+            int r, g, b;
+            unpack_rgb(bakugan::portrait_detail::read_le16(blk.data() + 8), r, g, b);
+            CHECK(g > b && g > r && g > 120);
+            CHECK(bakugan::portrait_detail::read_le16(blk.data() + 10) == amber_eye);
+        }
+
+        // 2. Synthetic PAR\x02 (count=3 and count=18) patching
+        auto build_par = [](const std::vector<std::string> &names,
+                            const std::vector<size_t> &pix_sizes,
+                            uint16_t fill_c0) {
+            const uint32_t count = static_cast<uint32_t>(names.size());
+            const size_t name_tab = (16u + count * 4u + 15u) & ~15u;
+            size_t cur = (name_tab + count * 32u + 0xFFu) & ~size_t(0xFFu);
+            std::vector<uint32_t> offs;
+            offs.reserve(count);
+            for (size_t sz : pix_sizes) {
+                offs.push_back(static_cast<uint32_t>(cur));
+                cur = (cur + 0x80u + sz + 0x7Fu) & ~size_t(0x7Fu);
+            }
+            std::vector<uint8_t> buf(cur, 0u);
+            std::memcpy(buf.data(), "PAR\x02", 4);
+            bakugan::detail::write_be32(buf.data() + 4, 2u);
+            bakugan::detail::write_be32(buf.data() + 8, count);
+            for (uint32_t i = 0; i < count; ++i) {
+                bakugan::detail::write_be32(buf.data() + 16u + i * 4u, offs[i]);
+                const size_t nlen = std::min(names[i].size(), size_t(31));
+                std::memcpy(buf.data() + name_tab + i * 32u, names[i].data(), nlen);
+                uint8_t *gtf = buf.data() + offs[i];
+                bakugan::detail::write_be32(gtf + 0x10u, 0x80u);
+                bakugan::detail::write_be32(gtf + 0x14u, static_cast<uint32_t>(pix_sizes[i]));
+                gtf[0x18u] = 0xA8u; // linear DXT5
+                for (size_t p = 0; p + 16u <= pix_sizes[i]; p += 16u) {
+                    bakugan::portrait_detail::write_le16(gtf + 0x80u + p + 8u, fill_c0);
+                    bakugan::portrait_detail::write_le16(gtf + 0x80u + p + 10u, fill_c0);
+                }
+            }
+            return buf;
+        };
+
+        // 3-entry pack: 56_WA gets substituted from cache; unrelated pack stays untouched
+        bakugan::PortraitPatchCache cache;
+        cache.manion_aquos.ready = true;
+        for (size_t k = 0; k < 3; ++k) {
+            cache.manion_aquos.pixels[k].assign(16u, static_cast<uint8_t>(0x30u + k));
+        }
+        auto par3 = build_par({"baku1_56_WA.gtf", "baku2_56_WA.gtf", "baku3_56_WA.gtf"},
+                              {16u, 16u, 16u}, rgb565(1, 1, 1));
+        CHECK(bakugan::patch_bakugan_portrait_par(par3.data(), par3.size(), &cache, false) == 3u);
+        CHECK(bakugan::patch_bakugan_portrait_par(par3.data(), par3.size(), &cache, true) == 0u);
+        const uint32_t off0 = bakugan::detail::read_be32(par3.data() + 16u);
+        CHECK(par3[off0 + 0x80u] == 0x30u);
+
+        auto unrelated = build_par({"baku1_01_FI.gtf", "baku2_01_FI.gtf", "baku3_01_FI.gtf"},
+                                   {16u, 16u, 16u}, rgb565(30, 0, 0));
+        const auto unrelated_before = unrelated;
+        CHECK(bakugan::patch_bakugan_portrait_par(unrelated.data(), unrelated.size(), &cache, false) == 0u);
+        CHECK(unrelated == unrelated_before);
+
+        // 18-entry pack: 56.bin copies real WI slots [5,11,17] into WA [1,7,13] and DA [4,10,16]
+        std::vector<std::string> names18(18, "unused.gtf");
+        names18[0] = "baku1_56_FI.gtf";
+        std::vector<size_t> sizes18(18, 16u);
+        auto par18 = build_par(names18, sizes18, rgb565(3, 46, 12));
+        CHECK(bakugan::patch_bakugan_portrait_par(par18.data(), par18.size(), nullptr, false) == 6u);
+        const uint32_t off_wa = bakugan::detail::read_be32(par18.data() + 16u + 1u * 4u);
+        const uint32_t off_wi = bakugan::detail::read_be32(par18.data() + 16u + 5u * 4u);
+        int r, g, b;
+        unpack_rgb(bakugan::portrait_detail::read_le16(par18.data() + off_wa + 0x80u + 8u), r, g, b);
+        CHECK(b > g && b > r);
+        // Source WI slot remains untouched emerald green
+        CHECK(bakugan::portrait_detail::read_le16(par18.data() + off_wi + 0x80u + 8u) == rgb565(3, 46, 12));
+
+        // 3. 3D DXT1 mode preservation (c0 > c1 vs c0 <= c1) and container patching (sphere + battle)
+        {
+            // Opaque 4-color block where remapping flips ordering (c0 > c1 -> nc0 < nc1) must swap and XOR indices.
+            std::array<uint8_t, 8> blk{};
+            const uint16_t hi = rgb565(2, 20, 29); // bright blue (smaller RGB565 value? check c0 > c1)
+            const uint16_t lo = rgb565(2, 10, 24);
+            CHECK(hi > lo);
+            bakugan::portrait_detail::write_le16(blk.data(), hi);
+            bakugan::portrait_detail::write_le16(blk.data() + 2, lo);
+            bakugan::portrait_detail::write_le32(blk.data() + 4, 0x000000E4u);
+            bakugan::recolor_dxt1_rgb565(blk.data(), blk.size(), bakugan::PortraitStyle::TerrorclawVentus);
+            const uint16_t nc0 = bakugan::portrait_detail::read_le16(blk.data());
+            const uint16_t nc1 = bakugan::portrait_detail::read_le16(blk.data() + 2);
+            CHECK(nc0 > nc1);
+            int r, g, b;
+            unpack_rgb(nc0, r, g, b);
+            CHECK(g > b && g > r);
+
+            // 3-color + transparent block (c0 <= c1) must preserve c0 <= c1 and never corrupt index 3.
+            std::array<uint8_t, 8> ablk{};
+            bakugan::portrait_detail::write_le16(ablk.data(), rgb565(12, 16, 4));
+            bakugan::portrait_detail::write_le16(ablk.data() + 2, rgb565(24, 34, 8));
+            bakugan::portrait_detail::write_le32(ablk.data() + 4, 0xFFFFFFFFu); // all index 3 (transparent)
+            bakugan::recolor_dxt1_rgb565(ablk.data(), ablk.size(), bakugan::PortraitStyle::ManionAquosFromSubterra);
+            CHECK(bakugan::portrait_detail::read_le16(ablk.data()) <=
+                  bakugan::portrait_detail::read_le16(ablk.data() + 2));
+            CHECK(bakugan::portrait_detail::read_le32(ablk.data() + 4) == 0xFFFFFFFFu);
+
+            // Synthetic 12-pair container with sphere PAR (pair 2) and battle PAR (pair 8), both unrelocated & relocated.
+            auto make_dxt1_par = [&](const std::vector<std::string> &names, uint16_t c0, uint16_t c1) {
+                const uint32_t count = static_cast<uint32_t>(names.size());
+                const size_t ntab = (16u + count * 4u + 15u) & ~15u;
+                size_t cur = (ntab + count * 32u + 0x7Fu) & ~size_t(0x7Fu);
+                std::vector<uint32_t> offs;
+                for (uint32_t i = 0; i < count; ++i) {
+                    offs.push_back(static_cast<uint32_t>(cur));
+                    cur += 0x90u;
+                }
+                std::vector<uint8_t> buf(cur, 0u);
+                std::memcpy(buf.data(), "PAR\x02", 4);
+                bakugan::detail::write_be32(buf.data() + 4, 2u);
+                bakugan::detail::write_be32(buf.data() + 8, count);
+                for (uint32_t i = 0; i < count; ++i) {
+                    bakugan::detail::write_be32(buf.data() + 16u + i * 4u, offs[i]);
+                    std::memcpy(buf.data() + ntab + i * 32u, names[i].data(), std::min(names[i].size(), size_t(31)));
+                    uint8_t *gtf = buf.data() + offs[i];
+                    bakugan::detail::write_be32(gtf + 0x10u, 0x80u);
+                    bakugan::detail::write_be32(gtf + 0x14u, 8u);
+                    gtf[0x18u] = 0x86u; // DXT1
+                    bakugan::portrait_detail::write_le16(gtf + 0x80u, c0);
+                    bakugan::portrait_detail::write_le16(gtf + 0x82u, c1);
+                }
+                return buf;
+            };
+
+            auto sp_par = make_dxt1_par({"56_Manion_P_A_WA.gtf", "56_Manion_P_A_n_WA.gtf"},
+                                        rgb565(22, 26, 6), rgb565(12, 14, 3));
+            auto bt_par = make_dxt1_par({"56_Manion_U_A_03_WA.gtf", "ramp_WA.gtf",
+                                         "56_Manion_U_A_02_WA.gtf", "56_Manion_U_A_04_WA.gtf",
+                                         "56_Manion_U_A_01_WA.gtf"},
+                                        rgb565(4, 46, 14), rgb565(2, 28, 8));
+            const size_t sp_off = 0x100u;
+            const size_t bt_off = sp_off + ((sp_par.size() + 0x7Fu) & ~size_t(0x7Fu));
+            std::vector<uint8_t> cont(bt_off + bt_par.size(), 0u);
+            bakugan::detail::write_be32(cont.data(), 0x18u);
+            bakugan::detail::write_be32(cont.data() + 4u + 2u * 8u, static_cast<uint32_t>(sp_off));
+            bakugan::detail::write_be32(cont.data() + 8u + 2u * 8u, static_cast<uint32_t>(sp_par.size()));
+            bakugan::detail::write_be32(cont.data() + 4u + 8u * 8u, static_cast<uint32_t>(bt_off));
+            bakugan::detail::write_be32(cont.data() + 8u + 8u * 8u, static_cast<uint32_t>(bt_par.size()));
+            std::memcpy(cont.data() + sp_off, sp_par.data(), sp_par.size());
+            std::memcpy(cont.data() + bt_off, bt_par.data(), bt_par.size());
+
+            // Unrelocated container patches 1 sphere + 4 battle = 5 textures (leaves normal & ramp alone).
+            auto cont_reloc = cont;
+            CHECK(bakugan::patch_bakugan_model_container(cont.data(), 0x20000000u, cont.size(), false) == 5u);
+            const uint32_t sp_gtf0 = bakugan::detail::read_be32(cont.data() + sp_off + 16u);
+            unpack_rgb(bakugan::portrait_detail::read_le16(cont.data() + sp_off + sp_gtf0 + 0x80u), r, g, b);
+            CHECK(b > r && b > g);
+            // Normal map at sphere index 1 must remain untouched.
+            const uint32_t sp_gtf1 = bakugan::detail::read_be32(cont.data() + sp_off + 20u);
+            CHECK(bakugan::portrait_detail::read_le16(cont.data() + sp_off + sp_gtf1 + 0x80u) == rgb565(22, 26, 6));
+            // Ramp at battle index 1 must remain untouched.
+            const uint32_t bt_gtf1 = bakugan::detail::read_be32(cont.data() + bt_off + 20u);
+            CHECK(bakugan::portrait_detail::read_le16(cont.data() + bt_off + bt_gtf1 + 0x80u) == rgb565(4, 46, 14));
+
+            // Relocated container (bit 31 set, offsets shifted by buf_va) also patches cleanly.
+            const uint32_t fake_va = 0x30000000u;
+            bakugan::detail::write_be32(cont_reloc.data(), 0x80000018u);
+            bakugan::detail::write_be32(cont_reloc.data() + 4u + 2u * 8u, fake_va + static_cast<uint32_t>(sp_off));
+            bakugan::detail::write_be32(cont_reloc.data() + 4u + 8u * 8u, fake_va + static_cast<uint32_t>(bt_off));
+            CHECK(bakugan::patch_bakugan_model_container(cont_reloc.data(), fake_va, cont_reloc.size(), false) == 5u);
+        }
+    }
+
+    // Naga Phase 1: store/stats RAM patch and non-destructive D00 overlay
+    {
+        std::vector<uint8_t> vm(bakugan::kNagaPatchMinVmSize, 0u);
+        static constexpr std::array<uint32_t, 6> kNagaModels = {811u, 811u, 811u, 811u, 811u, 811u};
+        for (size_t i = 0; i < kNagaModels.size(); ++i)
+            bakugan::detail::write_be32(vm.data() + bakugan::kNagaModelRowVa + i * 4u, kNagaModels[i]);
+        vm[bakugan::kNagaAudioPasVa] = 0x15u;
+        vm[bakugan::kNagaAudioPasVa + 1u] = 0x73u;
+        static constexpr std::array<uint8_t, 20> kWariusDup = {
+            0x00, 0x00, 0x00, 0x3C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0xFA, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11};
+        std::memcpy(vm.data() + bakugan::kStoreNagaSlotVa, kWariusDup.data(), kWariusDup.size());
+        static constexpr std::array<uint32_t, 7> kRule7 = {1u, 2u, 1u, 0u, 0u, bakugan::kUnlockPair7Va, 1u};
+        for (size_t i = 0; i < kRule7.size(); ++i)
+            bakugan::detail::write_be32(vm.data() + bakugan::kUnlockRule7Va + i * 4u, kRule7[i]);
+        bakugan::detail::write_be32(vm.data() + bakugan::kUnlockPair7Va, 0u);
+        bakugan::detail::write_be32(vm.data() + bakugan::kUnlockPair7Va + 4u, 3u);
+
+        // Wrong signature must be rejected without mutating memory.
+        auto bad_vm = vm;
+        bad_vm[bakugan::kStoreNagaSlotVa + 3u] = 0x3Du;
+        CHECK(!bakugan::apply_naga_store_patch(bad_vm.data(), bad_vm.size()));
+        CHECK(bad_vm[bakugan::kNagaParamVa + 4u] == 0u);
+
+        // Valid BLES00758 signature patches stats, store slot 38, and unlock Rule 7.
+        CHECK(bakugan::apply_naga_store_patch(vm.data(), vm.size()));
+        CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kNagaParamVa) == 470u);
+        CHECK(vm[bakugan::kNagaParamVa + 4u] == 40u && vm[bakugan::kNagaParamVa + 13u] == 1u &&
+              vm[bakugan::kNagaParamVa + 21u] == 3u);
+        CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kStoreNagaSlotVa) == 66u);
+        CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kStoreNagaSlotVa + 4u) == 500u);
+        CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kStoreNagaSlotVa + 8u) == 470u);
+        CHECK(vm[bakugan::kStoreNagaSlotVa + 16u] == 1u && vm[bakugan::kStoreNagaSlotVa + 19u] == 38u);
+        CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kUnlockRule7Va) == 0u);
+        CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kUnlockPair7Va) == 38u);
+        CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kUnlockPair7Va + 4u) == 0u);
+        // Re-applying after patch must return false cleanly.
+        CHECK(!bakugan::apply_naga_store_patch(vm.data(), vm.size()));
+
+        // Path classification and synthetic D00.BIN + mods/naga overlay test.
+        CHECK(bakugan::classify_d00_path("/dev_bdvd/PS3_GAME/USRDIR/D00.BIN") == bakugan::D00PathKind::Bin);
+        CHECK(bakugan::classify_d00_path("game\\USRDIR\\d00.arc") == bakugan::D00PathKind::Arc);
+        CHECK(bakugan::classify_d00_path("/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN") == bakugan::D00PathKind::None);
+
+        const auto tmp_root = std::filesystem::temp_directory_path() / "bakugan_naga_overlay_test";
+        std::error_code ec;
+        std::filesystem::remove_all(tmp_root, ec);
+        std::filesystem::create_directories(tmp_root / "mods", ec);
+
+        // Build minimal PAA\0 D00.BIN with count = 4020 and a real-like tail entry at 0x70BE6090.
+        const uint32_t count = 4020u;
+        const size_t off_table = 0x20u + static_cast<size_t>(count) * 16u;
+        std::vector<uint8_t> syn_bin(off_table + static_cast<size_t>(count) * 4u, 0u);
+        std::memcpy(syn_bin.data(), "PAA\0", 4);
+        bakugan::detail::write_be32(syn_bin.data() + 0x08u, count);
+        bakugan::detail::write_be32(syn_bin.data() + 0x20u + 4019u * 16u + 4u, 0x114u);
+        bakugan::detail::write_be32(syn_bin.data() + off_table + 4019u * 4u, 0x70BE6090u);
+        const auto syn_bin_path = tmp_root / "D00.BIN";
+        {
+            std::ofstream f(syn_bin_path, std::ios::binary);
+            f.write(reinterpret_cast<const char *>(syn_bin.data()), static_cast<std::streamsize>(syn_bin.size()));
+        }
+        static constexpr std::array<uint32_t, 7> kCore = {811u, 812u, 813u, 814u, 815u, 816u, 4016u};
+        for (uint32_t idx : kCore) {
+            std::ofstream f(tmp_root / "mods" / (std::to_string(idx) + ".bin"), std::ios::binary);
+            std::vector<uint8_t> payload(64u + (idx % 17u), static_cast<uint8_t>(idx & 0xFFu));
+            f.write(reinterpret_cast<const char *>(payload.data()), static_cast<std::streamsize>(payload.size()));
+        }
+
+        bakugan::D00Overlay ov;
+        CHECK(bakugan::load_d00_overlay(syn_bin_path.string(), (tmp_root / "mods").string(), ov, true));
+        CHECK(ov.active && ov.patched_entries == 7u);
+        const uint32_t sz_814 = bakugan::detail::read_be32(ov.d00_bin.data() + 0x20u + 814u * 16u + 4u);
+        const uint32_t off_814 = bakugan::detail::read_be32(ov.d00_bin.data() + off_table + 814u * 4u);
+        CHECK(sz_814 == 64u + (814u % 17u));
+        CHECK(off_814 == bakugan::D00Overlay::kVirtualBase + 3u * bakugan::D00Overlay::kVirtualStride);
+
+        std::vector<uint8_t> rd(sz_814, 0u);
+        size_t got = 0;
+        CHECK(ov.read_virtual_arc(off_814, rd.data(), rd.size(), got));
+        CHECK(got == sz_814 && rd[0] == static_cast<uint8_t>(814u & 0xFFu));
+        // Real D00.ARC offsets including tail files at 0x70156F10 / 0x70BE6090 must pass through untouched.
+        CHECK(!ov.read_virtual_arc(0x00100000u, rd.data(), 16u, got));
+        CHECK(!ov.read_virtual_arc(0x70156F10u, rd.data(), 16u, got));
+        CHECK(!ov.read_virtual_arc(0x70BE6090u, rd.data(), 16u, got));
+
+        // Any real D00.BIN entry overlapping kVirtualBase must be rejected instead of corrupting reads.
+        bakugan::detail::write_be32(syn_bin.data() + off_table + 4019u * 4u, bakugan::D00Overlay::kVirtualBase);
+        {
+            std::ofstream f(syn_bin_path, std::ios::binary | std::ios::trunc);
+            f.write(reinterpret_cast<const char *>(syn_bin.data()), static_cast<std::streamsize>(syn_bin.size()));
+        }
+        bakugan::D00Overlay bad_ov;
+        CHECK(!bakugan::load_d00_overlay(syn_bin_path.string(), (tmp_root / "mods").string(), bad_ov, true));
+        std::filesystem::remove_all(tmp_root, ec);
     }
 
     std::printf("Player config / input model: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);

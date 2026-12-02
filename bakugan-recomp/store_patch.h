@@ -1,0 +1,179 @@
+#pragma once
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+namespace bakugan {
+
+constexpr uint32_t kStoreTerrorclawVa = 0x624B64u;
+constexpr uint32_t kStoreManionVa = 0x624B8Cu;
+constexpr uint32_t kStoreRavenoidVa = 0x624BA0u;
+constexpr uint32_t kStoreWariusVa = 0x624BB4u;
+constexpr uint32_t kStoreNagaSlotVa = 0x624C18u;
+constexpr uint32_t kModelManionRowVa = 0x5FE2A8u;
+constexpr uint32_t kNagaParamVa = 0x5FB2A0u;
+constexpr uint32_t kNagaModelRowVa = 0x5FE398u;
+constexpr uint32_t kNagaAudioPasVa = 0x603D0Au;
+constexpr uint32_t kUnlockRule3Va = 0x6810F4u;
+constexpr uint32_t kUnlockRule4Va = 0x681110u;
+constexpr uint32_t kUnlockRule6Va = 0x681148u;
+constexpr uint32_t kUnlockRule7Va = 0x681164u;
+constexpr uint32_t kUnlockPair3Va = 0x624C9Cu;
+constexpr uint32_t kUnlockPair4Va = 0x624CA4u;
+constexpr uint32_t kUnlockPair6Va = 0x624CB4u;
+constexpr uint32_t kUnlockPair7Va = 0x624CBCu;
+constexpr size_t kStorePatchMinVmSize = 0x681164u;
+constexpr size_t kNagaPatchMinVmSize = 0x681180u;
+
+namespace detail {
+
+inline uint32_t read_be32(const uint8_t *p) {
+    return (static_cast<uint32_t>(p[0]) << 24) |
+           (static_cast<uint32_t>(p[1]) << 16) |
+           (static_cast<uint32_t>(p[2]) << 8) |
+           static_cast<uint32_t>(p[3]);
+}
+
+inline void write_be32(uint8_t *p, uint32_t v) {
+    p[0] = static_cast<uint8_t>((v >> 24) & 0xFFu);
+    p[1] = static_cast<uint8_t>((v >> 16) & 0xFFu);
+    p[2] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+    p[3] = static_cast<uint8_t>(v & 0xFFu);
+}
+
+template <size_t N>
+inline bool match_bytes(const uint8_t *vm, uint32_t va, const std::array<uint8_t, N> &expected) {
+    return std::memcmp(vm + va, expected.data(), N) == 0;
+}
+
+template <size_t N>
+inline bool match_be32s(const uint8_t *vm, uint32_t va, const std::array<uint32_t, N> &expected) {
+    for (size_t i = 0; i < N; ++i) {
+        if (read_be32(vm + va + i * 4) != expected[i])
+            return false;
+    }
+    return true;
+}
+
+inline void patch_unlock_rule(uint8_t *vm, uint32_t rule_va, uint32_t pair_va, uint32_t store_idx) {
+    // Rules 3/4/6 are unused (0,3) no-ops in 0x6240CC; setting cond=0 unlocks them without save edits.
+    std::memset(vm + rule_va, 0, 20);
+    write_be32(vm + pair_va, store_idx);
+    write_be32(vm + pair_va + 4, 0u);
+}
+
+} // namespace detail
+
+inline bool apply_hidden_bakugan_store_patch(uint8_t *vm, size_t vm_size) {
+    if (!vm || vm_size < kStorePatchMinVmSize)
+        return false;
+
+    static constexpr std::array<uint8_t, 20> kVanillaTerrorclaw = {
+        0x00, 0x00, 0x00, 0x32, 0x00, 0x00, 0x2E, 0xE0, 0x00, 0x00,
+        0x01, 0x0E, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x0C};
+    static constexpr std::array<uint8_t, 20> kVanillaManion = {
+        0x00, 0x00, 0x00, 0x38, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0xE6, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0F};
+    static constexpr std::array<uint8_t, 20> kVanillaRavenoid = {
+        0x00, 0x00, 0x00, 0x3A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0xFA, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10};
+    static constexpr std::array<uint8_t, 20> kVanillaWarius = {
+        0x00, 0x00, 0x00, 0x3C, 0x00, 0x00, 0x13, 0x88, 0x00, 0x00,
+        0x00, 0xFA, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11};
+    static constexpr std::array<uint32_t, 6> kVanillaManionModels = {655u, 655u, 655u, 661u, 655u, 667u};
+    static constexpr std::array<uint32_t, 7> kVanillaRule3 = {1u, 1u, 0xFFFFFFFFu, 0u, 0u, kUnlockPair3Va, 1u};
+    static constexpr std::array<uint32_t, 7> kVanillaRule4 = {1u, 1u, 1u, 0u, 0u, kUnlockPair4Va, 1u};
+    static constexpr std::array<uint32_t, 7> kVanillaRule6 = {1u, 2u, 0xFFFFFFFFu, 0u, 0u, kUnlockPair6Va, 1u};
+    static constexpr std::array<uint32_t, 2> kVanillaNoopPair = {0u, 3u};
+
+    if (!detail::match_bytes(vm, kStoreTerrorclawVa, kVanillaTerrorclaw) ||
+        !detail::match_bytes(vm, kStoreManionVa, kVanillaManion) ||
+        !detail::match_bytes(vm, kStoreRavenoidVa, kVanillaRavenoid) ||
+        !detail::match_bytes(vm, kStoreWariusVa, kVanillaWarius) ||
+        !detail::match_be32s(vm, kModelManionRowVa, kVanillaManionModels) ||
+        !detail::match_be32s(vm, kUnlockRule3Va, kVanillaRule3) ||
+        !detail::match_be32s(vm, kUnlockRule4Va, kVanillaRule4) ||
+        !detail::match_be32s(vm, kUnlockRule6Va, kVanillaRule6) ||
+        !detail::match_be32s(vm, kUnlockPair3Va, kVanillaNoopPair) ||
+        !detail::match_be32s(vm, kUnlockPair4Va, kVanillaNoopPair) ||
+        !detail::match_be32s(vm, kUnlockPair6Va, kVanillaNoopPair)) {
+        return false;
+    }
+
+    // Terrorclaw (idx 29, sp=50): enable Ventus (WI); 50_Terrorclaw_WI is already linked at 0x5FE218.
+    vm[kStoreTerrorclawVa + 17] = 1u;
+
+    // Manion (sp=56): D00.BIN 5391 (WA) and 5385 (DA) share the exact +0..+5 bundle layout of 655/661/667.
+    detail::write_be32(vm + kModelManionRowVa + 4, 5391u);
+    detail::write_be32(vm + kModelManionRowVa + 16, 5385u);
+
+    // Manion (idx 31, sp=56): 5000 BP, WA/EA/LI/DA/WI.
+    detail::write_be32(vm + kStoreManionVa + 4, 5000u);
+    static constexpr std::array<uint8_t, 6> kManionAvail = {0u, 1u, 1u, 1u, 1u, 1u};
+    std::memcpy(vm + kStoreManionVa + 12, kManionAvail.data(), kManionAvail.size());
+
+    // Ravenoid (idx 32, sp=58): 5000 BP, FI/LI/WI.
+    detail::write_be32(vm + kStoreRavenoidVa + 4, 5000u);
+    static constexpr std::array<uint8_t, 6> kRavenoidAvail = {1u, 0u, 0u, 1u, 0u, 1u};
+    std::memcpy(vm + kStoreRavenoidVa + 12, kRavenoidAvail.data(), kRavenoidAvail.size());
+
+    // Warius (idx 33, sp=60): keep 5000 BP, FI/WA/DA (leave duplicate idx 38 at 0x624C18 untouched).
+    static constexpr std::array<uint8_t, 6> kWariusAvail = {1u, 1u, 0u, 0u, 1u, 0u};
+    std::memcpy(vm + kStoreWariusVa + 12, kWariusAvail.data(), kWariusAvail.size());
+
+    detail::patch_unlock_rule(vm, kUnlockRule3Va, kUnlockPair3Va, 31u);
+    detail::patch_unlock_rule(vm, kUnlockRule4Va, kUnlockPair4Va, 32u);
+    detail::patch_unlock_rule(vm, kUnlockRule6Va, kUnlockPair6Va, 33u);
+
+    return true;
+}
+
+inline bool apply_naga_store_patch(uint8_t *vm, size_t vm_size) {
+    if (!vm || vm_size < kNagaPatchMinVmSize)
+        return false;
+
+    static constexpr std::array<uint8_t, 24> kVanillaNagaParam = {};
+    static constexpr std::array<uint32_t, 6> kVanillaNagaModels = {811u, 811u, 811u, 811u, 811u, 811u};
+    static constexpr std::array<uint8_t, 2> kVanillaNagaPas = {0x15u, 0x73u}; // 5491 = sound/g_00dra.pas
+    static constexpr std::array<uint8_t, 20> kVanillaWariusDupSlot38 = {
+        0x00, 0x00, 0x00, 0x3C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0xFA, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11};
+    static constexpr std::array<uint32_t, 7> kVanillaRule7 = {1u, 2u, 1u, 0u, 0u, kUnlockPair7Va, 1u};
+    static constexpr std::array<uint32_t, 2> kVanillaNoopPair = {0u, 3u};
+
+    if (!detail::match_bytes(vm, kNagaParamVa, kVanillaNagaParam) ||
+        !detail::match_be32s(vm, kNagaModelRowVa, kVanillaNagaModels) ||
+        !detail::match_bytes(vm, kNagaAudioPasVa, kVanillaNagaPas) ||
+        !detail::match_bytes(vm, kStoreNagaSlotVa, kVanillaWariusDupSlot38) ||
+        !detail::match_be32s(vm, kUnlockRule7Va, kVanillaRule7) ||
+        !detail::match_be32s(vm, kUnlockPair7Va, kVanillaNoopPair)) {
+        return false;
+    }
+
+    // Master BakuganParam row for sp=66 (Naga): 470G, stats 4/4/4/3/4 (x10), Darkus only, tier 3.
+    static constexpr std::array<uint8_t, 24> kNagaParam = {
+        0x00, 0x00, 0x01, 0xD6,             // base G-Power = 470
+        40u,  40u,  40u,  30u,  40u,        // speed, defense, accel, endurance, jump
+        0u,   0u,   0u,   0u,   1u,   0u,   // avail [FI, WA, EA, LI, DA, WI] -> Darkus
+        0u,   0u,   0u,   0u,   0u,   0u,
+        3u,   0u,   0u,                     // upgrade tier = 3 (matches all playable Bakugan)
+    };
+    std::memcpy(vm + kNagaParamVa, kNagaParam.data(), kNagaParam.size());
+
+    // Store slot 38 (replaces unused Warius #2 duplicate): sp=66, 500 BP, 470G, Darkus, order=38.
+    static constexpr std::array<uint8_t, 20> kStoreNagaEntry = {
+        0x00, 0x00, 0x00, 0x42,             // species_id = 66 (Naga)
+        0x00, 0x00, 0x01, 0xF4,             // price = 500 BP
+        0x00, 0x00, 0x01, 0xD6,             // base_g = 470
+        0u,   0u,   0u,   0u,   1u,   0u,   // avail -> Darkus
+        0u,   0x26u,                        // flag_12 = 0, sort_order = 38 (after Battle Ax Vladitor)
+    };
+    std::memcpy(vm + kStoreNagaSlotVa, kStoreNagaEntry.data(), kStoreNagaEntry.size());
+
+    // Unlock slot 38 via unused vanilla no-op Rule 7 without touching save data.
+    detail::patch_unlock_rule(vm, kUnlockRule7Va, kUnlockPair7Va, 38u);
+    return true;
+}
+
+} // namespace bakugan

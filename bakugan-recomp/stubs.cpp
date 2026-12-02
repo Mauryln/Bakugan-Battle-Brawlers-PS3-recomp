@@ -22,6 +22,7 @@
 #include "cellPad.h"
 #include "input_bridge.h"
 #include "input_context.h"
+#include "portrait_patch.h"
 
 extern "C" void ppu_register_function(uint64_t, void (*)(ppu_context*));
 extern "C" void ps3_hle_register_ctx(uint32_t, const char*, void (*)(ppu_context*));
@@ -163,6 +164,84 @@ void bakugan_install_pause_trace()
     if (!pause_trace_on())
         return;
     ps3_hle_register_ctx(0x8B72CDA1, "cellPadGetData", trace_pad_report);
+}
+
+static bakugan::PortraitPatchCache s_portrait_cache;
+
+static void patch_guest_asset_buffer(uint32_t buf_va, uint32_t buf_sz)
+{
+    if (!vm_base || buf_va < 0x10000u || buf_va >= 0xF0000000u)
+        return;
+    /* 3D model containers (*_2.bin) reach ~2.6 MiB; cap unknown sizes at 4 MiB. */
+    const size_t max_len = (buf_sz >= 0x80u && buf_sz <= 0x800000u)
+                               ? static_cast<size_t>(buf_sz)
+                               : 0x400000u;
+    if (static_cast<uint64_t>(buf_va) + max_len > 0x100000000ULL)
+        return;
+    uint8_t* ptr = vm_base + buf_va;
+    if (std::memcmp(ptr, "PAR\x02", 4) == 0)
+        bakugan::patch_bakugan_portrait_par(ptr, max_len, &s_portrait_cache);
+    else
+        bakugan::patch_bakugan_model_container(ptr, buf_va, max_len);
+}
+
+static void patch_loader_req_asset(ppu_context* ctx)
+{
+    const uint32_t req = static_cast<uint32_t>(ctx->gpr[4]);
+    if (req < 0x10000u || req >= 0xF0000000u)
+        return;
+    const uint32_t file_obj = vm_read32(req + 0x12A8u);
+    if (file_obj < 0x10000u || file_obj >= 0xF0000000u)
+        return;
+    patch_guest_asset_buffer(vm_read32(file_obj + 0x10u), vm_read32(file_obj + 0x14u));
+}
+
+template <void (*Orig)(ppu_context*)>
+static void hook_asset_direct_r4(ppu_context* ctx)
+{
+    patch_guest_asset_buffer(static_cast<uint32_t>(ctx->gpr[4]), 0u);
+    Orig(ctx);
+}
+
+template <void (*Orig)(ppu_context*)>
+static void hook_asset_loader_req(ppu_context* ctx)
+{
+    patch_loader_req_asset(ctx);
+    Orig(ctx);
+}
+
+static void hook_portrait_par_4FFDB0(ppu_context* ctx)
+{
+    patch_guest_asset_buffer(static_cast<uint32_t>(ctx->gpr[4]),
+                             static_cast<uint32_t>(ctx->gpr[5]));
+    func_004FFDB0(ctx);
+}
+
+void bakugan_install_portrait_patch(const char* vfs_root)
+{
+    const bool ok = bakugan::load_portrait_patch_cache(vfs_root, s_portrait_cache);
+    /* 2D portrait & direct PAR texture loaders */
+    ppu_register_function(0x004FFDB0, hook_portrait_par_4FFDB0);
+    ppu_register_function(0x0007B9B4, hook_asset_loader_req<func_0007B9B4>);
+    ppu_register_function(0x00212AEC, hook_asset_loader_req<func_00212AEC>);
+    ppu_register_function(0x00285638, hook_asset_loader_req<func_00285638>);
+    /* 3D sphere & battle model container loaders (*_2.bin, *_P_2.bin, *_U_2.bin) */
+    ppu_register_function(0x0004F854, hook_asset_direct_r4<func_0004F854>);
+    ppu_register_function(0x00050180, hook_asset_direct_r4<func_00050180>);
+    ppu_register_function(0x00053C50, hook_asset_direct_r4<func_00053C50>);
+    ppu_register_function(0x00054994, hook_asset_direct_r4<func_00054994>);
+    ppu_register_function(0x00059DD4, hook_asset_direct_r4<func_00059DD4>);
+    ppu_register_function(0x0005A0F8, hook_asset_direct_r4<func_0005A0F8>);
+    ppu_register_function(0x00211DBC, hook_asset_direct_r4<func_00211DBC>);
+    ppu_register_function(0x00211FD0, hook_asset_direct_r4<func_00211FD0>);
+    ppu_register_function(0x0004DDF8, hook_asset_loader_req<func_0004DDF8>);
+    ppu_register_function(0x0004D808, hook_asset_loader_req<func_0004D808>);
+    ppu_register_function(0x0002CD4C, hook_asset_loader_req<func_0002CD4C>);
+    ppu_register_function(0x000A0ED4, hook_asset_loader_req<func_000A0ED4>);
+    ppu_register_function(0x0023EAAC, hook_asset_loader_req<func_0023EAAC>);
+    ppu_register_function(0x002326E8, hook_asset_loader_req<func_002326E8>);
+    printf("[store] portrait + 3D model recolor hooks installed (cache=%s)\n",
+           ok ? "ready" : "18-pack-only");
 }
 
 /* ---------------------------------------------------------------------------

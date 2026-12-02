@@ -62,6 +62,7 @@ struct Config {
     /* Native PC control scheme: per-phase keyboard/mouse routing plus the Wii
      * pointer. Off restores the pre-scheme pad-only behaviour. */
     bool pc_controls = true;
+    bool unlock_hidden_bakugan = true;
 };
 void apply_sixaxis_profile(Config &config, SixaxisProfile profile);
 const wchar_t *action_name(int action, bool english = false);
@@ -75,6 +76,7 @@ std::wstring binding_text(Binding binding);
 bool parse_binding(const std::wstring &text, Binding &binding);
 std::wstring resolve_frame_gen(const Config &config);
 int resolve_vibration_strength(const Config &config);
+bool resolve_unlock_hidden_bakugan(const Config &config);
 std::wstring normalize_button_prompts(const std::wstring &value, const std::wstring &fallback = L"auto");
 std::wstring resolve_button_prompts(const Config &config);
 ButtonPromptStyle resolve_prompt_style(const std::wstring &setting, ButtonPromptStyle detected);

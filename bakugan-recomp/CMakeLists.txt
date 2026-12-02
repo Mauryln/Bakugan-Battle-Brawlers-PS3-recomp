@@ -187,7 +187,7 @@ endif()
 set(PS3RECOMP_SCAFFOLD
     "${PS3RECOMP_DIR}/runtime/ppu/ppu_loader.cpp"
     "${PS3RECOMP_DIR}/runtime/ppu/ppu_hle.cpp"
-    "${PS3RECOMP_DIR}/runtime/ppu/ppu_fs.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/d00_fs_bridge.cpp"
     "${PS3RECOMP_DIR}/runtime/ppu/ppu_sysprx.cpp"
 )
 

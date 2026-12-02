@@ -42,11 +42,13 @@
         { "path": "{data}/player.ini" }
       ],
       "ensure": {
-        "Player/Version": "1"
+        "Player/Version": "1",
+        "Player/unlock_hidden_bakugan": "on"
       },
       "new": {
         "Player/Version": "1",
         "Player/Language": "auto",
+        "Player/unlock_hidden_bakugan": "on",
         "Graphics/Output": "1080p",
         "Graphics/display_mode": "borderless",
         "Graphics/FSR": "auto",
