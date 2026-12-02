@@ -1,9 +1,9 @@
 ﻿# Assemble the Windows release without removing previous packages.
-param([string]$BuildDir, [switch]$Preview)
+param([string]$BuildDir, [switch]$Preview, [switch]$SkipReleaseNotes)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$version = '1.4.0'
+$version = '1.5.0'
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmssfff'
 $rel = Join-Path $root "diagnostics\release-$version-$stamp"
 & (Join-Path $PSScriptRoot 'build.ps1') -BuildDir $BuildDir -OutputDir $rel
@@ -25,7 +25,9 @@ if (-not (Test-Path -LiteralPath $xboxPromptAtlas -PathType Leaf) -or
     throw "Faltan atlas en el paquete: $(Join-Path $rel 'payload\assets\button_prompts')"
 }
 Copy-Item (Join-Path $PSScriptRoot 'README.txt') (Join-Path $rel 'README.txt') -Force
-Copy-Item (Join-Path $root "docs\RELEASE_$version.md") (Join-Path $rel 'RELEASE_NOTES.md') -Force
+if (-not $SkipReleaseNotes) {
+    Copy-Item (Join-Path $root "docs\RELEASE_$version.md") (Join-Path $rel 'RELEASE_NOTES.md') -Force
+}
 $recompLauncherManifest = Join-Path $root 'recomplauncher.json'
 if (-not (Test-Path -LiteralPath $recompLauncherManifest -PathType Leaf)) {
     throw "Falta recomplauncher.json en la raíz del repositorio: $recompLauncherManifest"
