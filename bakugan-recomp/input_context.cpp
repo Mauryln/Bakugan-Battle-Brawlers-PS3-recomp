@@ -368,4 +368,29 @@ void apply_pc_scheme(GameInputContext context, const PcRawInput &in, PcSchemeOut
     out.look_with_mouse = !absolute;
 }
 
+PortAssignment assign_player_ports(InputMode mode, int physical_gamepads,
+                                   bool mouse_script_active) {
+    PortAssignment out;
+    const bool allow_keyboard = (mode == InputMode::Auto || mode == InputMode::KeyboardMouse);
+    const bool allow_gamepad = (mode == InputMode::Auto || mode == InputMode::Gamepad);
+    if (mouse_script_active && allow_keyboard) {
+        out.count = 1;
+        out.gamepad_count = 0;
+        out.keyboard_port = 0;
+        return out;
+    }
+    const int pads = allow_gamepad ? std::clamp(physical_gamepads, 0, kMaxPlayerPorts) : 0;
+    for (int i = 0; i < pads; ++i)
+        out.gamepad_index[i] = i;
+    out.gamepad_count = pads;
+    if (allow_keyboard && pads < kMaxPlayerPorts) {
+        out.keyboard_port = pads;
+        out.count = pads + 1;
+    } else {
+        out.keyboard_port = -1;
+        out.count = pads;
+    }
+    return out;
+}
+
 } // namespace player

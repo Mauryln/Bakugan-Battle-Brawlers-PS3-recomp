@@ -21,6 +21,7 @@ bool Gamepads::init(std::string &error) {
     SDL_SetMainReady();
     /* There is no SDL video window. The owner separately filters host focus. */
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_THREAD, "1");
     if (!SDL_Init(SDL_INIT_GAMEPAD)) {
         error = SDL_GetError();
         return false;
@@ -46,15 +47,19 @@ void Gamepads::refresh() {
     if (!initialized)
         return;
     SDL_UpdateGamepads();
-    for (auto it = items.begin(); it != items.end();) {
-        if (!SDL_GamepadConnected(it->handle)) {
-            SDL_CloseGamepad(it->handle);
-            it = items.erase(it);
-        } else
-            ++it;
-    }
     int count = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&count);
+    for (auto it = items.begin(); it != items.end();) {
+        const bool present = ids && std::any_of(ids, ids + count, [&](SDL_JoystickID id) {
+            return id == it->id;
+        });
+        if (!present || !SDL_GamepadConnected(it->handle)) {
+            SDL_CloseGamepad(it->handle);
+            it = items.erase(it);
+        } else {
+            ++it;
+        }
+    }
     for (int i = 0; ids && i < count; ++i) {
         if (std::any_of(items.begin(), items.end(), [&](const Device &d) { return d.id == ids[i]; }))
             continue;

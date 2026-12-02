@@ -161,6 +161,18 @@ int action_from_pc_button(unsigned bit);
 const char *pc_scheme_name(GameInputContext context);
 int pick_bakugan_slot(float x, float y, int count);
 
+constexpr int kMaxPlayerPorts = 4;
+
+struct PortAssignment {
+    int count = 0;
+    int gamepad_count = 0;
+    int keyboard_port = -1;
+    std::array<int, kMaxPlayerPorts> gamepad_index{-1, -1, -1, -1};
+};
+
+PortAssignment assign_player_ports(InputMode mode, int physical_gamepads,
+                                   bool mouse_script_active = false);
+
 void apply_pc_scheme(GameInputContext context, const PcRawInput &in, PcSchemeOutput &out);
 
 } // namespace player

@@ -21,8 +21,8 @@ void spu_lockline_unlock() {}
 void spu_coh_notify_write(uint32_t) {}
 s32 cellPadGetInfo(CellPadInfo2* info);
 }
-static std::array<ps3_host_pad_report, 3> snapshots;
-static std::array<bool, 3> snapshot_connected{true, false, false};
+static std::array<ps3_host_pad_report, 5> snapshots;
+static std::array<bool, 5> snapshot_connected{true, false, false, false, false};
 static int provide(u32 port, ps3_host_pad_report *out, void *) {
     if (port >= snapshot_connected.size() || !snapshot_connected[port])
         return 0;
@@ -138,6 +138,70 @@ int main() {
         return 11;
     ok = ok && word(CELL_PAD_BTN_OFFSET_SENSOR_X) == 512 && word(CELL_PAD_BTN_OFFSET_SENSOR_Y) == 399 &&
          word(CELL_PAD_BTN_OFFSET_SENSOR_Z) == 512 && word(CELL_PAD_BTN_OFFSET_SENSOR_G) == 512;
+
+    // 0..4 gamepad + keyboard/mouse assignment, hot-plug/unplug, and port isolation
+    {
+        for (int p = 0; p < 4; ++p)
+            cellPadSetPortSetting((u32)p, CELL_PAD_SETTING_SENSOR_ON | CELL_PAD_SETTING_PRESS_ON);
+
+        // 3 gamepads (J1..J3) + keyboard/mouse (J4); port 4 unassigned
+        snapshot_connected = {true, true, true, true, false};
+        for (int p = 0; p < 4; ++p) {
+            snapshots[p] = {};
+            snapshots[p].lx = (u8)(10 + p * 40);
+            snapshots[p].ly = 128;
+            snapshots[p].rx = 128;
+            snapshots[p].ry = 128;
+            snapshots[p].sensors[0] = (u16)(500 + p);
+            snapshots[p].sensors[1] = 399;
+            snapshots[p].sensors[2] = 512;
+            snapshots[p].sensors[3] = 512;
+            snapshots[p].sensors_valid = 1;
+        }
+        snapshots[0].buttons = CELL_PAD_CTRL_CROSS;
+        snapshots[3].buttons = CELL_PAD_CTRL_R2;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        ok = ok && cellPadGetInfo2((CellPadInfo2 *)0x800) == CELL_OK &&
+             ps3_bswap32(info2->now_connect) == 4 &&
+             ps3_bswap32(info2->port_status[3]) == CELL_PAD_STATUS_CONNECTED &&
+             ps3_bswap32(info2->port_status[4]) == CELL_PAD_STATUS_DISCONNECTED;
+        ok = ok && cellPadGetData(0, (CellPadData *)0x100) == CELL_OK &&
+             word(CELL_PAD_BTN_OFFSET_DIGITAL2) == 0x40 &&
+             word(CELL_PAD_BTN_OFFSET_ANALOG_LEFT_X) == 10 &&
+             word(CELL_PAD_BTN_OFFSET_SENSOR_X) == 500;
+        ok = ok && cellPadGetData(3, (CellPadData *)0x100) == CELL_OK &&
+             word(CELL_PAD_BTN_OFFSET_DIGITAL2) == 0x02 &&
+             word(CELL_PAD_BTN_OFFSET_ANALOG_LEFT_X) == 130 &&
+             word(CELL_PAD_BTN_OFFSET_SENSOR_X) == 503;
+        ok = ok && cellPadGetData(4, (CellPadData *)0x100) == CELL_OK &&
+             ps3_bswap32((u32)data->len) == 0;
+
+        // Hot-unplug back to 1 gamepad (J1) + keyboard/mouse (J2); J3 & J4 must disconnect cleanly
+        snapshot_connected = {true, true, false, false, false};
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        ok = ok && cellPadGetInfo((CellPadInfo2 *)0x400) == CELL_OK &&
+             ps3_bswap32(*(u32 *)(guest.data() + 0x404)) == 2 &&
+             guest.data()[0x400 + 0x208 + 2] == CELL_PAD_STATUS_DISCONNECTED &&
+             guest.data()[0x400 + 0x208 + 3] == CELL_PAD_STATUS_DISCONNECTED;
+        ok = ok && cellPadGetInfo2((CellPadInfo2 *)0x800) == CELL_OK &&
+             ps3_bswap32(info2->now_connect) == 2 &&
+             ps3_bswap32(info2->port_status[2]) == CELL_PAD_STATUS_DISCONNECTED;
+        ok = ok && cellPadGetData(2, (CellPadData *)0x100) == CELL_OK &&
+             ps3_bswap32((u32)data->len) == 0;
+
+        // Disconnect all pads/keyboard (InputMode::Gamepad with 0 pads): even port 0 reports disconnected
+        snapshot_connected = {false, false, false, false, false};
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        ok = ok && cellPadGetInfo2((CellPadInfo2 *)0x800) == CELL_OK &&
+             ps3_bswap32(info2->now_connect) == 0 &&
+             ps3_bswap32(info2->port_status[0]) == CELL_PAD_STATUS_DISCONNECTED;
+        ok = ok && cellPadGetData(0, (CellPadData *)0x100) == CELL_OK &&
+             ps3_bswap32((u32)data->len) == 0;
+
+        // Reconnect 1 gamepad + keyboard on port 1 for remaining sensor/actuator tests
+        snapshot_connected = {true, true, false, false, false};
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
 
     // Calibrated Stick R full-deflection sensor words (right + up at 1.0x sensitivity)
     snapshots[0].sensors[0] = 625;

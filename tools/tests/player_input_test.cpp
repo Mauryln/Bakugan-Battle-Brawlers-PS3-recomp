@@ -1235,6 +1235,46 @@ int main() {
         CHECK(idle.buttons == 0);
     }
 
+    /* --- 0..4 gamepad port assignment & hot-plug/unplug transitions ------- */
+    {
+        auto check_auto = [&](int pads, int expected_kb, int expected_count) {
+            const PortAssignment a = assign_player_ports(InputMode::Auto, pads, false);
+            CHECK(a.gamepad_count == std::min(pads, kMaxPlayerPorts));
+            CHECK(a.keyboard_port == expected_kb);
+            CHECK(a.count == expected_count);
+            for (int p = 0; p < kMaxPlayerPorts; ++p)
+                CHECK(a.gamepad_index[p] == (p < a.gamepad_count ? p : -1));
+        };
+        check_auto(0, 0, 1);
+        check_auto(1, 1, 2);
+        check_auto(2, 2, 3);
+        check_auto(3, 3, 4);
+        check_auto(4, -1, 4);
+        check_auto(5, -1, 4);
+
+        const PortAssignment kb_only = assign_player_ports(InputMode::KeyboardMouse, 2, false);
+        CHECK(kb_only.gamepad_count == 0 && kb_only.keyboard_port == 0 && kb_only.count == 1);
+
+        const PortAssignment gp_only0 = assign_player_ports(InputMode::Gamepad, 0, false);
+        CHECK(gp_only0.gamepad_count == 0 && gp_only0.keyboard_port == -1 && gp_only0.count == 0);
+
+        const PortAssignment gp_only2 = assign_player_ports(InputMode::Gamepad, 2, false);
+        CHECK(gp_only2.gamepad_count == 2 && gp_only2.keyboard_port == -1 && gp_only2.count == 2);
+
+        const PortAssignment scripted = assign_player_ports(InputMode::Auto, 2, true);
+        CHECK(scripted.gamepad_count == 0 && scripted.keyboard_port == 0 && scripted.count == 1);
+
+        // Hot-plug / hot-unplug sequence 0 -> 1 -> 2 -> 3 -> 4 -> 3 -> 1 -> 0
+        const int seq[] = {0, 1, 2, 3, 4, 3, 1, 0};
+        for (int n : seq) {
+            const PortAssignment a = assign_player_ports(InputMode::Auto, n, false);
+            const int expected_kb = n < 4 ? n : -1;
+            CHECK(a.keyboard_port == expected_kb);
+            CHECK(should_show_os_cursor(expected_kb >= 0, true, false, nullptr) == (expected_kb < 0));
+            CHECK(should_show_os_cursor(false, true, false, nullptr)); // PcControls=0 keeps OS cursor
+        }
+    }
+
     std::printf("Player config / input model: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;
 }

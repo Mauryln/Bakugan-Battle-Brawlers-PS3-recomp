@@ -144,7 +144,7 @@ static void trace_pause_task(ppu_context* ctx)
     const u32 state = vm_read32(self + 0x14);
     pause_task_state = state;
     /* An open pause menu owns the pointer and the click routing again. */
-    if (state >= 2)
+    if (state >= 2 && bakugan_input_pc_mouse_enabled())
         enter_context(player::GameInputContext::Menu);
     if (pause_trace_on() &&
         (last_flip == ~0u || flip - last_flip > 20 || state != last_state)) {
@@ -182,12 +182,13 @@ static int input_trace_on()
     return on;
 }
 
-static void trace_pointer_state(ppu_context* ctx, const char* where, bool allowed, bool injected);
+static void trace_pointer_state(ppu_context* ctx, const char* where, bool allowed, bool injected, int port);
 
 /* Guest layout verified against EBOOT.elf. Every lift restores r2 with the same
  * module TOC, so a different value means the hook ran with the wrong context
  * and the derived pointers cannot be trusted. */
 static constexpr uint32_t kModuleToc = 0x006BF858u;
+static constexpr int kMaxPointerPorts = 4;
 
 /*   TOC - 0x3810 -> Npgf::CHidManagerWii*        (0x006EFEA8)
  *   TOC + 0x25DC -> PointerManager*              (0x006F1700)
@@ -209,19 +210,73 @@ static uint32_t pointer_manager(ppu_context* ctx)
 
 static bool valid_guest_ptr(uint32_t addr);
 
-static void write_pointer_position(ppu_context* ctx, float x, float y, bool valid = true)
+static uint32_t s_injected_hid_mask = 0;
+static uint32_t s_injected_mgr_mask = 0;
+
+static uint32_t pointer_slot(uint32_t mgr, int port)
 {
+    return mgr + static_cast<uint32_t>(port) * 0x18u;
+}
+
+static int battle_player_pad_port(ppu_context* ctx, uint32_t player_index)
+{
+    if (static_cast<uint32_t>(ctx->gpr[2]) != kModuleToc || player_index >= kMaxPointerPorts)
+        return -1;
+    const uint32_t app = vm_read32(vm_read32(kModuleToc - 0x3814));
+    if (!valid_guest_ptr(app))
+        return -1;
+    return static_cast<int>(vm_read8(app + 0x1B90u + player_index * 0xA0u + 0x97u));
+}
+
+static void clear_pointer_port(ppu_context* ctx, int port)
+{
+    if (port < 0 || port >= kMaxPointerPorts)
+        return;
+    const uint32_t bit = 1u << port;
+    if (s_injected_hid_mask & bit) {
+        const uint32_t hid = hid_manager(ctx);
+        if (valid_guest_ptr(hid))
+            vm_write8(hid + 0x447Cu + static_cast<uint32_t>(port), 0);
+        s_injected_hid_mask &= ~bit;
+    }
+    if (s_injected_mgr_mask & bit) {
+        const uint32_t mgr = pointer_manager(ctx);
+        if (valid_guest_ptr(mgr)) {
+            const uint32_t slot = pointer_slot(mgr, port);
+            vm_write8(slot + 0x12, 0);
+            vm_write8(slot + 0x13, 0);
+            vm_write8(slot + 0x14, 0);
+            vm_write8(slot + 0x15, 0);
+        }
+        s_injected_mgr_mask &= ~bit;
+    }
+}
+
+static void clear_other_pointer_ports(ppu_context* ctx, int active_port)
+{
+    for (int p = 0; p < kMaxPointerPorts; ++p) {
+        if (p != active_port)
+            clear_pointer_port(ctx, p);
+    }
+}
+
+static void write_pointer_position(ppu_context* ctx, int port, float x, float y, bool valid = true)
+{
+    if (port < 0 || port >= kMaxPointerPorts)
+        return;
     const uint32_t hid = hid_manager(ctx);
     /* Guard against a bad TOC read in a phase where the manager is not live:
      * a stray write into guest memory is a hard freeze, not a visible error. */
-    if (hid < 0x00010000u || hid >= 0x40000000u)
+    if (!valid_guest_ptr(hid))
         return;
+    const uint32_t xy_off = static_cast<uint32_t>(port) * 8u;
     uint32_t bits = 0;
     std::memcpy(&bits, &x, 4);
-    vm_write32(hid + 0x441C, bits);
+    vm_write32(hid + 0x441Cu + xy_off, bits);
     std::memcpy(&bits, &y, 4);
-    vm_write32(hid + 0x4420, bits);
-    vm_write8(hid + 0x447C, valid ? 1 : 0);
+    vm_write32(hid + 0x4420u + xy_off, bits);
+    vm_write8(hid + 0x447Cu + static_cast<uint32_t>(port), valid ? 1 : 0);
+    s_injected_hid_mask |= (1u << port);
 }
 
 /* Npgf::CHidManagerWii stores the cursor in the Wii's mirrored space:
@@ -242,10 +297,10 @@ static unsigned invert_mask()
 
 /* Set the Wii pointer position from the host cursor, in the title's 1280x720
  * space, applying the mirroring the game expects. */
-static void inject_pointer(ppu_context* ctx, float x, float y, bool valid = true)
+static void inject_pointer(ppu_context* ctx, int port, float x, float y, bool valid = true)
 {
     const unsigned mask = invert_mask();
-    write_pointer_position(ctx, (mask & 1u) ? 1280.0f - x : x, (mask & 2u) ? 720.0f - y : y, valid);
+    write_pointer_position(ctx, port, (mask & 1u) ? 1280.0f - x : x, (mask & 2u) ? 720.0f - y : y, valid);
 }
 
 /* The pointer flag belongs to the game: SetPointerEnabled also sets it for its
@@ -255,37 +310,49 @@ static void inject_pointer(ppu_context* ctx, float x, float y, bool valid = true
 static void pointer_hid_update(ppu_context* ctx)
 {
     func_002A6AA0(ctx);
+    const int kb_port = bakugan_input_pc_mouse_port();
+    clear_other_pointer_ports(ctx, kb_port);
     float x = 0.0f, y = 0.0f;
-    const bool inject = bakugan_input_pointer(&x, &y);
+    const bool inject = kb_port >= 0 && bakugan_input_pointer(&x, &y);
     if (inject)
-        inject_pointer(ctx, x, y, player::pointer_nav_active());
-    trace_pointer_state(ctx, "hid", inject, inject);
+        inject_pointer(ctx, kb_port, x, y, player::pointer_nav_active());
+    else if (kb_port >= 0)
+        clear_pointer_port(ctx, kb_port);
+    trace_pointer_state(ctx, "hid", inject, inject, kb_port);
 }
 
 /* PointerManager::Update runs behind a direct call from func_002B4100, so the
  * enable flag and the position go in before that frame wrapper runs. When D-pad
- * navigation is active, keep J1's visual coordinates live (+0x13/+0x15) while
- * clearing mgr+0x12 and hid+0x447C afterwards so CPtCursorMgr and selection
+ * navigation is active, keep the visual coordinates live (+0x13/+0x15) while
+ * clearing slot+0x12 and hid+0x447C+port afterwards so CPtCursorMgr and selection
  * lists take D-pad input cleanly until the mouse moves again. */
 static void pointer_manager_frame(ppu_context* ctx)
 {
+    const int kb_port = bakugan_input_pc_mouse_port();
+    clear_other_pointer_ports(ctx, kb_port);
     const uint32_t mgr = pointer_manager(ctx);
     float x = 0.0f, y = 0.0f;
-    const bool inject = mgr >= 0x00010000u && mgr < 0x40000000u &&
+    const bool inject = valid_guest_ptr(mgr) && kb_port >= 0 &&
                         bakugan_input_pointer(&x, &y);
     if (inject) {
-        inject_pointer(ctx, x, y, true);
-        vm_write8(mgr + 0x12, 1); /* enabled */
-        vm_write8(mgr + 0x14, 0); /* allow the norm/ui refresh */
+        const uint32_t slot = pointer_slot(mgr, kb_port);
+        inject_pointer(ctx, kb_port, x, y, true);
+        vm_write8(slot + 0x12, 1); /* enabled */
+        vm_write8(slot + 0x14, 0); /* allow the norm/ui refresh */
+        if (kb_port > 0)
+            vm_write8(slot + 0x16, static_cast<uint8_t>(kb_port));
+        s_injected_mgr_mask |= (1u << kb_port);
+    } else if (kb_port >= 0) {
+        clear_pointer_port(ctx, kb_port);
     }
     func_002B4100(ctx);
     if (inject && !player::pointer_nav_active()) {
-        vm_write8(mgr + 0x12, 0);
+        vm_write8(pointer_slot(mgr, kb_port) + 0x12, 0);
         const uint32_t hid = hid_manager(ctx);
         if (valid_guest_ptr(hid))
-            vm_write8(hid + 0x447C, 0);
+            vm_write8(hid + 0x447Cu + static_cast<uint32_t>(kb_port), 0);
     }
-    trace_pointer_state(ctx, "mgr", inject, inject);
+    trace_pointer_state(ctx, "mgr", inject, inject, kb_port);
 }
 
 static struct {
@@ -365,12 +432,14 @@ static void autosave_popup_close(ppu_context* ctx)
 static void pointer_draw_frame(ppu_context* ctx)
 {
     const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
-    const bool player_one = ctx->gpr[2] == kModuleToc &&
-                            self >= 0x00010000u && self < 0x40000000u &&
-                            vm_read8(self + 0xDB) == 0;
-    const unsigned flip = player_one ? cellGcm_flip_request_count() + 1 : 0;
+    const int kb_port = bakugan_input_pc_mouse_port();
+    const bool kb_cursor = ctx->gpr[2] == kModuleToc &&
+                           valid_guest_ptr(self) &&
+                           kb_port >= 0 &&
+                           vm_read8(self + 0xDB) == static_cast<uint8_t>(kb_port);
+    const unsigned flip = kb_cursor ? cellGcm_flip_request_count() + 1 : 0;
     func_0040FF88(ctx);
-    if (player_one && vm_read8(self + 0xDA) != 0 && !rsx_d3d12_backend_video_active())
+    if (kb_cursor && vm_read8(self + 0xDA) != 0 && !rsx_d3d12_backend_video_active())
         player::publish_pointer_draw(flip);
 }
 
@@ -418,6 +487,8 @@ static void sys2d_update_frame(ppu_context* ctx)
         func_002A1150(ctx);
         return;
     }
+    const int kb_port = bakugan_input_pc_mouse_port();
+    clear_other_pointer_ports(ctx, kb_port);
     const uint32_t draw_list = vm_read32(ui + 0x18);
     if (!valid_guest_ptr(draw_list)) {
         func_002A1150(ctx);
@@ -449,7 +520,7 @@ static void sys2d_update_frame(ppu_context* ctx)
 
     bool host_ptr_items_found = false;
     bool native_ptr_found = false;
-    uint32_t native_p0_group = UINT32_MAX;
+    uint32_t native_kb_group = UINT32_MAX;
     uint32_t max_non_ptr_group = 0;
 
     for (uint32_t addr = items_begin; addr < items_end; addr += sizeof(uint32_t)) {
@@ -463,8 +534,9 @@ static void sys2d_update_frame(ppu_context* ctx)
                 host_ptr_items_found = true;
             } else {
                 native_ptr_found = true;
-                if (vm_read8(item + 0xDB) == 0 && native_p0_group == UINT32_MAX)
-                    native_p0_group = grp;
+                if (kb_port >= 0 && vm_read8(item + 0xDB) == static_cast<uint8_t>(kb_port) &&
+                    native_kb_group == UINT32_MAX)
+                    native_kb_group = grp;
             }
             continue;
         }
@@ -481,16 +553,16 @@ static void sys2d_update_frame(ppu_context* ctx)
     }
 
     float px = 0.0f, py = 0.0f;
-    const bool pointer_active = bakugan_input_pointer(&px, &py);
+    const bool pointer_active = kb_port >= 0 && bakugan_input_pointer(&px, &py);
     const bool video_active = rsx_d3d12_backend_video_active() != 0;
     const bool sys2d_enabled = vm_read8(draw_list + 0x1) == 0;
     const uint32_t common = vm_read32(vm_read32(kModuleToc - 0x7818));
     const bool common_ready = valid_guest_ptr(common) && vm_read8(common + 0x18) != 0;
-    const bool want_j1 = pointer_active && !video_active && sys2d_enabled && common_ready;
+    const bool want_cursor = pointer_active && !video_active && sys2d_enabled && common_ready;
 
-    if (s_host_cursor.active && (native_ptr_found || !want_j1)) {
+    if (s_host_cursor.active && (native_ptr_found || !want_cursor)) {
         teardown_host_cursor(draw_list);
-    } else if (!s_host_cursor.active && want_j1 && !native_ptr_found &&
+    } else if (!s_host_cursor.active && want_cursor && !native_ptr_found &&
                kHostCursorGroup < group_count && item_count + 5 <= max_items) {
         const uint32_t slot = groups_begin + sizeof(uint32_t) * kHostCursorGroup;
         if (vm_read32(slot) == 0) {
@@ -506,18 +578,24 @@ static void sys2d_update_frame(ppu_context* ctx)
         }
     }
 
-    if (want_j1 && (native_ptr_found || s_host_cursor.active)) {
+    if (want_cursor && (native_ptr_found || s_host_cursor.active)) {
         const uint32_t mgr = pointer_manager(ctx);
-        if (valid_guest_ptr(mgr) && (vm_read8(mgr + 0x15) == 0 || vm_read8(mgr + 0x13) == 0)) {
-            inject_pointer(ctx, px, py, true);
-            vm_write8(mgr + 0x12, 1);
-            vm_write8(mgr + 0x14, 0);
-            ppu_guest_call_ct(0x002B7458, kModuleToc, mgr, 0, 0, 0, 0, 0, 0, 0);
-            if (!player::pointer_nav_active()) {
-                vm_write8(mgr + 0x12, 0);
-                const uint32_t hid = hid_manager(ctx);
-                if (valid_guest_ptr(hid))
-                    vm_write8(hid + 0x447C, 0);
+        if (valid_guest_ptr(mgr)) {
+            const uint32_t slot = pointer_slot(mgr, kb_port);
+            if (kb_port > 0)
+                vm_write8(slot + 0x16, static_cast<uint8_t>(kb_port));
+            if (vm_read8(slot + 0x15) == 0 || vm_read8(slot + 0x13) == 0) {
+                inject_pointer(ctx, kb_port, px, py, true);
+                vm_write8(slot + 0x12, 1);
+                vm_write8(slot + 0x14, 0);
+                s_injected_mgr_mask |= (1u << kb_port);
+                ppu_guest_call_ct(0x002B7458, kModuleToc, mgr, 0, 0, 0, 0, 0, 0, 0);
+                if (!player::pointer_nav_active()) {
+                    vm_write8(slot + 0x12, 0);
+                    const uint32_t hid = hid_manager(ctx);
+                    if (valid_guest_ptr(hid))
+                        vm_write8(hid + 0x447Cu + static_cast<uint32_t>(kb_port), 0);
+                }
             }
         }
     }
@@ -525,18 +603,18 @@ static void sys2d_update_frame(ppu_context* ctx)
     uint32_t lift_slot = 0;
     uint32_t lifted_items[8]{};
     uint32_t lifted_count = 0;
-    if (want_j1 && native_ptr_found && !s_host_cursor.active &&
-        native_p0_group < kBattleCursorGroup && max_non_ptr_group > native_p0_group &&
+    if (want_cursor && native_ptr_found && !s_host_cursor.active &&
+        native_kb_group < kBattleCursorGroup && max_non_ptr_group > native_kb_group &&
         kHostCursorGroup < group_count) {
         const uint32_t cand_slot = groups_begin + sizeof(uint32_t) * kHostCursorGroup;
-        const uint32_t orig_work = vm_read32(groups_begin + sizeof(uint32_t) * native_p0_group);
+        const uint32_t orig_work = vm_read32(groups_begin + sizeof(uint32_t) * native_kb_group);
         if (vm_read32(cand_slot) == 0 && valid_guest_ptr(orig_work)) {
             for (uint32_t addr = items_begin; addr < items_end && lifted_count < 8; addr += sizeof(uint32_t)) {
                 const uint32_t item = vm_read32(addr);
                 if (!valid_guest_ptr(item) || vm_read8(item + 0x8) == 0)
                     continue;
                 const uint32_t vt = vm_read32(item);
-                if (vm_read16(item + 0xA) == native_p0_group &&
+                if (vm_read16(item + 0xA) == native_kb_group &&
                     (vt == kPointerDrawVtable || vt == kPriorityItemVtable)) {
                     lifted_items[lifted_count++] = item;
                 }
@@ -563,7 +641,7 @@ static void sys2d_update_frame(ppu_context* ctx)
                     const uint32_t item = vm_read32(addr);
                     for (uint32_t i = 0; i < lifted_count; ++i) {
                         if (item == lifted_items[i] && vm_read16(item + 0xA) == kHostCursorGroup) {
-                            vm_write16(item + 0xA, static_cast<uint16_t>(native_p0_group));
+                            vm_write16(item + 0xA, static_cast<uint16_t>(native_kb_group));
                             break;
                         }
                     }
@@ -578,8 +656,10 @@ static void sys2d_update_frame(ppu_context* ctx)
  * pressed R2 bit and uses that same target for both the reticle and the shot. */
 static void shoot_battle_left_stick(ppu_context* ctx)
 {
+    const int kb_port = bakugan_input_pc_mouse_port();
     const bool shooting = ctx->lr == 0x0017CFE0 && ctx->gpr[2] == kModuleToc &&
-                          ctx->gpr[5] == 0 && ctx->gpr[3] == ctx->gpr[1] + 0x78;
+                          kb_port >= 0 && ctx->gpr[5] == static_cast<uint64_t>(kb_port) &&
+                          ctx->gpr[3] == ctx->gpr[1] + 0x78;
     const uint32_t out = static_cast<uint32_t>(ctx->gpr[3]);
     func_002A7788(ctx);
 
@@ -632,7 +712,8 @@ static void shoot_battle_left_stick(ppu_context* ctx)
 
 static void shoot_battle_frame(ppu_context* ctx)
 {
-    enter_context(player::GameInputContext::ShootingBattle);
+    if (bakugan_input_pc_mouse_enabled())
+        enter_context(player::GameInputContext::ShootingBattle);
     func_0017E270(ctx);
 }
 
@@ -649,7 +730,7 @@ static void enter_context(player::GameInputContext context)
 }
 
 /* Trace helper: once per second, show what the game thinks about the pointer. */
-static void trace_pointer_state(ppu_context* ctx, const char* where, bool allowed, bool injected)
+static void trace_pointer_state(ppu_context* ctx, const char* where, bool allowed, bool injected, int port)
 {
     if (!input_trace_on())
         return;
@@ -660,30 +741,42 @@ static void trace_pointer_state(ppu_context* ctx, const char* where, bool allowe
     last_flip = flip;
     const uint32_t mgr = pointer_manager(ctx);
     const uint32_t hid = hid_manager(ctx);
+    const int trace_port = (port >= 0 && port < kMaxPointerPorts) ? port : 0;
+    const uint32_t slot = valid_guest_ptr(mgr) ? pointer_slot(mgr, trace_port) : 0;
     float x = 0.0f, y = 0.0f;
     const bool valid = bakugan_input_pointer(&x, &y);
     fprintf(stderr,
-            "[input] ptr %s ctx=%s valid=%d allowed=%d injected=%d "
+            "[input] ptr %s port=%d ctx=%s valid=%d allowed=%d injected=%d "
             "mgr12=%u mgr13=%u mgr14=%u mgr15=%u hid447C=%u j1_drawn=%d pos=%.0f,%.0f\n",
-            where, player::context_name(player::current_context(flip)), valid ? 1 : 0,
+            where, port, player::context_name(player::current_context(flip)), valid ? 1 : 0,
             allowed ? 1 : 0, injected ? 1 : 0,
-            (mgr >= 0x00010000u && mgr < 0x40000000u) ? vm_read8(mgr + 0x12) : 99u,
-            (mgr >= 0x00010000u && mgr < 0x40000000u) ? vm_read8(mgr + 0x13) : 99u,
-            (mgr >= 0x00010000u && mgr < 0x40000000u) ? vm_read8(mgr + 0x14) : 99u,
-            (mgr >= 0x00010000u && mgr < 0x40000000u) ? vm_read8(mgr + 0x15) : 99u,
-            (hid >= 0x00010000u && hid < 0x40000000u) ? vm_read8(hid + 0x447C) : 99u,
+            slot ? vm_read8(slot + 0x12) : 99u,
+            slot ? vm_read8(slot + 0x13) : 99u,
+            slot ? vm_read8(slot + 0x14) : 99u,
+            slot ? vm_read8(slot + 0x15) : 99u,
+            valid_guest_ptr(hid) ? vm_read8(hid + 0x447Cu + static_cast<uint32_t>(trace_port)) : 99u,
             player::pointer_drawn(flip) ? 1 : 0, x, y);
 }
 
 static void ctx_aiming(ppu_context* ctx)
 {
-    enter_context(player::GameInputContext::Aiming);
+    const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+    const int kb_port = bakugan_input_pc_mouse_port();
+    if (kb_port >= 0 && valid_guest_ptr(self) &&
+        battle_player_pad_port(ctx, vm_read32(self + 0x30)) == kb_port) {
+        enter_context(player::GameInputContext::Aiming);
+    }
     func_000F2EC4(ctx);
 }
 
 static void ctx_rolling(ppu_context* ctx)
 {
-    enter_context(player::GameInputContext::Rolling);
+    const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+    const int kb_port = bakugan_input_pc_mouse_port();
+    if (kb_port >= 0 && valid_guest_ptr(self) &&
+        battle_player_pad_port(ctx, vm_read32(self + 0x24)) == kb_port) {
+        enter_context(player::GameInputContext::Rolling);
+    }
     func_000E0484(ctx);
 }
 
@@ -696,9 +789,10 @@ static void tray_cursor_index(ppu_context* ctx)
     func_003FED28(ctx);
     const bool navigation = ctx->lr == 0x000E7150; // E708C keeps the pad port in r26.
     const bool preview = ctx->lr == 0x000E65C8; // E6490 inherits the pad port in r20.
+    const int kb_port = bakugan_input_pc_mouse_port();
     if ((!navigation && !preview) || ctx->gpr[2] != kModuleToc ||
-        ctx->gpr[navigation ? 26 : 20] != 0 || !valid_guest_ptr(cursor) ||
-        !bakugan_input_pc_mouse_enabled())
+        kb_port < 0 || ctx->gpr[navigation ? 26 : 20] != static_cast<uint64_t>(kb_port) ||
+        !valid_guest_ptr(cursor))
         return;
 
     const uint32_t self = static_cast<uint32_t>(ctx->gpr[31]);
@@ -757,28 +851,38 @@ static void tray_cursor_index(ppu_context* ctx)
 static void ctx_throw(ppu_context* ctx)
 {
     const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
-    const uint32_t state = ctx->gpr[2] == kModuleToc && valid_guest_ptr(self)
-                         ? vm_read32(self + 0x14) : UINT32_MAX;
-    enter_context(state == 4 || state == 5 ? player::GameInputContext::BakuganTray
-                                           : player::GameInputContext::PowerAndThrow);
+    const int kb_port = bakugan_input_pc_mouse_port();
+    if (kb_port >= 0 && valid_guest_ptr(self) &&
+        battle_player_pad_port(ctx, vm_read32(self + 0x34)) == kb_port) {
+        const uint32_t state = vm_read32(self + 0x14);
+        enter_context(state == 4 || state == 5 ? player::GameInputContext::BakuganTray
+                                               : player::GameInputContext::PowerAndThrow);
+    }
     func_000E8C68(ctx);
 }
 
 static void ctx_power(ppu_context* ctx)
 {
-    enter_context(player::GameInputContext::PowerBattle);
+    if (bakugan_input_pc_mouse_enabled())
+        enter_context(player::GameInputContext::PowerBattle);
     func_0017A0B4(ctx);
 }
 
 static void ctx_sync(ppu_context* ctx)
 {
-    enter_context(player::GameInputContext::SyncBattle);
+    if (bakugan_input_pc_mouse_enabled())
+        enter_context(player::GameInputContext::SyncBattle);
     func_00186100(ctx);
 }
 
 static void ctx_arena(ppu_context* ctx)
 {
-    enter_context(player::GameInputContext::ArenaCardSelect);
+    const uint32_t arg5 = static_cast<uint32_t>(ctx->gpr[5]);
+    const int kb_port = bakugan_input_pc_mouse_port();
+    if (kb_port >= 0 && valid_guest_ptr(arg5) &&
+        battle_player_pad_port(ctx, vm_read32(arg5 + 0x34)) == kb_port) {
+        enter_context(player::GameInputContext::ArenaCardSelect);
+    }
     func_004439C8(ctx);
 }
 
@@ -790,8 +894,9 @@ static void ctx_pointer_enabled(ppu_context* ctx)
 {
     func_002A64AC(ctx);
     const int port = static_cast<int>(ctx->gpr[4]);
+    const int kb_port = bakugan_input_pc_mouse_port();
     const uint32_t hid = hid_manager(ctx);
-    if (port != 0 || !hid)
+    if (kb_port < 0 || port != kb_port || !valid_guest_ptr(hid))
         return;
     /* Only non-battle screens switch the mouse to absolute mode from here; the
      * aiming phase also enables the pointer for its Return button and must
@@ -799,7 +904,7 @@ static void ctx_pointer_enabled(ppu_context* ctx)
     const player::GameInputContext now = player::current_context(cellGcm_flip_request_count());
     if (now != player::GameInputContext::Menu && now != player::GameInputContext::ArenaCardSelect)
         return;
-    const bool on = vm_read8(hid + 0x447C) != 0;
+    const bool on = vm_read8(hid + 0x447Cu + static_cast<uint32_t>(kb_port)) != 0;
     enter_context(on ? player::GameInputContext::ArenaCardSelect
                      : player::GameInputContext::Menu);
 }
@@ -814,7 +919,9 @@ static void bakugan_select_update_impl(ppu_context* ctx, uint32_t self)
 {
     const uint32_t prev_mgr = s_active_bakugan_cursor_mgr;
     if (valid_guest_ptr(self) && vm_read32(self + 0x160) == 3u) {
-        enter_context(player::GameInputContext::Menu);
+        const int kb_port = bakugan_input_pc_mouse_port();
+        if (kb_port >= 0 && battle_player_pad_port(ctx, vm_read32(self + 0x140)) == kb_port)
+            enter_context(player::GameInputContext::Menu);
         if (vm_read32(self + 0x194) == 0xFFFFFFFFu) {
             const uint32_t cursor_mgr = vm_read32(self + 0x14);
             if (valid_guest_ptr(cursor_mgr))
@@ -842,8 +949,9 @@ static void bakugan_cursor_mgr_update(ppu_context* ctx)
     const uint32_t cursor_mgr = static_cast<uint32_t>(ctx->gpr[3]);
     const uint8_t port = static_cast<uint8_t>(ctx->gpr[4]);
     func_0003D2C0(ctx);
+    const int kb_port = bakugan_input_pc_mouse_port();
     if (cursor_mgr == 0 || cursor_mgr != s_active_bakugan_cursor_mgr ||
-        port != 0 || !player::pointer_nav_active())
+        kb_port < 0 || port != static_cast<uint8_t>(kb_port) || !player::pointer_nav_active())
         return;
 
     const uint32_t head = vm_read32(cursor_mgr + 0x14);
@@ -879,6 +987,47 @@ static void bakugan_cursor_mgr_update(ppu_context* ctx)
     }
 }
 
+/* CCharaIconItem::Update (0x0047F2B4) returns early with +0xDA=0 for copies
+ * with owner (+0x118) != 0 so copies 1..3 do not overdraw copy 0. That skips
+ * func_00042430 and func_002BCF28, leaving the world matrix (+0x70), color
+ * (+0xC0) and frame (+0x18) uninitialized so HitTest fails for J2-J4 pointers.
+ * Update the mouse port's copy while keeping +0xDA=0 to suppress drawing. */
+static void chara_icon_item_update(ppu_context* ctx)
+{
+    const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+    const uint32_t draw_list = static_cast<uint32_t>(ctx->gpr[4]);
+    const int kb_port = bakugan_input_pc_mouse_port();
+    if (ctx->gpr[2] != kModuleToc || !valid_guest_ptr(self) || !valid_guest_ptr(draw_list) ||
+        kb_port <= 0 || vm_read8(self + 0x118) != static_cast<uint8_t>(kb_port)) {
+        func_0047F2B4(ctx);
+        return;
+    }
+
+    vm_write8(self + 0xDA, 0);
+    const uint32_t groups_vec = vm_read32(draw_list + 0xC);
+    const uint32_t groups_begin = valid_guest_ptr(groups_vec) ? vm_read32(groups_vec + 0x4) : 0;
+    if (!valid_guest_ptr(groups_begin)) {
+        ctx->gpr[3] = 0;
+        return;
+    }
+    const uint32_t work = vm_read32(groups_begin + static_cast<uint32_t>(vm_read16(self + 0xA)) * sizeof(uint32_t));
+    if (!valid_guest_ptr(work)) {
+        ctx->gpr[3] = 0;
+        return;
+    }
+
+    const uint64_t ok = ppu_guest_call_ct(
+        0x00042430, kModuleToc,
+        self + 0xEC, draw_list, self, work, work + 8, self + 0x30, self + 0xB0, 0);
+    if ((ok & 0xFFu) != 0) {
+        const float frame = static_cast<float>(static_cast<int32_t>(vm_read32(self + 0xE8)));
+        vm_write32(self + 0x18, std::bit_cast<uint32_t>(frame));
+        vm_write8(self + 0xDA, 0);
+        ppu_guest_call_ct(0x002BCF28, kModuleToc, self, draw_list, 1, 1, 0, 0, 0, 0);
+    }
+    ctx->gpr[3] = 0;
+}
+
 void bakugan_install_pc_input()
 {
     ppu_register_function(0x002A6AA0, pointer_hid_update);
@@ -887,6 +1036,7 @@ void bakugan_install_pc_input()
     ppu_register_function(0x0003E64C, autosave_popup_close);
     ppu_register_function(0x0040FF88, pointer_draw_frame);
     ppu_register_function(0x002A1150, sys2d_update_frame);
+    ppu_register_function(0x0047F2B4, chara_icon_item_update);
     ppu_register_function(0x002A64AC, ctx_pointer_enabled);
     ppu_register_function(0x004452A4, bakugan_select_task_thunk);
     ppu_register_function(0x00112288, bakugan_select_update);
