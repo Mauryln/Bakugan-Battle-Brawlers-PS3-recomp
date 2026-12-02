@@ -43,7 +43,8 @@ enum {
     ID_FRAME_GEN,
     ID_BUTTON_PROMPTS,
     ID_BUTTON_PROMPTS_STATUS,
-    ID_PC_CONTROLS
+    ID_PC_CONTROLS,
+    ID_HIDDEN_BAKUGAN
 };
 constexpr UINT WM_APP_REBUILD = WM_APP + 1;
 constexpr int WIDTH = 1000, HEIGHT = 800;
@@ -294,11 +295,10 @@ void read_controls() {
     read_slider(ID_DEADZONE, config.deadzone);
     read_slider(ID_SIXAXIS_SMOOTH, config.sixaxis_smoothing);
     read_slider(ID_SENSITIVITY, config.mouse_sensitivity);
-    config.vibration_strength = 100;
     config.mouse_look = checked(ID_MOUSE_LOOK);
     config.mouse_left_cross = checked(ID_MOUSE_CROSS);
     config.pc_controls = checked(ID_PC_CONTROLS);
-    config.unlock_hidden_bakugan = true;
+    config.unlock_hidden_bakugan = checked(ID_HIDDEN_BAKUGAN);
     read_device();
 }
 
@@ -337,6 +337,7 @@ void fill_controls() {
     check(ID_MOUSE_LOOK, config.mouse_look);
     check(ID_MOUSE_CROSS, config.mouse_left_cross);
     check(ID_PC_CONTROLS, config.pc_controls);
+    check(ID_HIDDEN_BAKUGAN, config.unlock_hidden_bakugan);
     update_bindings();
     refresh_devices(true);
 }
@@ -424,7 +425,7 @@ void launch() {
                                L"Game executable (EBOOT.elf)\0EBOOT.elf\0");
         dialog.lpstrFile = file;
         dialog.nMaxFile = 32768;
-        dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+        dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
         if (!GetOpenFileNameW(&dialog)) {
             message(S(L"Selecciona EBOOT.elf para iniciar.", L"Select EBOOT.elf to start."));
             return;
@@ -1102,6 +1103,8 @@ void create_controls() {
     slider(ID_DEADZONE, 503, 282, 147, 2, 50, 15);
     label(S(L"Suavizado Sixaxis", L"Sixaxis smoothing"), 666, 265, 143);
     slider(ID_SIXAXIS_SMOOTH, 662, 282, 147, 0, 100, 45);
+    add(L"BUTTON", S(L"Bakugan ocultos", L"Hidden Bakugan"), ID_HIDDEN_BAKUGAN,
+        825, 277, 143, 24, BS_AUTOCHECKBOX | WS_TABSTOP);
 
     add(L"STATIC", L"", ID_BUTTON_PROMPTS_STATUS, 348, 314, 390, 20);
     add(L"BUTTON", S(L"Restaurar mapeo", L"Reset mapping"), ID_DEFAULTS, 751, 311, 217, 25, WS_TABSTOP);
@@ -1269,6 +1272,10 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 } // namespace
 
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
+    // SDL can load Windows input libraries after startup. Keep the search out
+    // of the caller's working directory and PATH.
+    if (!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32))
+        return 1;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     wchar_t module[32768];
     GetModuleFileNameW(nullptr, module, 32768);

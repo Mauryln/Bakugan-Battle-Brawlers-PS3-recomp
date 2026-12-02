@@ -42,8 +42,7 @@
         { "path": "{data}/player.ini" }
       ],
       "ensure": {
-        "Player/Version": "1",
-        "Player/unlock_hidden_bakugan": "on"
+        "Player/Version": "1"
       },
       "new": {
         "Player/Version": "1",
@@ -58,7 +57,6 @@
         "Graphics/Anisotropy": "16",
         "Input/Motion": "0",
         "Input/SixaxisProfile": "1",
-        "Input/VibrationStrength": "100",
         "Input/button_prompts": "auto"
       }
     }
@@ -94,6 +92,17 @@
     "2": "This build requires a 64-bit CPU with AVX2 and SSE4.1 support, or could not find the prepared game data."
   },
   "settings": [
+    {
+      "id": "unlock_hidden_bakugan",
+      "label": "Hidden Bakugan",
+      "group": "Game",
+      "help": "Enable restored Bakugan in the in-game shop.",
+      "choices": [
+        { "label": "On", "set": { "Player/unlock_hidden_bakugan": "on" } },
+        { "label": "Off", "set": { "Player/unlock_hidden_bakugan": "off" } }
+      ],
+      "defaults": { "Player/unlock_hidden_bakugan": "on" }
+    },
     {
       "id": "output",
       "label": "Output resolution",

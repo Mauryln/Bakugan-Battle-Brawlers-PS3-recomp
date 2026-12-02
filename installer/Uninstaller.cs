@@ -75,6 +75,7 @@ namespace BakuganUninstaller
         };
 
         [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern bool SetProcessDPIAware();
 
         [STAThread]
@@ -199,10 +200,10 @@ namespace BakuganUninstaller
                     Loc.T("Ruta de instalación no segura: ", "Unsafe installation path: ") + full);
             }
 
-            if (Directory.Exists(full))
+            // A normal-looking child of a junction can also resolve outside the lexical install path.
+            for (var current = new DirectoryInfo(full); current != null; current = current.Parent)
             {
-                FileAttributes attrs = File.GetAttributes(full);
-                if ((attrs & FileAttributes.ReparsePoint) != 0)
+                if (current.Exists && (current.Attributes & FileAttributes.ReparsePoint) != 0)
                 {
                     throw new InvalidOperationException(
                         Loc.T("Ruta de instalación no segura: ", "Unsafe installation path: ") + full);

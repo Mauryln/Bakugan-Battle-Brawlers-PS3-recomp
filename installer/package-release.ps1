@@ -3,7 +3,7 @@ param([string]$BuildDir, [switch]$Preview, [switch]$SkipReleaseNotes)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$version = '1.5.0'
+$version = '1.5.1'
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmssfff'
 $rel = Join-Path $root "diagnostics\release-$version-$stamp"
 & (Join-Path $PSScriptRoot 'build.ps1') -BuildDir $BuildDir -OutputDir $rel

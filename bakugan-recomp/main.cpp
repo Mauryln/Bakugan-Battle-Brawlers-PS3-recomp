@@ -1245,7 +1245,6 @@ int main(int argc, char** argv)
             set_default("PS3_ANISO", std::to_wstring(cfg.aniso));
             set_default("PS3_WINDOW_MODE", cfg.display_mode);
             set_default("PS3_WINDOW_MONITOR", L"primary");
-            set_default("PS3_VIBRATION_STRENGTH", std::to_wstring(std::clamp(cfg.vibration_strength, 0, 100)));
             const bool default_input = !player::has_input_overrides(cfg);
             if (!default_input && !getenv("PS3_PLAYER_CONFIG")) {
                 const std::wstring wpath = player::config_path();
@@ -1308,7 +1307,7 @@ int main(int argc, char** argv)
                 "PS3_PLAYER_CONFIG", "PS3_INTERNAL", "PS3_OUTPUT", "PS3_FSR", "PS3_AA", "PS3_FSR_SHARPNESS",
                 PS3_ENV_FRAME_GEN, "PS3_FPS_CAP", "PS3_TICK_HZ", "PS3_WINDOW_MODE",
                 "PS3_WINDOW_MONITOR", "PS3_LANG", "PS3_ANISO",
-                "PS3_LOD_BIAS", "PS3_VIBRATION_STRENGTH", "PS3_BUTTON_PROMPTS", "PS3_UNLOCK_HIDDEN_BAKUGAN",
+                "PS3_LOD_BIAS", "PS3_BUTTON_PROMPTS", "PS3_UNLOCK_HIDDEN_BAKUGAN",
                 "SPU_INTERP_UNLIFTED", "RSX_ACCUM_FRAME", "GCM_FULL_FRAMES",
                 "RSX_PACK_WORKERS", "PAD_REPLAY", "PAD_CLOCK", "PS3_SAVEDATA_CHOICE"};
             for (const char* key : keys)

@@ -52,7 +52,6 @@ struct Config {
     float sixaxis_curve = 0.50f, sixaxis_smoothing = 0.45f;
     bool gyro_invert_x = false, gyro_invert_y = false;
     int aniso = 16;
-    int vibration_strength = 80;
     InputMode input = InputMode::Auto;
     MotionMode motion = MotionMode::Auto;
     SixaxisProfile sixaxis_profile = SixaxisProfile::Standard;
@@ -75,7 +74,6 @@ std::wstring binding_name(Binding binding, bool english = false);
 std::wstring binding_text(Binding binding);
 bool parse_binding(const std::wstring &text, Binding &binding);
 std::wstring resolve_frame_gen(const Config &config);
-int resolve_vibration_strength(const Config &config);
 bool resolve_unlock_hidden_bakugan(const Config &config);
 std::wstring normalize_button_prompts(const std::wstring &value, const std::wstring &fallback = L"auto");
 std::wstring resolve_button_prompts(const Config &config);

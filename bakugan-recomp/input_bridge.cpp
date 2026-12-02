@@ -666,7 +666,7 @@ unsigned __stdcall run(void *arg) {
             src_hi = resolved_hi;
             uint16_t eff_lo = 0, eff_hi = 0;
             if (cur_pad && foreground && !overlay_open) {
-                player::scale_rumble_motors(src_lo, src_hi, config.vibration_strength, eff_lo, eff_hi);
+                player::scale_rumble_motors(src_lo, src_hi, 100, eff_lo, eff_hi);
             }
             const bool active = (eff_lo != 0 || eff_hi != 0);
             const bool changed = (eff_lo != applied_rumble[p].lo ||
@@ -737,7 +737,6 @@ bool bakugan_input_install() {
             return false;
         }
     }
-    config.vibration_strength = 100;
     config.button_prompts = player::resolve_button_prompts(config);
     fixed_prompt_style.reset();
     if (config.button_prompts != L"auto") {

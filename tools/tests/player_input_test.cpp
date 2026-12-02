@@ -33,13 +33,9 @@ int main() {
     CHECK(c.motion == MotionMode::Auto);
     CHECK(c.sixaxis_profile == SixaxisProfile::Standard);
     CHECK(c.deadzone == 0.15f && c.gyro_sensitivity == 1.00f && c.sixaxis_smoothing == 0.45f);
-    CHECK(c.vibration_strength == 80);
     CHECK(c.button_prompts == L"auto");
     CHECK(!c.pc_controls);
     CHECK(!has_input_overrides(c));
-    c.vibration_strength = 60;
-    CHECK(has_input_overrides(c));
-    c.vibration_strength = 80;
     c.button_prompts = L"xbox";
     CHECK(has_input_overrides(c));
     c.button_prompts = L"auto";
@@ -66,7 +62,6 @@ int main() {
     c.device_guid = "test-guid";
     c.device_serial = "serial";
     c.motion = MotionMode::RightStick;
-    c.vibration_strength = 45;
     std::wstring error;
     CHECK(save(c, path.wstring(), &error));
     wchar_t fps[16];
@@ -75,15 +70,7 @@ int main() {
     Config loaded;
     CHECK(load(loaded, path.wstring(), &error));
     CHECK(!loaded.pc_controls);
-    CHECK(loaded.vibration_strength == 45);
-    CHECK(WritePrivateProfileStringW(L"Input", L"VibrationStrength", L"-5", path.c_str()));
-    CHECK(load(loaded, path.wstring(), &error) && loaded.vibration_strength == 0);
-    CHECK(WritePrivateProfileStringW(L"Input", L"VibrationStrength", L"250", path.c_str()));
-    CHECK(load(loaded, path.wstring(), &error) && loaded.vibration_strength == 100);
-    CHECK(WritePrivateProfileStringW(L"Input", L"VibrationStrength", L"nan", path.c_str()));
-    CHECK(load(loaded, path.wstring(), &error) && loaded.vibration_strength == 80);
-    CHECK(WritePrivateProfileStringW(L"Input", L"VibrationStrength", L"45", path.c_str()));
-    CHECK(load(loaded, path.wstring(), &error) && loaded.vibration_strength == 45);
+    CHECK(GetPrivateProfileStringW(L"Input", L"VibrationStrength", L"", fps, 16, path.c_str()) == 0);
     CHECK(loaded.language == c.language && loaded.output == c.output);
     CHECK(loaded.aa_mode == L"off" && std::abs(loaded.sharpness - 1.2f) < 0.001f && loaded.aniso == 4);
     CHECK(loaded.frame_gen == L"fsr3");
@@ -132,21 +119,6 @@ int main() {
     CHECK(resolve_frame_gen(c) == L"fsr3");
     SetEnvironmentVariableW(L"PS3_FRAME_GEN", nullptr);
     CHECK(resolve_frame_gen(c) == L"fsr3");
-    SetEnvironmentVariableW(L"PS3_VIBRATION_STRENGTH", nullptr);
-    CHECK(resolve_vibration_strength(c) == 45);
-    SetEnvironmentVariableW(L"PS3_VIBRATION_STRENGTH", L"0");
-    CHECK(resolve_vibration_strength(c) == 0);
-    SetEnvironmentVariableW(L"PS3_VIBRATION_STRENGTH", L"50");
-    CHECK(resolve_vibration_strength(c) == 50);
-    SetEnvironmentVariableW(L"PS3_VIBRATION_STRENGTH", L"100");
-    CHECK(resolve_vibration_strength(c) == 100);
-    SetEnvironmentVariableW(L"PS3_VIBRATION_STRENGTH", L"150");
-    CHECK(resolve_vibration_strength(c) == 100);
-    SetEnvironmentVariableW(L"PS3_VIBRATION_STRENGTH", L"-10");
-    CHECK(resolve_vibration_strength(c) == 0);
-    SetEnvironmentVariableW(L"PS3_VIBRATION_STRENGTH", L"invalid");
-    CHECK(resolve_vibration_strength(c) == 45);
-    SetEnvironmentVariableW(L"PS3_VIBRATION_STRENGTH", nullptr);
     apply_environment(c, path.wstring());
     wchar_t env[128];
     CHECK(!GetEnvironmentVariableW(L"PAD_AUTOPRESS", env, 128));
@@ -156,7 +128,6 @@ int main() {
     CHECK(GetEnvironmentVariableW(L"PS3_ANISO", env, 128) && std::wstring(env) == L"4");
     CHECK(GetEnvironmentVariableW(L"PS3_FRAME_GEN", env, 128) && std::wstring(env) == L"fsr3");
     CHECK(GetEnvironmentVariableW(L"PS3_FPS_CAP", env, 128) && std::wstring(env) == L"30");
-    CHECK(GetEnvironmentVariableW(L"PS3_VIBRATION_STRENGTH", env, 128) && std::wstring(env) == L"45");
     c.frame_gen = L"invalid";
     apply_environment(c, path.wstring());
     CHECK(!GetEnvironmentVariableW(L"PS3_FRAME_GEN", env, 128));
@@ -393,7 +364,6 @@ int main() {
     Config legacy_cfg;
     CHECK(load(legacy_cfg, legacy_path.wstring(), &error));
     CHECK(legacy_cfg.sixaxis_profile == SixaxisProfile::Standard);
-    CHECK(legacy_cfg.vibration_strength == 80);
     CHECK(legacy_cfg.button_prompts == L"auto");
     CHECK(!legacy_cfg.pc_controls);
     CHECK(legacy_cfg.frame_gen == L"off");
@@ -1445,30 +1415,30 @@ int main() {
         CHECK(save(uc, unlock_ini.wstring(), &uerr));
         wchar_t ini_val[16];
         CHECK(GetPrivateProfileStringW(L"Player", L"unlock_hidden_bakugan", L"", ini_val, 16, unlock_ini.c_str()) &&
-              std::wstring(ini_val) == L"on");
+              std::wstring(ini_val) == L"off");
         Config uloaded;
-        CHECK(load(uloaded, unlock_ini.wstring(), &uerr) && uloaded.unlock_hidden_bakugan);
+        CHECK(load(uloaded, unlock_ini.wstring(), &uerr) && !uloaded.unlock_hidden_bakugan);
 
         CHECK(WritePrivateProfileStringW(L"Player", L"unlock_hidden_bakugan", L"0", unlock_ini.c_str()));
-        CHECK(load(uloaded, unlock_ini.wstring(), &uerr) && uloaded.unlock_hidden_bakugan);
+        CHECK(load(uloaded, unlock_ini.wstring(), &uerr) && !uloaded.unlock_hidden_bakugan);
         CHECK(WritePrivateProfileStringW(L"Player", L"unlock_hidden_bakugan", L"bogus", unlock_ini.c_str()));
         CHECK(load(uloaded, unlock_ini.wstring(), &uerr) && uloaded.unlock_hidden_bakugan);
 
         uloaded.unlock_hidden_bakugan = false;
         SetEnvironmentVariableW(L"PS3_UNLOCK_HIDDEN_BAKUGAN", nullptr);
-        CHECK(resolve_unlock_hidden_bakugan(uloaded));
+        CHECK(!resolve_unlock_hidden_bakugan(uloaded));
         SetEnvironmentVariableW(L"PS3_UNLOCK_HIDDEN_BAKUGAN", L"on");
         CHECK(resolve_unlock_hidden_bakugan(uloaded));
         SetEnvironmentVariableW(L"PS3_UNLOCK_HIDDEN_BAKUGAN", L"0");
-        CHECK(resolve_unlock_hidden_bakugan(uloaded));
+        CHECK(!resolve_unlock_hidden_bakugan(uloaded));
         SetEnvironmentVariableW(L"PS3_UNLOCK_HIDDEN_BAKUGAN", L"invalid");
-        CHECK(resolve_unlock_hidden_bakugan(uloaded));
+        CHECK(!resolve_unlock_hidden_bakugan(uloaded));
         SetEnvironmentVariableW(L"PS3_UNLOCK_HIDDEN_BAKUGAN", nullptr);
 
         wchar_t env_val[32];
         apply_environment(uloaded, unlock_ini.wstring());
         CHECK(GetEnvironmentVariableW(L"PS3_UNLOCK_HIDDEN_BAKUGAN", env_val, 32) &&
-              std::wstring(env_val) == L"on");
+              std::wstring(env_val) == L"off");
         uloaded.unlock_hidden_bakugan = true;
         apply_environment(uloaded, unlock_ini.wstring());
         CHECK(GetEnvironmentVariableW(L"PS3_UNLOCK_HIDDEN_BAKUGAN", env_val, 32) &&

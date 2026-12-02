@@ -16,35 +16,33 @@ def main():
             "[Player]\nVersion=1\nLanguage=es\n{player_cfg}[Graphics]\n"
             "Output=1080p\nFSR=fsr1\nAAMode=smaa\nSharpness=0.8\nAnisotropy=8\n"
             "Window=windowed\n{graphics}[Input]\n{input_cfg}[Keyboard]\n14=key:66\n")
-        for player_cfg, graphics, input_cfg, overrides, expected_frame_gen, expected_vib, expected_prompts, expected_unlock in (
-            ("", "", "", {}, "off", "80", "auto", "on"),
-            ("unlock_hidden_bakugan=off\n", "", "", {}, "off", "80", "auto", "off"),
-            ("unlock_hidden_bakugan=off\n", "", "", {"PS3_UNLOCK_HIDDEN_BAKUGAN": "on"}, "off", "80", "auto", "on"),
-            ("unlock_hidden_bakugan=on\n", "", "", {"PS3_UNLOCK_HIDDEN_BAKUGAN": "0"}, "off", "80", "auto", "off"),
-            ("unlock_hidden_bakugan=invalid\n", "", "", {}, "off", "80", "auto", "on"),
-            ("", "FPS=60\n", "", {}, "off", "80", "auto", "on"),
-            ("", "FPS=120\nframe_gen=fsr3\n", "", {}, "fsr3", "80", "auto", "on"),
-            ("", "FPS=60\n", "", {"PS3_FPS_CAP": "90"}, "off", "80", "auto", "on"),
-            ("", "FPS=invalid\n", "", {}, "off", "80", "auto", "on"),
-            ("", "frame_gen=fsr3\ndisplay_mode=fullscreen\n", "", {}, "fsr3", "80", "auto", "on"),
-            ("", "display_mode=borderless\n", "", {"PS3_WINDOW_MODE": "windowed"}, "off", "80", "auto", "on"),
+        for player_cfg, graphics, input_cfg, overrides, expected_frame_gen, expected_prompts, expected_unlock in (
+            ("", "", "", {}, "off", "auto", "on"),
+            ("unlock_hidden_bakugan=off\n", "", "", {}, "off", "auto", "off"),
+            ("unlock_hidden_bakugan=off\n", "", "", {"PS3_UNLOCK_HIDDEN_BAKUGAN": "on"}, "off", "auto", "on"),
+            ("unlock_hidden_bakugan=on\n", "", "", {"PS3_UNLOCK_HIDDEN_BAKUGAN": "0"}, "off", "auto", "off"),
+            ("unlock_hidden_bakugan=invalid\n", "", "", {}, "off", "auto", "on"),
+            ("", "FPS=60\n", "", {}, "off", "auto", "on"),
+            ("", "FPS=120\nframe_gen=fsr3\n", "", {}, "fsr3", "auto", "on"),
+            ("", "FPS=60\n", "", {"PS3_FPS_CAP": "90"}, "off", "auto", "on"),
+            ("", "FPS=invalid\n", "", {}, "off", "auto", "on"),
+            ("", "frame_gen=fsr3\ndisplay_mode=fullscreen\n", "", {}, "fsr3", "auto", "on"),
+            ("", "display_mode=borderless\n", "", {"PS3_WINDOW_MODE": "windowed"}, "off", "auto", "on"),
             ("", "frame_gen=fsr3\n", "", {"PS3_FRAME_GEN": "off", "PS3_OUTPUT": "720p", "PS3_FSR": "0",
                                           "PS3_AA": "off", "PS3_FSR_SHARPNESS": "0.25", "PS3_ANISO": "4",
-                                          "PS3_LANG": "de"}, "off", "80", "auto", "on"),
-            ("", "frame_gen=off\n", "", {"PS3_FRAME_GEN": "fsr3"}, "fsr3", "80", "auto", "on"),
-            ("", "frame_gen=fsr3\n", "", {"PS3_FRAME_GEN": "invalid"}, "fsr3", "80", "auto", "on"),
-            ("", "frame_gen=invalid\n", "", {"PS3_FRAME_GEN": "invalid"}, "off", "80", "auto", "on"),
-            ("", "", "VibrationStrength=50\n", {}, "off", "50", "auto", "on"),
-            ("", "", "VibrationStrength=50\n", {"PS3_VIBRATION_STRENGTH": "25"}, "off", "25", "auto", "on"),
-            ("", "", "button_prompts=auto\n", {}, "off", "80", "auto", "on"),
-            ("", "", "button_prompts=playstation\n", {}, "off", "80", "playstation", "on"),
-            ("", "", "button_prompts=xbox\n", {}, "off", "80", "xbox", "on"),
-            ("", "", "button_prompts=nintendo\n", {}, "off", "80", "nintendo", "on"),
-            ("", "", "button_prompts=keyboard_mouse\n", {}, "off", "80", "keyboard_mouse", "on"),
-            ("", "", "button_prompts=invalid\n", {}, "off", "80", "auto", "on"),
-            ("", "", "button_prompts=xbox\n", {"PS3_BUTTON_PROMPTS": "Nintendo"}, "off", "80", "nintendo", "on"),
-            ("", "", "button_prompts=xbox\n", {"PS3_BUTTON_PROMPTS": "playstation"}, "off", "80", "playstation", "on"),
-            ("", "", "button_prompts=xbox\n", {"PS3_BUTTON_PROMPTS": "invalid"}, "off", "80", "xbox", "on"),
+                                          "PS3_LANG": "de"}, "off", "auto", "on"),
+            ("", "frame_gen=off\n", "", {"PS3_FRAME_GEN": "fsr3"}, "fsr3", "auto", "on"),
+            ("", "frame_gen=fsr3\n", "", {"PS3_FRAME_GEN": "invalid"}, "fsr3", "auto", "on"),
+            ("", "frame_gen=invalid\n", "", {"PS3_FRAME_GEN": "invalid"}, "off", "auto", "on"),
+            ("", "", "button_prompts=auto\n", {}, "off", "auto", "on"),
+            ("", "", "button_prompts=playstation\n", {}, "off", "playstation", "on"),
+            ("", "", "button_prompts=xbox\n", {}, "off", "xbox", "on"),
+            ("", "", "button_prompts=nintendo\n", {}, "off", "nintendo", "on"),
+            ("", "", "button_prompts=keyboard_mouse\n", {}, "off", "keyboard_mouse", "on"),
+            ("", "", "button_prompts=invalid\n", {}, "off", "auto", "on"),
+            ("", "", "button_prompts=xbox\n", {"PS3_BUTTON_PROMPTS": "Nintendo"}, "off", "nintendo", "on"),
+            ("", "", "button_prompts=xbox\n", {"PS3_BUTTON_PROMPTS": "playstation"}, "off", "playstation", "on"),
+            ("", "", "button_prompts=xbox\n", {"PS3_BUTTON_PROMPTS": "invalid"}, "off", "xbox", "on"),
         ):
             config.write_text(contents.format(player_cfg=player_cfg, graphics=graphics, input_cfg=input_cfg), encoding="ascii")
             report_path = work / "boot.txt"
@@ -60,8 +58,7 @@ def main():
             report = dict(line.split("=", 1) for line in
                           report_path.read_text().splitlines() if "=" in line)
             expected = dict(PS3_OUTPUT="1080p", PS3_FSR="fsr1", PS3_AA="smaa", PS3_LANG="es",
-                            PS3_ANISO="8", PS3_WINDOW_MODE="windowed", PS3_FPS_CAP="30",
-                            PS3_VIBRATION_STRENGTH=expected_vib)
+                            PS3_ANISO="8", PS3_WINDOW_MODE="windowed", PS3_FPS_CAP="30")
             if "display_mode=fullscreen" in graphics:
                 expected["PS3_WINDOW_MODE"] = "fullscreen"
             expected.update(overrides)
