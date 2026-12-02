@@ -67,7 +67,7 @@ const wchar_t *action_name(int a, bool english) {
 Config defaults() {
     Config c;
     const int keys[ACTION_COUNT] = {
-        VK_TAB, '3', 'R', VK_RETURN, VK_UP, VK_RIGHT, VK_DOWN, VK_LEFT, '1', '2', 'Q', 'E', 'S',
+        VK_TAB, '3', 'R', 'P', VK_UP, VK_RIGHT, VK_DOWN, VK_LEFT, '1', '2', 'Q', 'E', 'S',
         'C',    'X', 'Z', 'F',       VK_UP, VK_RIGHT, VK_DOWN, VK_LEFT, 'I', 'L', 'K', 'J'};
     const int buttons[17] = {SDL_GAMEPAD_BUTTON_BACK,
                              SDL_GAMEPAD_BUTTON_LEFT_STICK,
@@ -143,6 +143,7 @@ bool has_input_overrides(const Config& c) {
            c.button_prompts != base.button_prompts ||
            !c.device_guid.empty() || !c.device_serial.empty() ||
            c.mouse_look != base.mouse_look || c.mouse_left_cross != base.mouse_left_cross ||
+           c.pc_controls != base.pc_controls ||
            c.mouse_sensitivity != base.mouse_sensitivity || c.deadzone != base.deadzone ||
            c.gyro_sensitivity != base.gyro_sensitivity || c.gyro_deadzone != base.gyro_deadzone ||
            c.gyro_invert_x != base.gyro_invert_x || c.gyro_invert_y != base.gyro_invert_y ||
@@ -274,6 +275,7 @@ bool load(Config &c, const std::wstring &path, std::wstring *error) {
     c.mouse_sensitivity = number(get(L"Input", L"MouseSensitivity", L"0.5", path), 0.5f, 0.05f, 2);
     c.mouse_look = get(L"Input", L"MouseLook", L"1", path) != L"0";
     c.mouse_left_cross = get(L"Input", L"MouseLeftCross", L"1", path) != L"0";
+    c.pc_controls = get(L"Input", L"PcControls", L"1", path) != L"0";
     c.gyro_sensitivity = input_number(L"GyroSensitivity", c.gyro_sensitivity, 0.1f, 5.0f);
     c.gyro_deadzone = input_number(L"GyroDeadzone", c.gyro_deadzone, 0.0f, 0.5f);
     c.sixaxis_curve = input_number(L"SixaxisCurve", c.sixaxis_curve, 0.0f, 1.0f);
@@ -346,6 +348,7 @@ bool save(const Config &c, const std::wstring &path, std::wstring *error) {
     put(L"Input", L"MouseSensitivity", std::to_wstring(c.mouse_sensitivity));
     put(L"Input", L"MouseLook", c.mouse_look ? L"1" : L"0");
     put(L"Input", L"MouseLeftCross", c.mouse_left_cross ? L"1" : L"0");
+    put(L"Input", L"PcControls", c.pc_controls ? L"1" : L"0");
     put(L"Input", L"GyroSensitivity", std::to_wstring(c.gyro_sensitivity));
     put(L"Input", L"GyroDeadzone", std::to_wstring(c.gyro_deadzone));
     put(L"Input", L"SixaxisCurve", std::to_wstring(c.sixaxis_curve));

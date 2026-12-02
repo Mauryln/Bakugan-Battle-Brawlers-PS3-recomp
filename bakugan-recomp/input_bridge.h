@@ -6,3 +6,7 @@ void bakugan_input_shutdown();
 // A configured keyboard-only mode owns the picker too, with a neutral pad.
 bool bakugan_input_gamepad_snapshot(ps3_host_pad_report *out);
 int bakugan_input_button_prompt_style();
+bool bakugan_input_pc_mouse_enabled();
+// PC mouse position in the title's 1280x720 space, valid inside the image
+// while the keyboard and mouse own port 0.
+extern "C" bool bakugan_input_pointer(float *x, float *y);

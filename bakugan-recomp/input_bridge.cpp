@@ -4,6 +4,7 @@
 #include <process.h>
 #include "input_bridge.h"
 #include "gamepad_devices.h"
+#include "input_context.h"
 #include "input_model.h"
 #include <array>
 #include <atomic>
@@ -16,6 +17,10 @@ namespace {
 extern "C" unsigned cellGcm_flip_request_count(void);
 extern "C" bool bakugan_savedata_overlay_active();
 extern "C" void rsx_d3d12_backend_set_button_prompts(int style);
+extern "C" int rsx_d3d12_backend_take_mouse_wheel(void);
+extern "C" int rsx_d3d12_backend_content_rect(int *, int *, int *, int *);
+extern "C" void rsx_d3d12_backend_set_cursor_visible(int visible);
+extern "C" int rsx_d3d12_backend_video_active(void);
 SRWLOCK lock = SRWLOCK_INIT;
 HANDLE worker = nullptr, stop_event = nullptr;
 player::Config config;
@@ -50,7 +55,9 @@ struct PortState {
     player::SixaxisState sixaxis{};
 };
 std::array<PortState, MAX_PORTS> ports{};
-bool installed = false;
+/* Mirrors ports[0].is_gamepad for the guest-thread pointer hooks. */
+std::atomic<int> port0_gamepad{0};
+std::atomic<bool> installed{false};
 int actuator_sink(u32 port, u16 low_freq, u16 high_freq, void *) {
     if (port >= MAX_PORTS)
         return 0;
@@ -151,6 +158,12 @@ struct MouseCapture {
     bool clipped = false;
 };
 
+/* Only the input worker thread touches these. */
+player::PointerTracker tracker;
+player::PointerNavSwitch nav_switch;
+player::WheelPulse wheel_pulse;
+player::MouseShakeDetector shake_detector;
+
 void release_cursor_clip(bool &cursor_clipped) {
     if (cursor_clipped) {
         ClipCursor(nullptr);
@@ -163,8 +176,11 @@ void update_mouse(HWND hwnd, std::array<float, player::ACTION_COUNT> &v,
                   float &mouse_virt_x, float &mouse_virt_y,
                   float &mouse_look_x, float &mouse_look_y,
                   int mouse_buttons, bool &out_in_client,
-                  const VirtualMouse &vm, float dt_sec) {
+                  int &out_raw_dx, int &out_raw_dy,
+                  const VirtualMouse &vm, float dt_sec, bool free_look) {
     int raw_dx = 0, raw_dy = 0;
+    out_raw_dx = 0;
+    out_raw_dy = 0;
     float sens = (config.mouse_sensitivity > 0.01f ? config.mouse_sensitivity : 0.5f);
 
     RECT client{};
@@ -189,6 +205,7 @@ void update_mouse(HWND hwnd, std::array<float, player::ACTION_COUNT> &v,
         raw_dx = vm.segs[vm.cur].dx;
         raw_dy = vm.segs[vm.cur].dy;
         capture.window = nullptr;
+        tracker.reset();
     } else {
         bool overlay_open = bakugan_savedata_overlay_active();
         bool alt_held = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
@@ -197,6 +214,8 @@ void update_mouse(HWND hwnd, std::array<float, player::ACTION_COUNT> &v,
         if (!have_rect || !cursor_ok || overlay_open || alt_held) {
             release_cursor_clip(capture.clipped);
             capture.window = nullptr;
+            tracker.reset();
+            player::publish_pointer(0.0f, 0.0f, false, true);
             player::step_mouse_virtual_stick(mouse_virt_x, mouse_virt_y, 0, 0, sens, dt_sec);
             player::step_mouse_virtual_stick(mouse_look_x, mouse_look_y, 0, 0, sens, dt_sec);
             return;
@@ -210,54 +229,46 @@ void update_mouse(HWND hwnd, std::array<float, player::ACTION_COUNT> &v,
             capture.borderless = is_borderless;
         }
 
-        // Keep the cursor on the current monitor and discard movement from a window transition.
-        if (is_borderless) {
-            if (!capture.clipped && ClipCursor(&screen_rect))
-                capture.clipped = true;
-            in_client = true;
-            out_in_client = true;
+        /* The host cursor is the pointer in every phase: it is never recentred
+         * or captured, so the game's own cursor sprite can follow it while the
+         * same movement still feeds mouse-look on the sticks. */
+        release_cursor_clip(capture.clipped);
+        int rx = 0, ry = 0, rw = 0, rh = 0;
+        if (rsx_d3d12_backend_content_rect(&rx, &ry, &rw, &rh) && rw > 0 && rh > 0) {
+            float px = 0.0f, py = 0.0f;
+            bool inside = false;
+            player::content_to_pointer(cursor.x, cursor.y, rx, ry, rw, rh, &px, &py, &inside);
+            player::publish_pointer(px, py, inside && in_client, true);
         } else {
-            release_cursor_clip(capture.clipped);
-            if (!in_client) {
-                capture.window = nullptr;
-                player::step_mouse_virtual_stick(mouse_virt_x, mouse_virt_y, 0, 0, sens, dt_sec);
-                player::step_mouse_virtual_stick(mouse_look_x, mouse_look_y, 0, 0, sens, dt_sec);
-                return;
-            }
+            player::publish_pointer(0.0f, 0.0f, false, true);
         }
 
-        if (!changed) {
-            raw_dx = cursor.x - capture.cursor.x;
-            raw_dy = cursor.y - capture.cursor.y;
-        }
-
-        if (is_borderless) {
-            POINT center{(screen_rect.left + screen_rect.right) / 2,
-                         (screen_rect.top + screen_rect.bottom) / 2};
-            if ((cursor.x != center.x || cursor.y != center.y) && SetCursorPos(center.x, center.y)) {
-                capture.cursor = center;
-            } else {
-                capture.cursor = cursor;
-            }
-        } else {
-            capture.cursor = cursor;
-        }
+        tracker.sample(cursor.x, cursor.y, changed, raw_dx, raw_dy);
+        capture.cursor = cursor;
         capture.window = hwnd;
+        if (!in_client) {
+            raw_dx = 0;
+            raw_dy = 0;
+        }
     }
 
-    bool held = config.mouse_look && (mouse_buttons & 2);
-    if (held) {
-        // Right click held: mouse look / camera aim (drives Left stick smoothly across 250 Hz ticks)
-        player::step_mouse_virtual_stick(mouse_look_x, mouse_look_y, raw_dx, raw_dy, sens * 1.1f, dt_sec);
+    out_raw_dx = raw_dx;
+    out_raw_dy = raw_dy;
+
+    const bool drive_lstick = free_look || (!config.pc_controls && config.mouse_look && (mouse_buttons & 2));
+    if (drive_lstick) {
+        /* Double the L-stick mouse gain so camera/aim sweeps feel responsive. */
+        player::step_mouse_virtual_stick(mouse_look_x, mouse_look_y, raw_dx, raw_dy, sens * 2.2f, dt_sec);
         v[player::L_LEFT] = std::max(v[player::L_LEFT], std::max(0.f, -mouse_look_x));
         v[player::L_RIGHT] = std::max(v[player::L_RIGHT], std::max(0.f, mouse_look_x));
         v[player::L_UP] = std::max(v[player::L_UP], std::max(0.f, -mouse_look_y));
         v[player::L_DOWN] = std::max(v[player::L_DOWN], std::max(0.f, mouse_look_y));
-        player::step_mouse_virtual_stick(mouse_virt_x, mouse_virt_y, 0, 0, sens, dt_sec);
     } else {
-        player::step_mouse_virtual_stick(mouse_virt_x, mouse_virt_y, raw_dx, raw_dy, sens, dt_sec);
         player::step_mouse_virtual_stick(mouse_look_x, mouse_look_y, 0, 0, sens, dt_sec);
     }
+    /* Always feed raw movement to Sixaxis virtual tilt so motion steering and
+     * gestures work alongside L-stick aiming instead of being zeroed out. */
+    player::step_mouse_virtual_stick(mouse_virt_x, mouse_virt_y, raw_dx, raw_dy, sens, dt_sec);
 }
 ps3_host_pad_report to_host_report(const player::Report &r) {
     ps3_host_pad_report out{};
@@ -298,21 +309,80 @@ ps3_host_pad_report sample_keyboard(bool foreground, HWND hwnd, MouseCapture &ca
     std::array<float, player::ACTION_COUNT> kb_values{};
     const bool overlay_open = bakugan_savedata_overlay_active();
     if (foreground && !overlay_open) {
-        for (int i = 0; i < player::ACTION_COUNT; ++i)
-            kb_values[i] = player::binding_strength(config.keyboard[i], nullptr, true, config.deadzone);
         int mouse_buttons = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) ? 1 : 0) |
                             ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) ? 2 : 0) |
                             ((GetAsyncKeyState(VK_MBUTTON) & 0x8000) ? 4 : 0);
         if (vm.active) mouse_buttons = vm.segs[vm.cur].buttons;
+
+        /* Wheel notches become crisp L3 pulses with a short off-gap between notches. */
+        const int notches = wheel_pulse.ready(now) ? rsx_d3d12_backend_take_mouse_wheel() : 0;
+        const int wheel = wheel_pulse.step(notches, now);
+
         bool in_client = false;
-        update_mouse(hwnd, kb_values, capture,
-                    mouse_virt_x, mouse_virt_y, mouse_look_x, mouse_look_y,
-                     mouse_buttons, in_client, vm, dt_sec);
-        if (config.mouse_left_cross && (mouse_buttons & 1) && (vm.active || in_client))
-            kb_values[player::CROSS] = 1.0f;
+        int raw_dx = 0, raw_dy = 0;
+
+        if (config.pc_controls) {
+            const player::GameInputContext context =
+                player::current_context(cellGcm_flip_request_count());
+            const bool want_lstick =
+                (player::pointer_mode_for(context) == player::PointerMode::Relative);
+            update_mouse(hwnd, kb_values, capture,
+                         mouse_virt_x, mouse_virt_y, mouse_look_x, mouse_look_y,
+                         mouse_buttons, in_client, raw_dx, raw_dy,
+                         vm, dt_sec, want_lstick);
+            const int active_buttons = (vm.active || in_client) ? mouse_buttons : 0;
+
+            player::PcRawInput raw;
+            raw.lmb = (active_buttons & 1) != 0;
+            raw.rmb = (active_buttons & 2) != 0;
+            raw.mmb = (active_buttons & 4) != 0;
+            raw.space = (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
+            raw.enter = (GetAsyncKeyState(VK_RETURN) & 0x8000) != 0;
+            raw.esc = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+            raw.backspace = (GetAsyncKeyState(VK_BACK) & 0x8000) != 0;
+            raw.tab = (GetAsyncKeyState(VK_TAB) & 0x8000) != 0;
+            raw.shift = (GetAsyncKeyState(VK_LSHIFT) & 0x8000) != 0;
+            raw.q = (GetAsyncKeyState('Q') & 0x8000) != 0;
+            raw.e = (GetAsyncKeyState('E') & 0x8000) != 0;
+            raw.key1 = (GetAsyncKeyState('1') & 0x8000) != 0;
+            raw.key2 = (GetAsyncKeyState('2') & 0x8000) != 0;
+            raw.key3 = (GetAsyncKeyState('3') & 0x8000) != 0;
+            raw.up = ((GetAsyncKeyState(VK_UP) | GetAsyncKeyState('W')) & 0x8000) != 0;
+            raw.down = ((GetAsyncKeyState(VK_DOWN) | GetAsyncKeyState('S')) & 0x8000) != 0;
+            raw.left = ((GetAsyncKeyState(VK_LEFT) | GetAsyncKeyState('A')) & 0x8000) != 0;
+            raw.right = ((GetAsyncKeyState(VK_RIGHT) | GetAsyncKeyState('D')) & 0x8000) != 0;
+            raw.wheel = wheel;
+            raw.pointer_valid = vm.active || in_client;
+            raw.shake_throw = shake_detector.step(raw_dx, raw_dy, dt_sec, now);
+
+            const bool dpad_any = raw.up || raw.down || raw.left || raw.right;
+            player::publish_pointer_nav(nav_switch.step(dpad_any, raw_dx, raw_dy));
+
+            player::PcSchemeOutput scheme;
+            player::apply_pc_scheme(context, raw, scheme);
+            for (int i = 0; i < player::ACTION_COUNT; ++i)
+                kb_values[i] = std::max(kb_values[i], scheme.values[i]);
+        } else {
+            rsx_d3d12_backend_take_mouse_wheel();
+            for (int i = 0; i < player::ACTION_COUNT; ++i)
+                kb_values[i] = player::binding_strength(config.keyboard[i], nullptr, true, config.deadzone);
+            update_mouse(hwnd, kb_values, capture,
+                         mouse_virt_x, mouse_virt_y, mouse_look_x, mouse_look_y,
+                         mouse_buttons, in_client, raw_dx, raw_dy,
+                         vm, dt_sec, false);
+            player::publish_pointer_nav(true);
+            if (config.mouse_left_cross && (mouse_buttons & 1) && (vm.active || in_client))
+                kb_values[player::CROSS] = 1.0f;
+        }
     } else {
         release_cursor_clip(capture.clipped);
         capture.window = nullptr;
+        rsx_d3d12_backend_take_mouse_wheel(); /* drop notches while unfocused */
+        wheel_pulse.reset();
+        nav_switch.reset();
+        shake_detector.reset();
+        player::publish_pointer_nav(true);
+        player::publish_pointer(0.0f, 0.0f, false, false);
         mouse_virt_x = 0.0f;
         mouse_virt_y = 0.0f;
         mouse_look_x = 0.0f;
@@ -435,6 +505,19 @@ unsigned __stdcall run(void *) {
         for (int i = 0; i < MAX_PORTS; ++i)
             ports[i] = next_ports[i];
         ReleaseSRWLockExclusive(&lock);
+        port0_gamepad.store(next_ports[0].connected && next_ports[0].is_gamepad ? 1 : 0,
+                            std::memory_order_relaxed);
+
+        const bool overlay_open = bakugan_savedata_overlay_active();
+        static const char *const os_cursor = getenv("BAKUGAN_PC_OS_CURSOR");
+        const bool mouse_controls = config.pc_controls && foreground && !overlay_open &&
+                                    next_ports[0].connected && !next_ports[0].is_gamepad &&
+                                    !vm.active && player::pointer_snapshot(nullptr, nullptr, nullptr);
+        const bool j1_drawn = player::pointer_drawn(cellGcm_flip_request_count());
+        const bool video_active = rsx_d3d12_backend_video_active() != 0;
+        const bool cursor_visible =
+            player::should_show_os_cursor(mouse_controls, j1_drawn, video_active, os_cursor);
+        rsx_d3d12_backend_set_cursor_visible(cursor_visible);
 
         std::array<RumbleTarget, MAX_PORTS> targets{};
         AcquireSRWLockExclusive(&rumble_lock);
@@ -444,7 +527,6 @@ unsigned __stdcall run(void *) {
         }
         ReleaseSRWLockExclusive(&rumble_lock);
 
-        const bool overlay_open = bakugan_savedata_overlay_active();
         for (int p = 0; p < MAX_PORTS; ++p) {
             const SDL_JoystickID cur_id = next_ports[p].is_gamepad ? next_ports[p].device_id : 0;
             const SDL_JoystickID old_id = applied_rumble[p].device_id;
@@ -590,4 +672,16 @@ bool bakugan_input_gamepad_snapshot(ps3_host_pad_report *out) {
 }
 int bakugan_input_button_prompt_style() {
     return active_prompt_style.load(std::memory_order_relaxed);
+}
+
+bool bakugan_input_pc_mouse_enabled() {
+    return installed.load(std::memory_order_relaxed) &&
+           config.pc_controls && config.input != player::InputMode::Gamepad &&
+           !port0_gamepad.load(std::memory_order_relaxed);
+}
+
+/* The pointer hooks run on the guest thread; these read only atomics and the
+ * port config, never the guest memory. */
+extern "C" bool bakugan_input_pointer(float *x, float *y) {
+    return bakugan_input_pc_mouse_enabled() && player::pointer_snapshot(x, y, nullptr);
 }

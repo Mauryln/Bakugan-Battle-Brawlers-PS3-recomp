@@ -155,6 +155,16 @@ D3D12/WASAPI no son portables entre procesos). `start` graba en una sesión
 aislada; F5 guarda, F9 recarga el último checkpoint y `play` relanza el juego con
 una copia limpia del savedata. Detalles y límites en `docs/SCENE_CHECKPOINTS.md`.
 
+### Entrada de PC (teclado, ratón y cursor)
+
+`bakugan-recomp/input_context.*` define la fase de juego y el mapa de PC por
+fase; `input_bridge.cpp` la aplica sobre el pad virtual y publica la posición
+absoluta del cursor en el espacio interno 1280x720. Los hooks de
+`bakugan-recomp/stubs.cpp` reactivan el puntero Wii que el `EBOOT.elf` conserva
+compilado y seleccionan el icono de atributo del Shooting Battle. El detalle,
+los botones por fase y las variables de ajuste están en
+[PC_CONTROLS.md](PC_CONTROLS.md).
+
 ## 6. Guardrails: cambios y opciones de alto riesgo
 
 | Evitar | Razón demostrada o riesgo |

@@ -1282,6 +1282,8 @@ int main(int argc, char** argv)
     ppu_hle_init();          /* firmware import NID -> HLE handlers */
     extern void bakugan_install_pause_trace();
     bakugan_install_pause_trace();
+    extern void bakugan_install_pc_input();
+    bakugan_install_pc_input();
     ppu_sysprx_register();   /* boot-critical CRT */
     ppu_fs_register();       /* cellFs over the game directory */
     lv2_init_syscalls();     /* the lv2 syscall table */

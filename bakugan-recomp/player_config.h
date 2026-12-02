@@ -59,6 +59,9 @@ struct Config {
     std::string device_guid, device_serial;
     std::array<Binding, ACTION_COUNT> keyboard{}, gamepad{};
     bool mouse_look = true, mouse_left_cross = true;
+    /* Native PC control scheme: per-phase keyboard/mouse routing plus the Wii
+     * pointer. Off restores the pre-scheme pad-only behaviour. */
+    bool pc_controls = true;
 };
 void apply_sixaxis_profile(Config &config, SixaxisProfile profile);
 const wchar_t *action_name(int action, bool english = false);

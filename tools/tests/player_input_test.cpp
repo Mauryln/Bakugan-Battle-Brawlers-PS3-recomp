@@ -6,8 +6,10 @@
 #include "player_config.h"
 #include "gamepad_devices.h"
 #include "input_model.h"
+#include "input_context.h"
 #include <filesystem>
 #include <cstdio>
+#include <cmath>
 #include <limits>
 
 static int failures = 0;
@@ -890,6 +892,347 @@ int main() {
             for (auto* fmt : cache.formats) CHECK(fmt == nullptr);
             Gdiplus::GdiplusShutdown(gdi_token);
         }
+    }
+
+    /* --- PC control scheme -------------------------------------------------
+     * Unified explicit bindings stay consistent across all game phases while
+     * relative/absolute mouse modes and shake-throw gating follow the phase. */
+    {
+        PcRawInput raw;
+        PcSchemeOutput out;
+
+        raw.lmb = true;
+        apply_pc_scheme(GameInputContext::Menu, raw, out);
+        CHECK(out.values[CROSS] > 0.25f && out.values[R2] == 0.0f && out.use_pointer && !out.look_with_mouse);
+
+        out = {};
+        apply_pc_scheme(GameInputContext::ShootingBattle, raw, out);
+        CHECK(out.values[CROSS] > 0.25f && out.use_pointer && !out.look_with_mouse);
+
+        out = {};
+        raw = {};
+        raw.rmb = true;
+        apply_pc_scheme(GameInputContext::Aiming, raw, out);
+        CHECK(out.values[CIRCLE] > 0.25f && out.values[L2] == 0.0f);
+        CHECK(out.look_with_mouse && !out.use_pointer);
+
+        out = {};
+        raw = {};
+        raw.esc = true;
+        apply_pc_scheme(GameInputContext::Menu, raw, out);
+        CHECK(out.values[CIRCLE] > 0.25f);
+
+        out = {};
+        raw = {};
+        raw.mmb = true;
+        apply_pc_scheme(GameInputContext::PowerAndThrow, raw, out);
+        CHECK(out.values[R2] > 0.25f && out.look_with_mouse);
+
+        out = {};
+        raw = {};
+        raw.space = true;
+        apply_pc_scheme(GameInputContext::BattleCardPrompt, raw, out);
+        CHECK(out.values[R2] > 0.25f && out.use_pointer && !out.look_with_mouse);
+        out = {};
+        apply_pc_scheme(GameInputContext::PowerAndThrow, raw, out);
+        CHECK(out.values[R2] > 0.25f && out.look_with_mouse);
+        out = {};
+        raw.shake_throw = true;
+        apply_pc_scheme(GameInputContext::Menu, raw, out);
+        CHECK(out.values[MOTION_THROW] > 0.25f && out.values[R2] > 0.25f);
+
+        out = {};
+        raw = {};
+        raw.wheel = 1;
+        apply_pc_scheme(GameInputContext::Aiming, raw, out);
+        CHECK(out.values[L3] > 0.25f && out.values[R1] == 0.0f && out.values[L1] == 0.0f);
+        out = {};
+        raw.wheel = -1;
+        apply_pc_scheme(GameInputContext::Menu, raw, out);
+        CHECK(out.values[L3] > 0.25f);
+        out = {};
+        raw.wheel = 2;
+        apply_pc_scheme(GameInputContext::Rolling, raw, out);
+        CHECK(out.values[L3] > 0.25f && out.look_with_mouse);
+
+        out = {};
+        raw = {};
+        raw.up = true;
+        raw.down = true;
+        raw.left = true;
+        raw.right = true;
+        raw.enter = true;
+        raw.backspace = true;
+        raw.q = true;
+        raw.e = true;
+        raw.key1 = true;
+        raw.key2 = true;
+        raw.key3 = true;
+        apply_pc_scheme(GameInputContext::ArenaCardSelect, raw, out);
+        CHECK(out.values[UP] > 0.25f && out.values[DOWN] > 0.25f &&
+              out.values[LEFT] > 0.25f && out.values[RIGHT] > 0.25f);
+        CHECK(out.values[START] > 0.25f && out.values[SELECT] > 0.25f);
+        CHECK(out.values[SQUARE] > 0.25f && out.values[TRIANGLE] > 0.25f);
+        CHECK(out.values[R1] > 0.25f && out.values[L1] > 0.25f && out.values[L2] > 0.25f);
+        CHECK(out.use_pointer && !out.look_with_mouse);
+
+        /* Shake throw fires in PowerAndThrow, PowerBattle, or whenever R2 is held. */
+        out = {};
+        raw = {};
+        raw.shake_throw = true;
+        apply_pc_scheme(GameInputContext::Menu, raw, out);
+        CHECK(out.values[MOTION_THROW] == 0.0f);
+        out = {};
+        apply_pc_scheme(GameInputContext::PowerAndThrow, raw, out);
+        CHECK(out.values[MOTION_THROW] > 0.25f);
+        out = {};
+        apply_pc_scheme(GameInputContext::PowerBattle, raw, out);
+        CHECK(out.values[MOTION_THROW] > 0.25f);
+        out = {};
+        raw.mmb = true;
+        apply_pc_scheme(GameInputContext::Menu, raw, out);
+        CHECK(out.values[MOTION_THROW] > 0.25f && out.values[R2] > 0.25f);
+
+        /* SyncBattle & Rolling drive look_with_mouse (Relative). */
+        out = {};
+        raw = {};
+        apply_pc_scheme(GameInputContext::SyncBattle, raw, out);
+        CHECK(out.look_with_mouse && !out.use_pointer);
+
+        /* No scheme values at all for the neutral state. */
+        out = {};
+        raw = {};
+        apply_pc_scheme(GameInputContext::Menu, raw, out);
+        for (int a = 0; a < ACTION_COUNT; ++a) CHECK(out.values[a] == 0.0f);
+
+        CHECK(pc_button_bit("cross") == 0x0004 && pc_button_bit("r2") == 0x0080);
+        CHECK(pc_button_bit("nope") == 0 && pc_button_bit("") == 0);
+        CHECK(action_from_pc_button(pc_button_bit("cross")) == CROSS);
+        CHECK(action_from_pc_button(pc_button_bit("l1")) == L1);
+        CHECK(action_from_pc_button(pc_button_bit("start")) == START);
+        CHECK(action_from_pc_button(0x4000u) == -1);
+    }
+
+    /* --- D-pad / pointer switching, wheel L3 pulse, Bakugan slots, mouse shake & L-stick gain --- */
+    {
+        PointerNavSwitch nav;
+        CHECK(nav.active());
+        CHECK(!nav.step(true, 0, 0) && !nav.active());
+        CHECK(!nav.step(false, 1, 1) && !nav.active()); /* < 4 px jitter ignored */
+        CHECK(!nav.step(true, 10, 10) && !nav.active()); /* held D-pad keeps priority */
+        CHECK(nav.step(false, 2, 2) && nav.active()); /* >= 4 px restores pointer */
+        CHECK(!nav.step(true, 0, 0) && !nav.active());
+        nav.reset();
+        CHECK(nav.active());
+
+        WheelPulse wp;
+        CHECK(wp.ready(50) && wp.step(0, 50) == 0);
+        CHECK(wp.step(120, 100) == 1);
+        CHECK(!wp.ready(100));
+        CHECK(wp.step(0, 140) == 1);
+        CHECK(wp.step(0, 179) == 1);
+        CHECK(wp.step(0, 180) == 0);
+        CHECK(!wp.ready(200) && wp.step(120, 200) == 0); /* enforced off-gap */
+        CHECK(!wp.ready(229));
+        CHECK(wp.ready(230));
+        CHECK(wp.step(-120, 230) == -1);
+        CHECK(wp.step(0, 310) == 0);
+        wp.reset();
+        CHECK(wp.ready(0) && wp.step(0, 0) == 0);
+
+        CHECK(pick_bakugan_slot(640.0f, 360.0f, 1) == 0);
+        CHECK(pick_bakugan_slot(200.0f, 360.0f, 1) == -1);
+        CHECK(pick_bakugan_slot(640.0f, 650.0f, 1) == -1);
+        CHECK(pick_bakugan_slot(640.0f, 80.0f, 1) == -1);
+        CHECK(pick_bakugan_slot(400.0f, 360.0f, 2) == 0);
+        CHECK(pick_bakugan_slot(880.0f, 360.0f, 2) == 1);
+        CHECK(pick_bakugan_slot(150.0f, 360.0f, 2) == -1);
+        CHECK(pick_bakugan_slot(300.0f, 360.0f, 3) == 0);
+        CHECK(pick_bakugan_slot(640.0f, 360.0f, 3) == 1);
+        CHECK(pick_bakugan_slot(980.0f, 360.0f, 3) == 2);
+        CHECK(pick_bakugan_slot(50.0f, 360.0f, 3) == -1);
+        CHECK(pick_bakugan_slot(1230.0f, 360.0f, 3) == -1);
+        CHECK(pick_bakugan_slot(640.0f, 620.0f, 3) == -1);
+        CHECK(pick_bakugan_slot(640.0f, 360.0f, 0) == -1);
+
+        MouseShakeDetector shake;
+        uint64_t t = 1000;
+        bool aimed_triggered = false;
+        for (int i = 0; i < 20; ++i) {
+            t += 4;
+            if (shake.step(3, 0, 0.004f, t))
+                aimed_triggered = true;
+        }
+        CHECK(!aimed_triggered); /* steady aiming must not trigger throw */
+
+        /* Horizontal shake (+25 px then -25 px) triggers once and enforces 220 ms cooldown. */
+        shake.reset();
+        CHECK(!shake.step(25, 0, 0.016f, 2000));
+        CHECK(shake.step(-25, 0, 0.016f, 2030));
+        CHECK(!shake.step(30, 0, 0.016f, 2080));
+        CHECK(!shake.step(-30, 0, 0.016f, 2100)); /* inside cooldown */
+
+        /* Sustained shake re-arms after cooldown. */
+        CHECK(!shake.step(25, 0, 0.016f, 2260));
+        CHECK(shake.step(-25, 0, 0.016f, 2290));
+
+        /* Vertical shake and sharp flick both trigger, producing sensors[1] == 59 (-4.0G). */
+        shake.reset();
+        CHECK(!shake.step(0, 22, 0.016f, 3000));
+        CHECK(shake.step(0, -22, 0.016f, 3030));
+
+        shake.reset();
+        CHECK(shake.step(90, 0, 0.012f, 4000));
+
+        Config cfg = defaults();
+        std::array<float, ACTION_COUNT> values{};
+        values[R2] = 1.0f;
+        values[MOTION_THROW] = 1.0f;
+        SixaxisState six;
+        MotionPulse pulse;
+        const Report throw_rep = make_keyboard_mouse_report(values, 0.0f, 0.0f, cfg, 0.016f, 4000, six, pulse, true);
+        CHECK(throw_rep.r2 == 255 && throw_rep.sensors[1] == 59);
+
+        /* Higher L-stick gain produces larger deflection for the same mouse delta. */
+        float slow_x = 0.0f, slow_y = 0.0f;
+        float fast_x = 0.0f, fast_y = 0.0f;
+        step_mouse_virtual_stick(slow_x, slow_y, 20, 0, 0.5f * 1.1f, 0.016f);
+        step_mouse_virtual_stick(fast_x, fast_y, 20, 0, 0.5f * 2.2f, 0.016f);
+        CHECK(fast_x > slow_x * 1.5f);
+    }
+
+    /* --- phase routing ---------------------------------------------------- */
+    {
+        reset_context();
+        CHECK(current_context(100) == GameInputContext::Menu);
+        publish_context(GameInputContext::Aiming, 100);
+        CHECK(current_context(100) == GameInputContext::Aiming);
+        CHECK(current_context(110) == GameInputContext::Aiming);
+        CHECK(current_context(113) == GameInputContext::Menu); /* stale -> menu */
+        publish_context(GameInputContext::ShootingBattle, 200);
+        CHECK(pointer_mode_for(GameInputContext::ShootingBattle) == PointerMode::Absolute);
+        CHECK(pointer_mode_for(GameInputContext::BakuganTray) == PointerMode::Absolute);
+        CHECK(pointer_mode_for(GameInputContext::Aiming) == PointerMode::Relative);
+        CHECK(pointer_mode_for(GameInputContext::PowerAndThrow) == PointerMode::Relative);
+        CHECK(pointer_mode_for(GameInputContext::ArenaCardSelect) == PointerMode::Absolute);
+        /* Unsigned wrap of the flip counter must not look stale. */
+        publish_context(GameInputContext::Rolling, 0xFFFFFFFEu);
+        CHECK(current_context(0x00000001u) == GameInputContext::Rolling);
+        reset_context();
+        CHECK(current_context(5) == GameInputContext::Menu);
+    }
+
+    /* --- window client -> 1280x720 pointer -------------------------------- */
+    {
+        float px = 0.0f, py = 0.0f;
+        bool inside = false;
+        /* Perfect 16:9: client (0,0,1280,720). */
+        content_to_pointer(0, 0, 0, 0, 1280, 720, &px, &py, &inside);
+        CHECK(px == 0.0f && py == 0.0f && inside);
+        content_to_pointer(1279, 719, 0, 0, 1280, 720, &px, &py, &inside);
+        CHECK(px > 1278.0f && py > 718.0f && inside);
+
+        /* 1920x1080 window, 16:9 content filling it. */
+        content_to_pointer(960, 540, 0, 0, 1920, 1080, &px, &py, &inside);
+        CHECK(std::abs(px - 640.0f) < 0.01f && std::abs(py - 360.0f) < 0.01f && inside);
+
+        /* Ultrawide 2560x1080: 16:9 content is 1920x1080 letterboxed at x=320. */
+        content_to_pointer(1280, 540, 320, 0, 1920, 1080, &px, &py, &inside);
+        CHECK(std::abs(px - 640.0f) < 0.01f && std::abs(py - 360.0f) < 0.01f && inside);
+        content_to_pointer(10, 540, 320, 0, 1920, 1080, &px, &py, &inside);
+        CHECK(!inside && px == 0.0f); /* bar area clamps to the edge */
+
+        /* 4:3 window 1024x768: content is 1024x576 centered at y=96. */
+        content_to_pointer(512, 384, 0, 96, 1024, 576, &px, &py, &inside);
+        CHECK(std::abs(px - 640.0f) < 0.01f && std::abs(py - 360.0f) < 0.01f && inside);
+
+        /* Degenerate rect (window minimizing) never divides by zero. */
+        content_to_pointer(5, 5, 0, 0, 0, 0, &px, &py, &inside);
+        CHECK(!inside && px == 0.0f && py == 0.0f);
+    }
+
+    /* --- absolute <-> relative transitions -------------------------------- */
+    {
+        PointerTracker t;
+        int dx = 0, dy = 0;
+        t.set_mode(true);
+        t.sample(800, 600, false, dx, dy);
+        CHECK(dx == 0 && dy == 0); /* first sample primes the tracker */
+        t.sample(812, 590, false, dx, dy);
+        CHECK(dx == 12 && dy == -10);
+
+        t.set_mode(false); /* switch to mouse look */
+        t.sample(300, 200, false, dx, dy);
+        CHECK(dx == 0 && dy == 0); /* no jump from the absolute position */
+        t.sample(305, 202, false, dx, dy);
+        CHECK(dx == 5 && dy == 2);
+
+        t.sample(900, 900, true, dx, dy); /* focus loss / window move */
+        CHECK(dx == 0 && dy == 0);
+        t.sample(901, 899, false, dx, dy);
+        CHECK(dx == 1 && dy == -1);
+
+        t.reset();
+        t.sample(400, 300, false, dx, dy);
+        CHECK(dx == 0 && dy == 0);
+    }
+
+    /* --- pointer publishing round trip ------------------------------------ */
+    {
+        float x = -1.0f, y = -1.0f;
+        bool absolute = false;
+        publish_pointer(640.0f, 360.0f, true, true);
+        CHECK(pointer_snapshot(&x, &y, &absolute));
+        CHECK(std::abs(x - 640.0f) < 0.01f && std::abs(y - 360.0f) < 0.01f && absolute);
+        publish_pointer(0.0f, 0.0f, false, false);
+        CHECK(!pointer_snapshot(&x, &y, &absolute) && !absolute);
+    }
+
+    /* --- cursor draw expires at the first flip without J1 ----------------- */
+    {
+        reset_context();
+        CHECK(!pointer_drawn(0));
+        publish_pointer_draw(11);
+        CHECK(!pointer_drawn(10));
+        CHECK(pointer_drawn(11));
+        publish_pointer_draw(12);
+        CHECK(pointer_drawn(11) && pointer_drawn(12));
+        CHECK(!pointer_drawn(13));
+        publish_pointer_draw(~0u);
+        publish_pointer_draw(0);
+        CHECK(pointer_drawn(~0u) && pointer_drawn(0));
+        reset_context();
+        CHECK(!pointer_drawn(0) && !pointer_drawn(~0u));
+    }
+
+    /* --- OS cursor visibility policy across content, native video, and overrides --- */
+    {
+        CHECK(!should_show_os_cursor(true, true, false, nullptr));   /* J1 replaces OS arrow */
+        CHECK(should_show_os_cursor(true, false, false, nullptr));   /* OS arrow returns when no J1 */
+        CHECK(!should_show_os_cursor(true, false, true, nullptr));   /* native video hides OS arrow even without J1 */
+        CHECK(!should_show_os_cursor(true, true, true, nullptr));    /* native video hides OS arrow */
+        CHECK(should_show_os_cursor(false, true, false, nullptr));   /* outside content / overlay / gamepad / PcControls=0 */
+        CHECK(should_show_os_cursor(false, false, true, nullptr));   /* outside content / overlay / gamepad / PcControls=0 stays visible during video */
+        CHECK(should_show_os_cursor(false, true, false, "0"));       /* override does not hide outside mouse controls */
+        CHECK(!should_show_os_cursor(true, false, false, "0"));      /* BAKUGAN_PC_OS_CURSOR=0 hides */
+        CHECK(should_show_os_cursor(true, true, false, "1"));        /* BAKUGAN_PC_OS_CURSOR=1 keeps visible */
+        CHECK(should_show_os_cursor(true, false, true, "1"));        /* BAKUGAN_PC_OS_CURSOR=1 overrides even during video */
+    }
+
+    /* --- keyboard report regression with the scheme off ------------------- */
+    {
+        Config plain = defaults();
+        plain.pc_controls = false;
+        CHECK(!has_input_overrides(plain) == false); /* pc_controls counts as an override */
+        std::array<float, ACTION_COUNT> values{};
+        values[CROSS] = 1.0f;
+        SixaxisState six;
+        MotionPulse pulse;
+        const Report r = make_keyboard_mouse_report(values, 0.0f, 0.0f, plain, 0.016f, 0, six, pulse, true);
+        CHECK((r.buttons & (1u << CROSS)) != 0); /* Report bits follow the Action enum */
+        CHECK(r.lx >= 120 && r.lx <= 136); /* neutral stick */
+        const Report idle = make_keyboard_mouse_report({}, 0.0f, 0.0f, plain, 0.016f, 0, six, pulse, true);
+        CHECK(idle.buttons == 0);
     }
 
     std::printf("Player config / input model: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);

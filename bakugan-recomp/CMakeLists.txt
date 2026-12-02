@@ -357,10 +357,10 @@ if(WIN32)
     )
 
     include(cmake/SDL3.cmake)
-    target_sources(${PROJECT_NAME} PRIVATE input_bridge.cpp player_config.cpp gamepad_devices.cpp)
+    target_sources(${PROJECT_NAME} PRIVATE input_bridge.cpp input_context.cpp player_config.cpp gamepad_devices.cpp)
     # Keep SDL headers scoped: changing every lifted PPU compile command would
     # trigger a large rebuild even though the lifts do not use host input.
-    set_source_files_properties(input_bridge.cpp player_config.cpp gamepad_devices.cpp
+    set_source_files_properties(input_bridge.cpp input_context.cpp player_config.cpp gamepad_devices.cpp
         PROPERTIES INCLUDE_DIRECTORIES "${BAKUGAN_SDL3_ROOT}/include")
     target_link_libraries(${PROJECT_NAME} PRIVATE "${BAKUGAN_SDL3_LIBRARY}")
     target_link_options(${PROJECT_NAME} PRIVATE
@@ -426,7 +426,7 @@ if(WIN32)
     install(FILES "${BAKUGAN_SDL3_ROOT}/LICENSE.txt" DESTINATION bin/licenses RENAME SDL3.txt)
     install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/shaders/fsr1" DESTINATION bin/shaders)
     add_executable(PlayerInputTest EXCLUDE_FROM_ALL
-        ../tools/tests/player_input_test.cpp player_config.cpp gamepad_devices.cpp)
+        ../tools/tests/player_input_test.cpp input_context.cpp player_config.cpp gamepad_devices.cpp)
     target_include_directories(PlayerInputTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${BAKUGAN_SDL3_ROOT}/include")
     target_link_libraries(PlayerInputTest PRIVATE user32 gdiplus "${BAKUGAN_SDL3_LIBRARY}")
     bakugan_copy_sdl3(PlayerInputTest)
