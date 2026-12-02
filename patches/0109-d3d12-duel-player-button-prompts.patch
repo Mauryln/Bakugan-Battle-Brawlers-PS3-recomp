@@ -1,0 +1,255 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -225,6 +225,7 @@
+     u32 csum;           /* sparse checksum of the source bytes last uploaded */
+     u32 gen, p0, pn;    /* guest generation and page range of those bytes */
+     int prompt_style;   /* button prompt style at last upload */
++    int prompt_variant; /* distinct SRV when a duel needs another style on the same frame */
+     u8  prompt_replaced;
+     u8  prompt_eligible;
+     int cube;           /* resource is a 6-face cube, sampled as TextureCube */
+@@ -4643,13 +4644,15 @@
+ static int s_vp_tex_cursor = 0;
+ 
+ static u64 vp_tex_key_hash(u32 key_off, u32 w, u32 h, u32 fmt, int cube,
+-                           u32 level_count, u32 source_pitch)
++                           u32 level_count, u32 source_pitch, int prompt_variant)
+ {
+     u64 hash = 14695981039346656037ull;
+     hash = hash_mix64(hash, ((u64)key_off << 32) | (u64)fmt);
+     hash = hash_mix64(hash, ((u64)w << 32) | (u64)h);
+     hash = hash_mix64(hash, ((u64)(u32)cube << 32) | (u64)level_count);
+     hash = hash_mix64(hash, (u64)source_pitch);
++    if (prompt_variant)
++        hash = hash_mix64(hash, (u64)prompt_variant);
+     return hash;
+ }
+ 
+@@ -4675,7 +4678,7 @@
+         const VPTexSlot* c = &s_d3d.vp_tex[i];
+         if (!c->res) continue;
+         vp_tex_ht_insert(
+-            vp_tex_key_hash(c->key, c->w, c->h, c->fmt, c->cube, c->mips, c->pitch), i);
++            vp_tex_key_hash(c->key, c->w, c->h, c->fmt, c->cube, c->mips, c->pitch, c->prompt_variant), i);
+     }
+ }
+ 
+@@ -4684,6 +4687,9 @@
+  * -----------------------------------------------------------------------*/
+ #define UI_PROMPT_MAX_ENTRIES 256u
+ #define UI_DUMP_SEEN_MAX      512u
++enum { UI_PROMPT_STYLES = RSX_BUTTON_PROMPTS_KEYBOARD_MOUSE + 1,
++       UI_PROMPT_DUEL_MIX = UI_PROMPT_STYLES,
++       UI_PROMPT_ALL_STYLES = UI_PROMPT_STYLES + UI_PROMPT_STYLES * UI_PROMPT_STYLES };
+ 
+ typedef struct {
+     u64  hash;
+@@ -4700,8 +4706,9 @@
+ } UIPromptWhitelist;
+ 
+ static volatile LONG     s_button_prompt_style = RSX_BUTTON_PROMPTS_PLAYSTATION;
++static volatile LONG     s_duel_button_prompts = 0;
+ static int               s_frame_prompt_style  = RSX_BUTTON_PROMPTS_PLAYSTATION;
+-static UIPromptWhitelist s_ui_prompts[RSX_BUTTON_PROMPTS_KEYBOARD_MOUSE + 1];
++static UIPromptWhitelist s_ui_prompts[UI_PROMPT_ALL_STYLES];
+ static u64               s_ui_dump_seen[UI_DUMP_SEEN_MAX];
+ static u32               s_ui_dump_seen_n      = 0;
+ static int               s_ui_dump_dir_ready   = 0;
+@@ -4716,6 +4723,12 @@
+ int rsx_d3d12_backend_get_button_prompts(void)
+ {
+     return (int)InterlockedCompareExchange(&s_button_prompt_style, 0, 0);
++}
++
++void rsx_d3d12_backend_set_duel_button_prompts(int left, int right)
++{
++    const int valid = left >= 0 && left < UI_PROMPT_STYLES && right >= 0 && right < UI_PROMPT_STYLES;
++    InterlockedExchange(&s_duel_button_prompts, valid ? 1 + left * UI_PROMPT_STYLES + right : 0);
+ }
+ 
+ static int vpchk_on(void);
+@@ -4798,7 +4811,12 @@
+     char root[MAX_PATH];
+     if (!ui_prompt_find_root(root, sizeof root)) return;
+     char dir[MAX_PATH], pattern[MAX_PATH];
+-    snprintf(dir, sizeof dir, "%s\\%s", root, subdirs[style]);
++    if (style < UI_PROMPT_DUEL_MIX) {
++        snprintf(dir, sizeof dir, "%s\\%s", root, subdirs[style]);
++    } else {
++        const int pair = style - UI_PROMPT_DUEL_MIX;
++        snprintf(dir, sizeof dir, "%s\\duel\\%d-%d", root, pair / UI_PROMPT_STYLES, pair % UI_PROMPT_STYLES);
++    }
+     if (!ui_dir_exists(dir)) return;
+     snprintf(pattern, sizeof pattern, "%s\\*.png", dir);
+     WIN32_FIND_DATAA fd;
+@@ -5118,7 +5136,48 @@
+     free(nxt);
+ }
+ 
+-static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips, u32 source_pitch)
++static int ui_duel_draw_style(const D3D12DrawRecord* dr, int left, int right)
++{
++    const u32 width = dr->vp_w, height = dr->vp_h;
++    const u32 parity = s_d3d.vp_parity;
++    if (dr->rt_off || !dr->blend || (dr->depth_key & 1u) || dr->vp_x || dr->vp_y ||
++        !width || !height || width != s_d3d.width || height != s_d3d.height ||
++        !(dr->gpu_input_mask & 1u) || dr->vb_stride < 16 ||
++        dr->vertex_count < 3 || dr->vertex_count > 128 || dr->vp_cb_bytes < 64)
++        return -1;
++
++    // Sys2d stores its final positions in ATTR0 as top-left-origin pixels.
++    const float* cb = (const float*)vp_cb_data(parity, dr->vp_cb_slot);
++    if (cb[0] != -1.0f || cb[5] != 1.0f || cb[12] != width * 0.5f ||
++        cb[13] != height * -0.5f || cb[15] != 1.0f)
++        return -1;
++
++    const VPStream* vb = &s_d3d.vp_vb[parity];
++    if (!vb->mapped || (u64)dr->vb_byte_offset + (u64)dr->vertex_count * dr->vb_stride > vb->capacity)
++        return -1;
++    float min_x = INFINITY, max_x = -INFINITY, min_y = INFINITY, max_y = -INFINITY;
++    for (u32 i = 0; i < dr->vertex_count; ++i) {
++        const float* pos = (const float*)(vb->mapped + dr->vb_byte_offset + (size_t)i * dr->vb_stride);
++        if (!isfinite(pos[0]) || !isfinite(pos[1]))
++            return -1;
++        min_x = fminf(min_x, pos[0]);
++        max_x = fmaxf(max_x, pos[0]);
++        min_y = fminf(min_y, pos[1]);
++        max_y = fmaxf(max_y, pos[1]);
++    }
++    // The bottom scrolling instructions belong to both players, even as their
++    // glyphs move from one side of the screen to the other.
++    if (min_y >= height * 0.84f && max_y <= height * 0.95f)
++        return left == right ? left : UI_PROMPT_DUEL_MIX + left * UI_PROMPT_STYLES + right;
++    if (max_x < width * 0.5f)
++        return left;
++    if (min_x >= width * 0.5f)
++        return right;
++    return -1;
++}
++
++static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips, u32 source_pitch,
++                             int duel_style)
+ {
+     /* TEX_BUDGET=<n>: cap texture uploads per frame. Off by default -- it was
+      * tried against the TDR and does not help, because PERF shows the upload
+@@ -5175,7 +5234,14 @@
+     u32 blkrow  = dxt ? tl.row_bytes : 0;
+     u32 blkrows = dxt ? tl.rows      : 0;
+     const u32 key_off = off;         /* lookup key: the offset as bound */
+-    const u64 tex_kh = vp_tex_key_hash(key_off, w, h, fmt, cube, level_count, source_pitch);
++    const int prompt_eligible = !cube && w >= 16u && h >= 16u && w <= 1024u && h <= 1024u &&
++        (basef == 0x85u || basef == 0x86u || basef == 0x87u || basef == 0x88u);
++    // Keep the ordinary cache key outside the duel and for unrelated sizes.
++    const int variant = duel_style >= 0 && duel_style != s_frame_prompt_style && prompt_eligible && !vpchk_on() &&
++        ui_prompt_style_has_size(duel_style == RSX_BUTTON_PROMPTS_PLAYSTATION ? s_frame_prompt_style : duel_style, w, h)
++        ? duel_style + 1 : 0;
++    const int prompt_style = variant ? duel_style : s_frame_prompt_style;
++    const u64 tex_kh = vp_tex_key_hash(key_off, w, h, fmt, cube, level_count, source_pitch, variant);
+     /* Sparse checksum of a texture's source bytes -- enough to notice an
+      * animated surface changing, cheap enough to run on every bind. */
+     /* (portable helper tex_csum() -- see above; a statement-expression macro
+@@ -5190,9 +5256,10 @@
+                 int i = s_vp_tex_ht[idx].slot_plus1 - 1;
+                 VPTexSlot* c = &s_d3d.vp_tex[i];
+                 if (c->res && c->key == key_off && c->w == w && c->h == h && c->fmt == fmt
+-                    && c->cube == cube && c->mips == level_count && c->pitch == source_pitch) {
++                    && c->cube == cube && c->mips == level_count && c->pitch == source_pitch
++                    && c->prompt_variant == variant) {
+                     if (c->used) return i;                /* already bound this frame */
+-                    if (c->prompt_eligible && c->prompt_style != s_frame_prompt_style) {
++                    if (c->prompt_eligible && c->prompt_style != prompt_style) {
+                         slot = i; break;                  /* button prompt style changed */
+                     }
+                     { static int nocache = -1;            /* TEX_NOCACHE=1: always re-upload */
+@@ -5327,21 +5394,24 @@
+           fprintf(stderr, "[TEXSRC]    data starts at off%+ld (level0=%u bytes)%c",
+                   start_delta, w * h * bpp, 10); } } }
+     if (slot < 0) slot = freeslot;
+-    const int prompt_eligible = !cube && w >= 16u && h >= 16u && w <= 1024u && h <= 1024u &&
+-        (basef == 0x85u || basef == 0x86u || basef == 0x87u || basef == 0x88u);
+     const u8* replaced_rgba = NULL;
+     if (prompt_eligible && !vpchk_on()) {
+         const int dump_mode = ui_dump_mode();
+         const u32 dump_limit = (dump_mode >= 2) ? 1024u : 512u;
+         const int want_dump = (dump_mode > 0 && w <= dump_limit && h <= dump_limit);
+-        const int want_replace = ui_prompt_style_has_size(s_frame_prompt_style, w, h);
++        const int want_replace = ui_prompt_style_has_size(prompt_style, w, h);
+         if (want_dump || want_replace) {
+             const u64 ui_hash = ui_tex_content_hash(vm_base + off, w, h, &tl);
+             if (want_dump) {
+                 ui_dump_texture_once(ui_hash, vm_base + off, w, h, fmt, mips, source_pitch, &tl);
+             }
+             if (want_replace) {
+-                replaced_rgba = ui_prompt_lookup(s_frame_prompt_style, ui_hash, w, h);
++                replaced_rgba = ui_prompt_lookup(prompt_style, ui_hash, w, h);
++                if (!replaced_rgba && prompt_style >= UI_PROMPT_DUEL_MIX) {
++                    // Only the shared font atlas has a paired variant.
++                    const int left_style = (prompt_style - UI_PROMPT_DUEL_MIX) / UI_PROMPT_STYLES;
++                    replaced_rgba = ui_prompt_lookup(left_style, ui_hash, w, h);
++                }
+                 if (replaced_rgba) {
+                     dxfmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+                 }
+@@ -5353,7 +5423,7 @@
+     const int had_res = (t->res != NULL);
+     const int key_changed = had_res &&
+         (t->key != key_off || t->w != w || t->h != h || t->fmt != fmt ||
+-         t->cube != cube || t->mips != level_count || t->pitch != source_pitch);
++         t->cube != cube || t->mips != level_count || t->pitch != source_pitch || t->prompt_variant != variant);
+     /* The upload buffer's rows hold the DECODED image, so they are sized from
+      * dst_row_bytes -- w * bpp is the source row, which is narrower for any
+      * format rsx_texture_decode unpacks. */
+@@ -5760,7 +5830,8 @@
+     t->off = off; t->key = key_off; t->w = w; t->h = h; t->fmt = fmt;
+     t->srv_fmt = dxfmt;
+     t->cube = cube; t->mips = level_count; t->pitch = source_pitch; t->used = 1;
+-    t->prompt_style = s_frame_prompt_style;
++    t->prompt_style = prompt_style;
++    t->prompt_variant = variant;
+     t->prompt_replaced = (u8)(replaced_rgba != NULL);
+     t->prompt_eligible = (u8)prompt_eligible;
+     t->csum = TEX_CSUM(vm_base + off, source_bytes);
+@@ -8122,10 +8193,13 @@
+     for (int _i = 0; _i < VP_TEX_SLOTS; _i++) s_d3d.vp_tex[_i].used = 0;
+     // Latch one style for the draw list and the textures it caches.
+     s_frame_prompt_style = rsx_d3d12_backend_get_button_prompts();
++    const int duel_pair = (int)InterlockedCompareExchange(&s_duel_button_prompts, 0, 0) - 1;
+     for (u32 _d = 0; _d < s_d3d.draw_count && _d < MAX_DRAWS; _d++) {
+         D3D12DrawRecord* dr = &s_d3d.draws[_d];
+         if (dr->zeta_slot >= 0 && draw_writes_zeta(dr)) zeta_writer[dr->zeta_slot] = _d + 1;
+         if (!dr->is_vp || dr->is_clear) continue;
++        const int duel_style = duel_pair < 0 ? -1 :
++            ui_duel_draw_style(dr, duel_pair / UI_PROMPT_STYLES, duel_pair % UI_PROMPT_STYLES);
+         dr->packed_depth_units = 0;
+         /* Debug: RTT_VIEWRT=<hex raw offset> makes display draws sample that
+          * offscreen RT at t0 (the composite blit then shows it fullscreen). */
+@@ -8327,7 +8401,7 @@
+                     int _cube = dr->tex[_u].cube && (dr_cube_mask(dr) & (1u << _u));
+                     int ts = vp_upload_tex_slot(dr->tex[_u].off, dr->tex[_u].w,
+                                                 dr->tex[_u].h, dr->tex[_u].fmt,
+-                                                _cube, dr->tex[_u].mips, dr->tex[_u].pitch);
++                                                 _cube, dr->tex[_u].mips, dr->tex[_u].pitch, duel_style);
+                     if (perf_on()) { s_perf_tex += perf_now() - _tt; s_perf_ntex++;
+                         s_perf_texbytes += (u64)dr->tex[_u].w * dr->tex[_u].h * 4u; }
+                     /* Both forms of the offset are in hand here; the filters
+@@ -12165,6 +12239,7 @@
+ void rsx_d3d12_backend_depth_resolve_tile(u32 dst, u32 src, u32 w, u32 h, u32 cols)
+ { (void)dst; (void)src; (void)w; (void)h; (void)cols; }
+ void rsx_d3d12_backend_set_button_prompts(int style) { (void)style; }
++void rsx_d3d12_backend_set_duel_button_prompts(int left, int right) { (void)left; (void)right; }
+ int  rsx_d3d12_backend_get_button_prompts(void) { return 0; }
+ 
+ #endif /* _WIN32 */
+diff --git a/libs/video/rsx_d3d12_backend.h b/libs/video/rsx_d3d12_backend.h
+--- a/libs/video/rsx_d3d12_backend.h
++++ b/libs/video/rsx_d3d12_backend.h
+@@ -185,6 +185,8 @@
+ } rsx_button_prompt_style;
+ 
+ void rsx_d3d12_backend_set_button_prompts(int style);
++/* Pass negative values to restore a single style for shared screens. */
++void rsx_d3d12_backend_set_duel_button_prompts(int left, int right);
+ int  rsx_d3d12_backend_get_button_prompts(void);
+ 
+ #ifdef __cplusplus

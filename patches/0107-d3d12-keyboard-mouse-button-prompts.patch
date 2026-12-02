@@ -1,0 +1,75 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -4703,14 +4703,14 @@
+ static volatile LONG     s_button_prompt_gen   = 1;
+ static int               s_frame_prompt_style  = RSX_BUTTON_PROMPTS_PLAYSTATION;
+ static u32               s_frame_prompt_gen    = 1;
+-static UIPromptWhitelist s_ui_prompts[3];
++static UIPromptWhitelist s_ui_prompts[RSX_BUTTON_PROMPTS_KEYBOARD_MOUSE + 1];
+ static u64               s_ui_dump_seen[UI_DUMP_SEEN_MAX];
+ static u32               s_ui_dump_seen_n      = 0;
+ static int               s_ui_dump_dir_ready   = 0;
+ 
+ void rsx_d3d12_backend_set_button_prompts(int style)
+ {
+-    if (style < RSX_BUTTON_PROMPTS_PLAYSTATION || style > RSX_BUTTON_PROMPTS_NINTENDO)
++    if (style < RSX_BUTTON_PROMPTS_PLAYSTATION || style > RSX_BUTTON_PROMPTS_KEYBOARD_MOUSE)
+         style = RSX_BUTTON_PROMPTS_PLAYSTATION;
+     if (InterlockedExchange(&s_button_prompt_style, (LONG)style) != (LONG)style)
+         InterlockedIncrement(&s_button_prompt_gen);
+@@ -4789,17 +4789,19 @@
+ 
+ static void ui_prompt_scan_style(int style)
+ {
+-    if (style != RSX_BUTTON_PROMPTS_XBOX && style != RSX_BUTTON_PROMPTS_NINTENDO)
+-        return;
+     UIPromptWhitelist* wl = &s_ui_prompts[style];
+     if (wl->scanned) return;
+     wl->scanned = 1;
+ #if RSX_HAS_STB_IMAGE
++    static const char* const subdirs[] = {
++        [RSX_BUTTON_PROMPTS_XBOX] = "xbox",
++        [RSX_BUTTON_PROMPTS_NINTENDO] = "nintendo",
++        [RSX_BUTTON_PROMPTS_KEYBOARD_MOUSE] = "keyboard_mouse",
++    };
+     char root[MAX_PATH];
+     if (!ui_prompt_find_root(root, sizeof root)) return;
+-    const char* sub = (style == RSX_BUTTON_PROMPTS_XBOX) ? "xbox" : "nintendo";
+     char dir[MAX_PATH], pattern[MAX_PATH];
+-    snprintf(dir, sizeof dir, "%s\\%s", root, sub);
++    snprintf(dir, sizeof dir, "%s\\%s", root, subdirs[style]);
+     if (!ui_dir_exists(dir)) return;
+     snprintf(pattern, sizeof pattern, "%s\\*.png", dir);
+     WIN32_FIND_DATAA fd;
+@@ -4830,7 +4832,7 @@
+ 
+ static int ui_prompt_style_has_size(int style, u32 w, u32 h)
+ {
+-    if (style != RSX_BUTTON_PROMPTS_XBOX && style != RSX_BUTTON_PROMPTS_NINTENDO)
++    if (style == RSX_BUTTON_PROMPTS_PLAYSTATION)
+         return 0;
+     UIPromptWhitelist* wl = &s_ui_prompts[style];
+     if (!wl->scanned) ui_prompt_scan_style(style);
+@@ -4842,7 +4844,7 @@
+ 
+ static const u8* ui_prompt_lookup(int style, u64 hash, u32 w, u32 h)
+ {
+-    if (style != RSX_BUTTON_PROMPTS_XBOX && style != RSX_BUTTON_PROMPTS_NINTENDO)
++    if (style == RSX_BUTTON_PROMPTS_PLAYSTATION)
+         return NULL;
+     UIPromptWhitelist* wl = &s_ui_prompts[style];
+     if (!wl->scanned) ui_prompt_scan_style(style);
+diff --git a/libs/video/rsx_d3d12_backend.h b/libs/video/rsx_d3d12_backend.h
+--- a/libs/video/rsx_d3d12_backend.h
++++ b/libs/video/rsx_d3d12_backend.h
+@@ -180,7 +180,8 @@
+ typedef enum rsx_button_prompt_style {
+     RSX_BUTTON_PROMPTS_PLAYSTATION = 0,
+     RSX_BUTTON_PROMPTS_XBOX = 1,
+-    RSX_BUTTON_PROMPTS_NINTENDO = 2
++    RSX_BUTTON_PROMPTS_NINTENDO = 2,
++    RSX_BUTTON_PROMPTS_KEYBOARD_MOUSE = 3
+ } rsx_button_prompt_style;
+ 
+ void rsx_d3d12_backend_set_button_prompts(int style);

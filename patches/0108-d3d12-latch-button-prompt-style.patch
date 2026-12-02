@@ -1,0 +1,70 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -224,7 +224,7 @@
+     DXGI_FORMAT srv_fmt; /* actual DXGI format of res (differs when RGBA8 replaces DXT) */
+     u32 csum;           /* sparse checksum of the source bytes last uploaded */
+     u32 gen, p0, pn;    /* guest generation and page range of those bytes */
+-    u32 prompt_gen;     /* button prompt style generation at last upload */
++    int prompt_style;   /* button prompt style at last upload */
+     u8  prompt_replaced;
+     u8  prompt_eligible;
+     int cube;           /* resource is a 6-face cube, sampled as TextureCube */
+@@ -4700,9 +4700,7 @@
+ } UIPromptWhitelist;
+ 
+ static volatile LONG     s_button_prompt_style = RSX_BUTTON_PROMPTS_PLAYSTATION;
+-static volatile LONG     s_button_prompt_gen   = 1;
+ static int               s_frame_prompt_style  = RSX_BUTTON_PROMPTS_PLAYSTATION;
+-static u32               s_frame_prompt_gen    = 1;
+ static UIPromptWhitelist s_ui_prompts[RSX_BUTTON_PROMPTS_KEYBOARD_MOUSE + 1];
+ static u64               s_ui_dump_seen[UI_DUMP_SEEN_MAX];
+ static u32               s_ui_dump_seen_n      = 0;
+@@ -4712,8 +4710,7 @@
+ {
+     if (style < RSX_BUTTON_PROMPTS_PLAYSTATION || style > RSX_BUTTON_PROMPTS_KEYBOARD_MOUSE)
+         style = RSX_BUTTON_PROMPTS_PLAYSTATION;
+-    if (InterlockedExchange(&s_button_prompt_style, (LONG)style) != (LONG)style)
+-        InterlockedIncrement(&s_button_prompt_gen);
++    InterlockedExchange(&s_button_prompt_style, (LONG)style);
+ }
+ 
+ int rsx_d3d12_backend_get_button_prompts(void)
+@@ -4884,7 +4881,7 @@
+ 
+ static void ui_prompt_whitelist_shutdown(void)
+ {
+-    for (int s = 0; s < 3; s++) {
++    for (size_t s = 0; s < sizeof s_ui_prompts / sizeof s_ui_prompts[0]; s++) {
+         for (u32 i = 0; i < s_ui_prompts[s].count; i++) {
+             if (s_ui_prompts[s].entries[i].rgba) {
+ #if RSX_HAS_STB_IMAGE
+@@ -5195,7 +5192,7 @@
+                 if (c->res && c->key == key_off && c->w == w && c->h == h && c->fmt == fmt
+                     && c->cube == cube && c->mips == level_count && c->pitch == source_pitch) {
+                     if (c->used) return i;                /* already bound this frame */
+-                    if (c->prompt_eligible && c->prompt_gen != s_frame_prompt_gen) {
++                    if (c->prompt_eligible && c->prompt_style != s_frame_prompt_style) {
+                         slot = i; break;                  /* button prompt style changed */
+                     }
+                     { static int nocache = -1;            /* TEX_NOCACHE=1: always re-upload */
+@@ -5763,7 +5760,7 @@
+     t->off = off; t->key = key_off; t->w = w; t->h = h; t->fmt = fmt;
+     t->srv_fmt = dxfmt;
+     t->cube = cube; t->mips = level_count; t->pitch = source_pitch; t->used = 1;
+-    t->prompt_gen = s_frame_prompt_gen;
++    t->prompt_style = s_frame_prompt_style;
+     t->prompt_replaced = (u8)(replaced_rgba != NULL);
+     t->prompt_eligible = (u8)prompt_eligible;
+     t->csum = TEX_CSUM(vm_base + off, source_bytes);
+@@ -8123,8 +8120,8 @@
+     extern u32 cellGcmResolveLocated(int local, u32 offset);
+     u32 zeta_writer[MAX_DEPTH_SURFACES] = {0};
+     for (int _i = 0; _i < VP_TEX_SLOTS; _i++) s_d3d.vp_tex[_i].used = 0;
+-    s_frame_prompt_style = (int)InterlockedCompareExchange(&s_button_prompt_style, 0, 0);
+-    s_frame_prompt_gen = (u32)InterlockedCompareExchange(&s_button_prompt_gen, 0, 0);
++    // Latch one style for the draw list and the textures it caches.
++    s_frame_prompt_style = rsx_d3d12_backend_get_button_prompts();
+     for (u32 _d = 0; _d < s_d3d.draw_count && _d < MAX_DRAWS; _d++) {
+         D3D12DrawRecord* dr = &s_d3d.draws[_d];
+         if (dr->zeta_slot >= 0 && draw_writes_zeta(dr)) zeta_writer[dr->zeta_slot] = _d + 1;
