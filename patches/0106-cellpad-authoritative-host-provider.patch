@@ -1,0 +1,43 @@
+diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -174,11 +174,15 @@
+     return 1;
+ }
+ 
++static int pad_replaying(void);
++
+ static int pad_port_connected(u32 port_no)
+ {
+     if (port_no >= PAD_MAX_HOST_PORTS)
+         return 0;
+-    return pad_external_report(port_no, NULL) || s_host_state[port_no].connected || port_no == 0;
++    if (s_host_provider)
++        return pad_external_report(port_no, NULL) || (port_no == 0 && pad_replaying());
++    return s_host_state[port_no].connected || port_no == 0;
+ }
+ 
+ /* Per-port "a report has arrived since your last read" flag; see cellPadGetData. */
+@@ -724,6 +728,11 @@
+     unsigned      last_mask;
+     u8            last_an[4];
+ } s_rec;
++
++static int pad_replaying(void)
++{
++    return s_rec.replaying;
++}
+ 
+ static void pad_rec_close(void)
+ {
+@@ -998,7 +1007,9 @@
+     ps3_host_pad_report external = {0};
+     int external_valid = pad_external_report(port_no, &external);
+     if (port_no >= PAD_MAX_HOST_PORTS ||
+-        (!external_valid && !s_host_state[port_no].connected && port_no != 0)) {
++        (s_host_provider
++             ? (!external_valid && !(port_no == 0 && s_rec.replaying))
++             : (!s_host_state[port_no].connected && port_no != 0))) {
+         goto emit;   /* data stays zeroed -> len=0 */
+     }
+     /* port 0 is always a valid (virtual) pad; s_host_state[0] is neutral if no
