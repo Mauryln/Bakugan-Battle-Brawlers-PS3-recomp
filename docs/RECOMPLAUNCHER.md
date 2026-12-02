@@ -1,0 +1,50 @@
+# Guía de desarrollo con RecompStore / RecompLauncher
+
+A partir de esta integración, los desarrollos de **Bakugan: Battle Brawlers — PS3 Recomp** relacionados con arranque, configuración, almacenamiento de datos, empaquetado y releases siguen los estándares oficiales de **RecompStore / RecompLauncher**.
+
+## Referencias oficiales
+
+- Repositorio oficial: https://github.com/elripalda/RecompLauncher
+- Checklist de integración: `docs/ADD-SUPPORT.md` (`https://github.com/elripalda/RecompLauncher/blob/main/docs/ADD-SUPPORT.md`)
+- Guía completa y *Recomp Standards*: `docs/DEVELOPERS.md` (`https://github.com/elripalda/RecompLauncher/blob/main/docs/DEVELOPERS.md`)
+- Entradas con nombre (*Easy Setup*): `docs/SETUP-INPUTS.md`
+- Esquema JSON oficial: `https://recomplauncher.com/schema/recomplauncher.json`
+- Página del juego en el catálogo: `https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp`
+- Perfil Verified Developer en RecompStore: `https://recompstore.com/dev/mauryln`
+
+## Reglas obligatorias para futuros cambios
+
+1. **Mantener `recomplauncher.json` sincronizado con el código**
+   - El manifiesto vive en la raíz del repositorio (`recomplauncher.json`) y usa `"format": 1` con `"inputs"` (nunca el campo deprecado `"game"`).
+   - Cualquier ajuste nuevo, renombrado o eliminado en `bakugan-recomp/player_config.cpp` (`player.ini`), nuevo argumento CLI, código de salida o requisito del sistema debe reflejarse en `recomplauncher.json`.
+   - No inventar hashes ni tamaños para `dumps`: solo añadir valores verificados (para PS3, Redump publica hashes de imágenes cifradas; los dumps descifrados se verifican mediante `check.ids: ["BLES00758"]`).
+
+2. **Aislamiento total de datos bajo `RECOMPLAUNCHER_DATA` (`{data}`)**
+   - Cuando `RECOMPLAUNCHER_DATA` está definida (o se pasa `--data <ruta>`), todo lo que escribe el juego debe quedar dentro de `{data}`:
+     - Configuración: `{data}/player.ini` (en UTF-8 sin BOM UTF-16LE para que el editor INI de RecompLauncher pueda leerlo y modificarlo).
+     - Partidas guardadas: `{data}/dev_hdd0/home/00000001/savedata`.
+     - Caché de shaders: `{data}/cache/shadercache` (excluida automáticamente de backups y cloud saves).
+     - Datos preparados del disco: `{data}/game/PS3_GAME/...`.
+     - Logs: `{data}/`.
+   - Cuando `RECOMPLAUNCHER_DATA` no está definida, el juego y `BakuganLauncher.exe` deben conservar sin cambios el comportamiento standalone actual (`%LOCALAPPDATA%\BakuganRecomp`).
+
+3. **Interfaz CLI y paso de preparación sin ventana (`prepare`)**
+   - Todos los cambios de integración son **opt-in**: sin los argumentos del lanzador, `BakuganRecomp.exe`, `BakuganLauncher.exe` y `BakuganSetup.exe` deben comportarse igual que siempre.
+   - `BakuganRecomp.exe` acepta `--game <ruta>` (archivo `EBOOT.elf` o carpeta con `PS3_GAME`) y `--data <ruta>`.
+   - `BakuganSetup.exe --prepare --game=<ruta> --data=<ruta>` se ejecuta sin ventana, emite progreso con `progress 0.xx <texto>` usando punto decimal (`InvariantCulture`), valida `BLES00758` en `PARAM.SFO`, mantiene idempotencia mediante `.prepared-version` y soporta `keeps_copy: true` cuando RecompLauncher omite `--game` al actualizar.
+   - Respetar las variables de entorno del lanzador (`RECOMPLAUNCHER=1`, `RECOMPLAUNCHER_DATA`, `RECOMPLAUNCHER_MODE`, `RECOMPLAUNCHER_PAD`).
+
+4. **Sin auto-actualizadores bajo RecompLauncher**
+   - Si en el futuro se introduce cualquier comprobación de actualizaciones o descarga automática, debe permanecer completamente desactivada cuando `RECOMPLAUNCHER=1`.
+
+5. **Empaquetado y releases limpias**
+   - `installer/package-release.ps1` incluye obligatoriamente `recomplauncher.json` en la raíz del `.zip` de Windows (junto a `BakuganSetup.exe` y `payload/`).
+   - Si se genera un AppImage de Linux fuera del repositorio, debe incrustar `recomplauncher.json` en la raíz del `AppDir` (`/recomplauncher.json`) y no escribir bajo `{install}/usr/`.
+   - Seguir el principio de no etiquetar nuevas releases en GitHub por cambios que solo afectan documentación o CI, ya que cada release dispara descargas y re-ejecución del paso `prepare` en los jugadores.
+
+## Validación antes de cada release
+
+1. Validar `recomplauncher.json` contra `recomplauncher.schema.json` (Draft-07).
+2. Compilar el port (`BakuganRecomp.exe`, `BakuganLauncher.exe`) y el instalador (`installer/build.ps1`).
+3. Ejecutar `PlayerInputTest.exe`, `tools/tests/installer_upgrade_test.cs`, `python -m compileall -q tools` y `python tools/test_repository_contract.py`.
+4. Probar el paquete descomprimido en RecompLauncher mediante **Settings → Developers → Developer tools → Add a build** comprobando que no haya errores (rojo) ni advertencias (amarillo) y que el juego arranque y guarde correctamente tanto dentro como fuera de RecompLauncher.

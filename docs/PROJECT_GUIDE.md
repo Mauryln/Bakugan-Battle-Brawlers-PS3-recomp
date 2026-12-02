@@ -8,6 +8,10 @@ HUD/cartas y cinemáticas corregidos al cierre del 8 de noviembre de 2026;
 causa y pruebas en [punto de continuación](CONTINUAR_HUD.md). Primero terminar
 la aceptación del código, después launcher e instalador. Los 60 FPS se aplazan.
 
+A partir de la integración con RecompStore / RecompLauncher, los desarrollos de
+arranque, ajustes, rutas de datos, empaquetado y releases siguen la guía y
+estándares documentados en [RECOMPLAUNCHER.md](RECOMPLAUNCHER.md).
+
 Port nativo para Windows del juego de PS3 mediante recompilación estática de PPU/SPU a C/C++ y emulación de alto nivel (HLE) de librerías PS3 (`cellGcm`, `cellAudio`, `cellSpurs`, `cellSail`, etc.) sobre D3D12, audio y threading del host. El proyecto consta del port y de un checkout separado del toolkit PS3Recomp. El objetivo de optimización es **mejorar rendimiento sin perder fidelidad funcional ni gráfica**. No se acepta una subida de FPS si desaparecen geometría, HUD, efectos, audio o escenas.
 
 ## 2. Estructura del proyecto

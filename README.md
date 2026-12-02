@@ -13,6 +13,9 @@
 <img src="https://img.shields.io/badge/status-playable%20end%20to%20end-brightgreen?style=flat-square" alt="Playable end to end">
 </p>
 
+[![Verified developer on RecompStore](https://recompstore.com/assets/press/verified-dark.svg)](https://recompstore.com/dev/mauryln)
+<a href="https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 <p>
 <a href="README.es.md"><strong>Versión en Español</strong></a> · 
 <a href="#whats-new-and-fixes-v140">What's New (v1.4.0)</a> · 
@@ -189,8 +192,10 @@ Three motion input methods work seamlessly and can be tuned in `BakuganLauncher.
 
 This port would not exist without the open-source emulation and recompilation community:
 
-- **PS3Recomp Team & Ned Heller ([sp00nznet](https://github.com/sp00nznet) / [arnold9401](https://github.com/arnold9401))**:  
-  Heartfelt thanks to the creators of the **[PS3Recomp](https://github.com/arnold9401/ps3recomp)** static recompilation framework. Their research into PPU/SPU translation and PS3 HLE runtime design made this native Windows port achievable.
+- **PS3Recomp Team & Ned Heller ([sp00nznet](https://github.com/sp00nznet))**:\
+  Heartfelt thanks to the creators of the **[PS3Recomp](https://github.com/sp00nznet/ps3recomp)** static recompilation framework. Their research into PPU/SPU translation and PS3 HLE runtime design made this native Windows port achievable.
+- **RPCS3 Developers ([RPCS3](https://github.com/rpcs3/rpcs3) / [rpcs3.net](https://rpcs3.net))**:\
+  For their PS3 emulator and reverse-engineering documentation of the Cell Broadband Engine, RSX, and PlayStation 3 system software.
 - **libsdl-org ([SDL3](https://github.com/libsdl-org/SDL))**:  
   For cross-platform controller enumeration, actuator rumble, and physical motion sensor handling.
 - **AMD FidelityFX**:  

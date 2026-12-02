@@ -153,7 +153,15 @@ bool has_input_overrides(const Config& c) {
 }
 std::wstring config_path() {
     wchar_t root[32768];
-    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", root, 32768);
+    DWORD n = GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", root, 32768);
+    if (n && n < 32768) {
+        std::wstring dir(root, n);
+        while (!dir.empty() && (dir.back() == L'\\' || dir.back() == L'/'))
+            dir.pop_back();
+        if (!dir.empty())
+            return dir + L"\\player.ini";
+    }
+    n = GetEnvironmentVariableW(L"LOCALAPPDATA", root, 32768);
     if (!n || n >= 32768)
         return L"";
     return std::wstring(root) + L"\\BakuganRecomp\\player.ini";
@@ -314,9 +322,13 @@ bool save(const Config &c, const std::wstring &path, std::wstring *error) {
         return false;
     }
     if (!std::filesystem::exists(path)) {
+        wchar_t rl_data[8];
+        const bool utf8_ini = GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", rl_data, 8) > 0;
         std::ofstream f(std::filesystem::path(path), std::ios::binary);
-        f.put((char)0xff);
-        f.put((char)0xfe);
+        if (!utf8_ini) {
+            f.put((char)0xff);
+            f.put((char)0xfe);
+        }
         if (!f) {
             if (error)
                 *error = L"No se pudo crear player.ini";
