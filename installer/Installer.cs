@@ -846,7 +846,7 @@ namespace BakuganInstaller
         {
             string sfo = Path.Combine(ps3GameDir, "PARAM.SFO");
             if (!File.Exists(sfo))
-                return true;
+                return false;
             try
             {
                 byte[] bytes = File.ReadAllBytes(sfo);
@@ -855,7 +855,7 @@ namespace BakuganInstaller
             }
             catch
             {
-                return true;
+                return false;
             }
         }
 
@@ -893,10 +893,10 @@ namespace BakuganInstaller
             string sourceInput = NormalizeSourcePath(sourceArg);
             string gameDir = Path.Combine(dataDir, "game");
             string preparedPs3Game = Path.Combine(gameDir, "PS3_GAME");
-            string preparedSfo = Path.Combine(preparedPs3Game, "PARAM.SFO");
             string preparedElf = Path.Combine(preparedPs3Game, "USRDIR", "EBOOT.elf");
             string marker = Path.Combine(gameDir, ".prepared-version");
-            bool alreadyValid = File.Exists(preparedSfo) && IsValidElf(preparedElf);
+            // The ELF may have been copied before the player cancelled preparation.
+            bool alreadyValid = File.Exists(marker) && HasExpectedTitleId(preparedPs3Game) && IsValidElf(preparedElf);
 
             if (string.IsNullOrEmpty(sourceInput))
             {
@@ -910,7 +910,7 @@ namespace BakuganInstaller
             }
 
             string fingerprint = BuildSourceFingerprint(sourceInput);
-            if (alreadyValid && File.Exists(marker))
+            if (alreadyValid)
             {
                 try
                 {
@@ -924,8 +924,6 @@ namespace BakuganInstaller
                 }
                 catch { }
             }
-
-            try { if (File.Exists(marker)) File.Delete(marker); } catch { }
 
             Action<int, string> mappedProgress = delegate(int pct, string text)
             {
@@ -945,6 +943,7 @@ namespace BakuganInstaller
                     throw new Exception(folderReason);
                 if (!HasExpectedTitleId(folderSource))
                     throw new Exception("Wrong game edition: this recomp requires the European PS3 release (BLES00758).");
+                if (File.Exists(marker)) File.Delete(marker);
                 if (onProgress != null) onProgress(0.05, "Preparing game data from folder...");
                 InstallGameFromSource(folderSource, folderSfb, dataDir, fallbackEboot, log);
                 log.AppendLine("prepare source: folder (" + folderSource + ")");
@@ -960,6 +959,7 @@ namespace BakuganInstaller
                     string sfb = Path.Combine(letter + ":\\", "PS3_DISC.SFB");
                     if (!HasExpectedTitleId(source))
                         throw new Exception("Wrong game edition: this recomp requires the European PS3 release (BLES00758).");
+                    if (File.Exists(marker)) File.Delete(marker);
                     InstallGameFromSource(source, sfb, dataDir, fallbackEboot, log);
                     log.AppendLine("prepare source: ISO (" + sourceInput + ")");
                 }

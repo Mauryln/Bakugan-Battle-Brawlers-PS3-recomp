@@ -32,6 +32,7 @@ A partir de esta integración, los desarrollos de **Bakugan: Battle Brawlers —
    - Todos los cambios de integración son **opt-in**: sin los argumentos del lanzador, `BakuganRecomp.exe`, `BakuganLauncher.exe` y `BakuganSetup.exe` deben comportarse igual que siempre.
    - `BakuganRecomp.exe` acepta `--game <ruta>` (archivo `EBOOT.elf` o carpeta con `PS3_GAME`) y `--data <ruta>`.
    - `BakuganSetup.exe --prepare --game=<ruta> --data=<ruta>` se ejecuta sin ventana, emite progreso con `progress 0.xx <texto>` usando punto decimal (`InvariantCulture`), valida `BLES00758` en `PARAM.SFO`, mantiene idempotencia mediante `.prepared-version` y soporta `keeps_copy: true` cuando RecompLauncher omite `--game` al actualizar.
+   - `prepare.done` exige `EBOOT.elf`, `PARAM.SFO` y el marcador `.prepared-version`, que se escribe después de terminar la copia.
    - Respetar las variables de entorno del lanzador (`RECOMPLAUNCHER=1`, `RECOMPLAUNCHER_DATA`, `RECOMPLAUNCHER_MODE`, `RECOMPLAUNCHER_PAD`).
 
 4. **Sin auto-actualizadores bajo RecompLauncher**

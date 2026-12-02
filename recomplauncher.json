@@ -23,7 +23,11 @@
     "program": ["BakuganSetup.exe"],
     "args": ["--prepare", "--game={input:game}", "--data={data}"],
     "label": "Game data and EBOOT.elf extraction",
-    "done": ["{data}/game/PS3_GAME/USRDIR/EBOOT.elf"],
+    "done": [
+      "{data}/game/PS3_GAME/USRDIR/EBOOT.elf",
+      "{data}/game/PS3_GAME/PARAM.SFO",
+      "{data}/game/.prepared-version"
+    ],
     "keeps_copy": true
   },
   "start": {

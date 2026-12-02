@@ -96,6 +96,23 @@ internal static class InstallerUpgradeTest
         File.WriteAllText(Path.Combine(dumpPs3Game, "PARAM.SFO"), "BLES00758");
         File.WriteAllBytes(Path.Combine(dumpPs3Game, "USRDIR", "EBOOT.elf"), elf);
 
+        // A cancelled preparation can leave an ELF and SFO without a completion marker.
+        string preparedData = Path.Combine(fixture, "prepared data");
+        string preparedGame = Path.Combine(preparedData, "game");
+        Installer.CopyTree(dumpPs3Game, Path.Combine(preparedGame, "PS3_GAME"), 0, 100);
+        string marker = Path.Combine(preparedGame, ".prepared-version");
+        bool incompleteRejected = false;
+        try { Installer.PrepareGameData(null, preparedData, null, log, null); }
+        catch (Exception ex) { incompleteRejected = ex.Message.Contains("Prepared game data is missing"); }
+        Check(incompleteRejected, "Preparation must require a source if the previous copy did not finish.");
+        Installer.PrepareGameData(dumpRoot, preparedData, null, log, null);
+        Check(File.Exists(marker), "Preparation must mark the completed copy.");
+        string finalProgress = null;
+        Installer.PrepareGameData(null, preparedData, null, log, (fraction, message) => {
+            if (fraction == 1.0) finalProgress = message;
+        });
+        Check(finalProgress == "Already built", "Completed game data must be reusable without the source.");
+
         string folderInstall = Path.Combine(fixture, "folder-install");
         log.Clear();
         Installer.InstallFiles(new Options { Iso = dumpRoot, Dir = folderInstall }, log, null);
