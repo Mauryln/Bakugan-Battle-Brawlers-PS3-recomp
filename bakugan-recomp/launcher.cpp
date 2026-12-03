@@ -44,6 +44,8 @@ enum {
     ID_FRAME_GEN,
     ID_BUTTON_PROMPTS,
     ID_BUTTON_PROMPTS_STATUS,
+    ID_LOD_BIAS,
+    ID_GRADE,
     ID_PC_CONTROLS
 };
 constexpr UINT WM_APP_REBUILD = WM_APP + 1;
@@ -103,6 +105,8 @@ const wchar_t *windows[] = {L"windowed", L"borderless", L"fullscreen"};
 const wchar_t *languages[] = {L"auto", L"es", L"en", L"fr", L"de", L"it", L"nl", L"sv"};
 const wchar_t *ui_languages[] = {L"auto", L"es", L"en"};
 const wchar_t *button_prompt_values[] = {L"auto", L"playstation", L"xbox", L"nintendo", L"keyboard_mouse"};
+const wchar_t *lod_bias_values[] = {L"0", L"-0.25", L"-0.5", L"-1"};
+const wchar_t *grade_values[] = {L"off", L"vivid", L"anime"};
 ButtonPromptStyle last_prompt_style = ButtonPromptStyle::PlayStation;
 
 ButtonPromptStyle detected_prompt_style() {
@@ -298,6 +302,8 @@ void read_controls() {
         config.sharpness = 0.25f;
     const int aniso[] = {1, 2, 4, 8, 16};
     config.aniso = aniso[index(ID_ANISO, 5)];
+    config.lod_bias = lod_bias_values[index(ID_LOD_BIAS, 4)];
+    config.grade = grade_values[index(ID_GRADE, 3)];
     config.language = languages[index(ID_LANG, 8)];
     config.ui_language = ui_languages[index(ID_UI_LANG, 3)];
     config.button_prompts =
@@ -336,6 +342,8 @@ void fill_controls() {
     for (int n = config.aniso; n > 1; n /= 2)
         ++a;
     choose(ID_ANISO, a);
+    choose(ID_LOD_BIAS, lod_bias_values, config.lod_bias);
+    choose(ID_GRADE, grade_values, config.grade);
     choose(ID_AA_MODE, config.aa_mode == L"off" ? 1 : 0);
     choose(ID_FRAME_GEN, config.frame_gen == bakugan::FRAME_GEN_FSR3 ? 1 : 0);
     int sharp_idx = 3;
@@ -1084,14 +1092,18 @@ void create_controls() {
     label(S(L"Nitidez FSR", L"FSR sharpness"), 32, 507, 131);
     combo(ID_SHARPNESS, 168, 503, 132,
           {S(L"Baja", L"Low"), S(L"Media", L"Medium"), S(L"Alta", L"High"), S(L"Personalizada", L"Custom")});
+    label(S(L"Sesgo LOD", L"LOD bias"), 32, 530, 131);
+    combo(ID_LOD_BIAS, 168, 526, 132, {L"0", L"-0.25", L"-0.5", L"-1"});
+    label(S(L"Color", L"Colour"), 32, 564, 131);
+    combo(ID_GRADE, 168, 560, 132, {S(L"Original", L"Original"), S(L"Vivo", L"Vivid"), L"Anime"});
 
-    label(S(L"Ratón", L"Mouse"), 32, 551, 270);
-    add(L"BUTTON", S(L"Mantener clic derecho: apuntar", L"Hold right click: aim"), ID_MOUSE_LOOK, 32, 573,
+    label(S(L"Ratón", L"Mouse"), 32, 590, 270);
+    add(L"BUTTON", S(L"Mantener clic derecho: apuntar", L"Hold right click: aim"), ID_MOUSE_LOOK, 32, 612,
         268, 24, BS_AUTOCHECKBOX | WS_TABSTOP);
-    add(L"BUTTON", S(L"Clic izquierdo: Cruz (X)", L"Left click: Cross (X)"), ID_MOUSE_CROSS, 32, 600,
+    add(L"BUTTON", S(L"Clic izquierdo: Cruz (X)", L"Left click: Cross (X)"), ID_MOUSE_CROSS, 32, 639,
         268, 24, BS_AUTOCHECKBOX | WS_TABSTOP);
-    label(S(L"Sensibilidad del ratón", L"Mouse sensitivity"), 32, 632, 270);
-    slider(ID_SENSITIVITY, 28, 652, 274, 5, 200, 50);
+    label(S(L"Sensibilidad del ratón", L"Mouse sensitivity"), 32, 667, 270);
+    slider(ID_SENSITIVITY, 28, 687, 274, 5, 200, 50);
 
     label(S(L"Controles", L"Controls"), 348, 136, 285);
     add(L"BUTTON", S(L"Usar teclado y ratón como control", L"Use keyboard and mouse as a controller"),
