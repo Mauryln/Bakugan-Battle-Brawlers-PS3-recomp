@@ -1,0 +1,350 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index d8a2052..d9d3bba 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -212,6 +212,10 @@ typedef struct {
+  * interpolation passes sample 3 units). */
+ #define DRAW_SRV_BASE 80
+ #define SRV_HEAP_SIZE (DRAW_SRV_BASE + MAX_DRAWS * RSX_MAX_TEXTURES)
++/* Slot between the offscreen-RT range and the per-draw windows, used by the
++ * native-video scaler (D1). Nothing else allocates here. */
++#define VIDEO_SRV_SLOT (DRAW_SRV_BASE - 1)
++
+ /* Per-frame VP texture slot: a guest texture uploaded for this frame's VP
+  * draws (re-uploaded every frame -- gcm/cube's plasma animates in guest
+  * memory). Descriptors belong to per-draw windows. */
+@@ -924,6 +928,7 @@ static u32 s_duck_off = 0;   /* as RESOLVED (what the uploader sees)   */
+  * spend an afternoon optimising the wrong loop. */
+ static double s_perf_tex = 0.0, s_perf_frame = 0.0, s_perf_vtx = 0.0, s_perf_rf = 0.0;
+ static double s_perf_gpu = 0.0, s_perf_pre = 0.0, s_perf_srv = 0.0, s_perf_pso = 0.0;
++static double s_perf_video = 0.0;   /* native-video present + upload */
+ static int s_perf_pso_calls = 0, s_perf_pso_miss = 0, s_perf_pso_hashbytes = 0;
+ enum {
+     PSO_MISS_VP, PSO_MISS_FP, PSO_MISS_BLEND, PSO_MISS_DEPTH, PSO_MISS_STRIP_CUT,
+@@ -6946,60 +6951,263 @@ int rsx_d3d12_backend_video_active(void)
+ }
+ 
+ /* Native media presentation is independent of the guest's offscreen resolve.
+- * The current parity has already retired before reusing its upload buffer. */
++ * The current parity has already retired before reusing its upload buffer.
++ *
++ * The source frame is uploaded at its native size and scaled by a full-screen
++ * draw instead of a per-pixel CPU loop: the GPU does the resize, the sampled
++ * image stays sharp enough for EASU, and the per-frame memset/copy disappears. */
++static ID3D12Resource* s_video_src[FRAME_COUNT];
++static u32 s_video_src_w[FRAME_COUNT], s_video_src_h[FRAME_COUNT];
++static D3D12_RESOURCE_STATES s_video_src_state[FRAME_COUNT];
++static u64 s_video_upload_bytes[FRAME_COUNT];
++static ID3D12PipelineState* s_video_pso;
++
++/* Fullscreen triangle, linear sample of the native-size video texture. The
++ * generic root signature already provides b0 (vertex), the t0 descriptor
++ * table and a linear/clamp static sampler at s0. */
++static int video_scaler_pso(void)
++{
++    if (s_video_pso) return 1;
++    static const char vs_hlsl[] =
++        "struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
++        "VSOut main(uint id : SV_VertexID) {\n"
++        "    float2 t = float2((id << 1) & 2, id & 2);\n"
++        "    VSOut o;\n"
++        "    o.pos = float4(t * float2(2, -2) + float2(-1, 1), 0, 1);\n"
++        "    o.uv = t;\n"
++        "    return o;\n"
++        "}\n";
++    static const char ps_hlsl[] =
++        "Texture2D<float4> tex : register(t0);\n"
++        "SamplerState smp : register(s0);\n"
++        "struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
++        "float4 main(VSOut i) : SV_Target {\n"
++        "    return float4(tex.SampleLevel(smp, i.uv, 0).rgb, 1);\n"
++        "}\n";
++    ID3DBlob* vs = NULL; ID3DBlob* ps = NULL; ID3DBlob* err = NULL;
++    HRESULT hr = D3DCompile(vs_hlsl, sizeof(vs_hlsl) - 1, "video_vs", NULL, NULL,
++                            "main", "vs_5_0", 0, 0, &vs, &err);
++    if (SUCCEEDED(hr))
++        hr = D3DCompile(ps_hlsl, sizeof(ps_hlsl) - 1, "video_ps", NULL, NULL,
++                        "main", "ps_5_0", 0, 0, &ps, &err);
++    if (FAILED(hr)) {
++        fprintf(stderr, "[video] scaler shader compile failed: %s\n",
++                err ? (const char*)err->lpVtbl->GetBufferPointer(err) : "?");
++        if (err) err->lpVtbl->Release(err);
++        if (vs) vs->lpVtbl->Release(vs);
++        if (ps) ps->lpVtbl->Release(ps);
++        return 0;
++    }
++    D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = {0};
++    pd.pRootSignature = s_d3d.root_signature;
++    pd.VS.pShaderBytecode = vs->lpVtbl->GetBufferPointer(vs);
++    pd.VS.BytecodeLength  = vs->lpVtbl->GetBufferSize(vs);
++    pd.PS.pShaderBytecode = ps->lpVtbl->GetBufferPointer(ps);
++    pd.PS.BytecodeLength  = ps->lpVtbl->GetBufferSize(ps);
++    pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
++    pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
++    pd.RasterizerState.DepthClipEnable = TRUE;
++    pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
++    pd.SampleMask = UINT_MAX;
++    pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
++    pd.NumRenderTargets = 1;
++    pd.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
++    pd.DSVFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
++    pd.DepthStencilState.DepthEnable = FALSE;
++    pd.DepthStencilState.StencilEnable = FALSE;
++    pd.SampleDesc.Count = 1;
++    hr = create_graphics_pso(&pd, 0x56494445ull, &s_video_pso);
++    vs->lpVtbl->Release(vs);
++    ps->lpVtbl->Release(ps);
++    if (FAILED(hr)) {
++        fprintf(stderr, "[video] scaler PSO creation failed (0x%08lX)\n", (unsigned long)hr);
++        return 0;
++    }
++    return 1;
++}
++
+ static u64 video_present(u32 fi, u32 parity)
+ {
++    const double _perf0 = perf_on() ? perf_now() : 0.0;
+     AcquireSRWLockShared(&s_video_lock);
+     if (!s_video_width) { ReleaseSRWLockShared(&s_video_lock); return 0; }
+-    u32 w = s_d3d.width, h = s_d3d.height;
+-    u32 pitch = (w * 4u + 255u) & ~255u;
+-    if (!s_video_upload[parity]) {
++    if (!s_d3d.srv_heap || !s_d3d.root_signature) { ReleaseSRWLockShared(&s_video_lock); return 0; }
++    if (!video_scaler_pso()) { ReleaseSRWLockShared(&s_video_lock); return 0; }
++    const u32 w = s_d3d.width, h = s_d3d.height;
++    /* PS3_VIDEO_CPU=1 keeps the old per-pixel upload for an in-process A/B of
++     * the D1 scaler; default is the GPU draw. */
++    static int video_cpu = -1;
++    if (video_cpu < 0) { const char* e = getenv("PS3_VIDEO_CPU"); video_cpu = e && e[0] == '1'; }
++    if (video_cpu) {
++        const u32 pitch = (w * 4u + 255u) & ~255u;
++        const u64 bytes = (u64)pitch * h;
++        if (!s_video_upload[parity] || s_video_upload_bytes[parity] != bytes) {
++            if (!retire_frame_resources(&s_video_upload[parity], NULL)) {
++                ReleaseSRWLockShared(&s_video_lock); return 0;
++            }
++            s_video_upload_bytes[parity] = 0;
++            D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_UPLOAD;
++            D3D12_RESOURCE_DESC bd = {0}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
++            bd.Width = bytes; bd.Height = 1; bd.DepthOrArraySize = 1;
++            bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
++            s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE,
++                &bd, D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &IID_ID3D12Resource, (void**)&s_video_upload[parity]);
++            if (!s_video_upload[parity]) { ReleaseSRWLockShared(&s_video_lock); return 0; }
++            s_video_upload_bytes[parity] = bytes;
++        }
++        u8* mapped = NULL; D3D12_RANGE nr = {0,0};
++        if (FAILED(s_video_upload[parity]->lpVtbl->Map(s_video_upload[parity], 0, &nr, (void**)&mapped))) {
++            ReleaseSRWLockShared(&s_video_lock); return 0;
++        }
++        u32 dw = w, dh = (u32)((u64)w * s_video_height / s_video_width);
++        if (dh > h) { dh = h; dw = (u32)((u64)h * s_video_width / s_video_height); }
++        const u32 left = (w - dw) / 2, top = (h - dh) / 2;
++        memset(mapped, 0, (size_t)pitch * h);
++        for (u32 y = 0; y < dh; y++) {
++            const u8* src = s_video_pixels + (size_t)((u64)y * s_video_height / dh) * s_video_width * 4;
++            u8* dst = mapped + (size_t)(y + top) * pitch + left * 4;
++            for (u32 x = 0; x < dw; x++) {
++                const u8* px = src + (size_t)((u64)x * s_video_width / dw) * 4;
++                dst[x*4] = px[2]; dst[x*4+1] = px[1]; dst[x*4+2] = px[0]; dst[x*4+3] = 255;
++            }
++        }
++        D3D12_RANGE wr = {0,(SIZE_T)bytes};
++        s_video_upload[parity]->lpVtbl->Unmap(s_video_upload[parity], 0, &wr);
++        const u64 tag = s_video_tag;
++        ReleaseSRWLockShared(&s_video_lock);
++        ID3D12GraphicsCommandList* cmd = s_d3d.cmd_list;
++        D3D12_RESOURCE_BARRIER b = {0}; b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
++        b.Transition.pResource = s_d3d.render_targets[fi];
++        b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
++        b.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
++        b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
++        cmd->lpVtbl->ResourceBarrier(cmd, 1, &b);
++        D3D12_TEXTURE_COPY_LOCATION dst = {0}, src = {0};
++        dst.pResource = s_d3d.render_targets[fi]; dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
++        src.pResource = s_video_upload[parity]; src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
++        src.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
++        src.PlacedFootprint.Footprint.Width = w; src.PlacedFootprint.Footprint.Height = h;
++        src.PlacedFootprint.Footprint.Depth = 1; src.PlacedFootprint.Footprint.RowPitch = pitch;
++        cmd->lpVtbl->CopyTextureRegion(cmd, &dst, 0, 0, 0, &src, NULL);
++        b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
++        b.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
++        cmd->lpVtbl->ResourceBarrier(cmd, 1, &b);
++        if (perf_on()) s_perf_video += perf_now() - _perf0;
++        return tag;
++    }
++    const u32 src_pitch = (s_video_width * 4u + 255u) & ~255u;
++    const u64 src_bytes = (u64)src_pitch * s_video_height;
++    if (!s_video_upload[parity] || s_video_upload_bytes[parity] != src_bytes) {
++        if (!retire_frame_resources(&s_video_upload[parity], NULL) ||
++            !retire_frame_resources(&s_video_src[parity], NULL)) {
++            ReleaseSRWLockShared(&s_video_lock); return 0;
++        }
++        s_video_upload_bytes[parity] = 0;
+         D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+         D3D12_RESOURCE_DESC bd = {0}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+-        bd.Width = (u64)pitch * h; bd.Height = 1; bd.DepthOrArraySize = 1;
++        bd.Width = src_bytes; bd.Height = 1; bd.DepthOrArraySize = 1;
+         bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+         s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE,
+             &bd, D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &IID_ID3D12Resource, (void**)&s_video_upload[parity]);
++        if (!s_video_upload[parity]) { ReleaseSRWLockShared(&s_video_lock); return 0; }
++        s_video_upload_bytes[parity] = src_bytes;
++    }
++    if (!s_video_src[parity] || s_video_src_w[parity] != s_video_width ||
++        s_video_src_h[parity] != s_video_height) {
++        if (!retire_frame_resources(&s_video_src[parity], NULL)) {
++            ReleaseSRWLockShared(&s_video_lock); return 0;
++        }
++        D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
++        D3D12_RESOURCE_DESC td = {0};
++        td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
++        td.Width = s_video_width; td.Height = s_video_height;
++        td.DepthOrArraySize = 1; td.MipLevels = 1;
++        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
++        if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp,
++                D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COMMON, NULL,
++                &IID_ID3D12Resource, (void**)&s_video_src[parity]))) {
++            ReleaseSRWLockShared(&s_video_lock); return 0;
++        }
++        s_video_src_w[parity] = s_video_width;
++        s_video_src_h[parity] = s_video_height;
++        s_video_src_state[parity] = D3D12_RESOURCE_STATE_COMMON;
++        D3D12_SHADER_RESOURCE_VIEW_DESC sd = {0};
++        sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
++        sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
++        sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
++        sd.Texture2D.MipLevels = 1;
++        D3D12_CPU_DESCRIPTOR_HANDLE sh = s_d3d.srv_heap_cpu_base[parity];
++        sh.ptr += (u64)VIDEO_SRV_SLOT * s_d3d.srv_inc;
++        s_d3d.device->lpVtbl->CreateShaderResourceView(s_d3d.device, s_video_src[parity], &sd, sh);
+     }
+-    if (!s_video_upload[parity]) { ReleaseSRWLockShared(&s_video_lock); return 0; }
+     u8* mapped = NULL; D3D12_RANGE nr = {0,0};
+     if (FAILED(s_video_upload[parity]->lpVtbl->Map(s_video_upload[parity], 0, &nr, (void**)&mapped))) {
+         ReleaseSRWLockShared(&s_video_lock); return 0;
+     }
+-    u32 dw = w, dh = (u32)((u64)w * s_video_height / s_video_width);
+-    if (dh > h) { dh = h; dw = (u32)((u64)h * s_video_width / s_video_height); }
+-    u32 left = (w - dw) / 2, top = (h - dh) / 2;
+-    memset(mapped, 0, (size_t)pitch * h);
+-    for (u32 y = 0; y < dh; y++) {
+-        const u8* src = s_video_pixels + (size_t)((u64)y * s_video_height / dh) * s_video_width * 4;
+-        u8* dst = mapped + (size_t)(y + top) * pitch + left * 4;
+-        for (u32 x = 0; x < dw; x++) {
+-            const u8* px = src + (size_t)((u64)x * s_video_width / dw) * 4;
+-            dst[x*4] = px[2]; dst[x*4+1] = px[1]; dst[x*4+2] = px[0]; dst[x*4+3] = 255;
+-        }
+-    }
+-    D3D12_RANGE wr = {0,(SIZE_T)pitch*h};
++    for (u32 y = 0; y < s_video_height; y++)
++        memcpy(mapped + (size_t)y * src_pitch,
++               s_video_pixels + (size_t)y * s_video_width * 4,
++               (size_t)s_video_width * 4);
++    D3D12_RANGE wr = {0,(SIZE_T)src_bytes};
+     s_video_upload[parity]->lpVtbl->Unmap(s_video_upload[parity], 0, &wr);
+     const u64 tag = s_video_tag;
++    u32 dw = w, dh = (u32)((u64)w * s_video_height / s_video_width);
++    if (dh > h) { dh = h; dw = (u32)((u64)h * s_video_width / s_video_height); }
++    const u32 left = (w - dw) / 2, top = (h - dh) / 2;
+     ReleaseSRWLockShared(&s_video_lock);
++
++    ID3D12GraphicsCommandList* cmd = s_d3d.cmd_list;
+     D3D12_RESOURCE_BARRIER b = {0}; b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+-    b.Transition.pResource = s_d3d.render_targets[fi];
++    b.Transition.pResource = s_video_src[parity];
+     b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+-    b.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
++    b.Transition.StateBefore = s_video_src_state[parity];
+     b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+-    s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
++    cmd->lpVtbl->ResourceBarrier(cmd, 1, &b);
+     D3D12_TEXTURE_COPY_LOCATION dst = {0}, src = {0};
+-    dst.pResource = s_d3d.render_targets[fi]; dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
++    dst.pResource = s_video_src[parity]; dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+     src.pResource = s_video_upload[parity]; src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+-    src.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+-    src.PlacedFootprint.Footprint.Width = w; src.PlacedFootprint.Footprint.Height = h;
+-    src.PlacedFootprint.Footprint.Depth = 1; src.PlacedFootprint.Footprint.RowPitch = pitch;
+-    s_d3d.cmd_list->lpVtbl->CopyTextureRegion(s_d3d.cmd_list, &dst, 0, 0, 0, &src, NULL);
++    src.PlacedFootprint.Footprint.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
++    src.PlacedFootprint.Footprint.Width = s_video_width;
++    src.PlacedFootprint.Footprint.Height = s_video_height;
++    src.PlacedFootprint.Footprint.Depth = 1;
++    src.PlacedFootprint.Footprint.RowPitch = src_pitch;
++    cmd->lpVtbl->CopyTextureRegion(cmd, &dst, 0, 0, 0, &src, NULL);
+     b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+-    b.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+-    s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
++    b.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
++    cmd->lpVtbl->ResourceBarrier(cmd, 1, &b);
++    s_video_src_state[parity] = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
++    { static u32 s_vlog;
++      if (perf_on() && (s_vlog < 4 || (s_vlog & 63) == 0))
++          fprintf(stderr, "[video] gpu -> %u,%u %ux%u parity=%u\n",
++                  left, top, dw, dh, parity);
++      s_vlog++; }
++
++    D3D12_CPU_DESCRIPTOR_HANDLE rtv = s_d3d.rtv_heap_cpu_base;
++    rtv.ptr += (u64)fi * s_d3d.rtv_descriptor_size;
++    const float black[4] = {0, 0, 0, 1};
++    cmd->lpVtbl->ClearRenderTargetView(cmd, rtv, black, 0, NULL);
++    D3D12_VIEWPORT vp = {(float)left, (float)top, (float)dw, (float)dh, 0.0f, 1.0f};
++    D3D12_RECT sc = {(LONG)left, (LONG)top, (LONG)(left + dw), (LONG)(top + dh)};
++    cmd->lpVtbl->RSSetViewports(cmd, 1, &vp);
++    cmd->lpVtbl->RSSetScissorRects(cmd, 1, &sc);
++    cmd->lpVtbl->OMSetRenderTargets(cmd, 1, &rtv, FALSE, NULL);
++    cmd->lpVtbl->SetGraphicsRootSignature(cmd, s_d3d.root_signature);
++    cmd->lpVtbl->SetPipelineState(cmd, s_video_pso);
++    ID3D12DescriptorHeap* heaps[] = { s_d3d.srv_heap };
++    cmd->lpVtbl->SetDescriptorHeaps(cmd, 1, heaps);
++    D3D12_GPU_DESCRIPTOR_HANDLE gh = s_d3d.srv_heap_gpu_base[parity];
++    gh.ptr += (u64)VIDEO_SRV_SLOT * s_d3d.srv_inc;
++    cmd->lpVtbl->SetGraphicsRootDescriptorTable(cmd, 1, gh);
++    cmd->lpVtbl->IASetPrimitiveTopology(cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++    cmd->lpVtbl->DrawInstanced(cmd, 3, 1, 0, 0);
++    vp.TopLeftX = 0; vp.TopLeftY = 0; vp.Width = (float)w; vp.Height = (float)h;
++    sc.left = 0; sc.top = 0; sc.right = (LONG)w; sc.bottom = (LONG)h;
++    cmd->lpVtbl->RSSetViewports(cmd, 1, &vp);
++    cmd->lpVtbl->RSSetScissorRects(cmd, 1, &sc);
++    if (perf_on()) s_perf_video += perf_now() - _perf0;
+     return tag;
+ }
++
+ static void trace_video_present(u64 tag, HRESULT result)
+ {
+     static volatile LONG64 last_tag;
+@@ -9077,6 +9285,8 @@ static void render_frame_impl(void)
+             s_perf_cb_reuse = 0;
+             fprintf(stderr, "[PERF vertex] compact_vb=%u ib=%u bytes/frame\n",
+                     s_d3d.vp_vb_offset, s_d3d.vp_ib_offset);
++            if (s_perf_video > 0.0)
++                fprintf(stderr, "[PERF video] present=%.3fs\n", s_perf_video);
+             fprintf(stderr, "[PERF submit] %.3fs (%.0f%%) in vertex packing and draw snapshots\n", s_perf_submit, 100.0 * s_perf_submit / fr);
+             fprintf(stderr, "[PERF detail] VS %.3fs | CB %.3fs | fence %.3fs | vertex flush %.3fs | vfetch %.3fs | def %.3fs | attr %.3fs\n",
+                 s_perf_vs_lookup, s_perf_cb_record, s_perf_fence, s_perf_flush, s_perf_vfetch,
+@@ -9100,6 +9310,7 @@ static void render_frame_impl(void)
+             s_perf_submit = 0.0;
+             s_perf_frame = 0.0; s_perf_tex = 0.0; s_perf_vtx = 0.0; s_perf_rf = 0.0;
+             s_perf_gpu = 0.0; s_perf_pre = 0.0; s_perf_srv = 0.0; s_perf_pso = 0.0;
++            s_perf_video = 0.0;
+             s_perf_pso_calls = 0; s_perf_pso_miss = 0; s_perf_pso_hashbytes = 0;
+             s_perf_dup_total = 0; s_perf_dup_hits = 0;
+             fprintf(stderr, "[PERF vcache] hits=%u evictions=%u | miss nokey=%u nogen=%u stale=%u | stores=%u emit0=%u | hitcheck=%u bad=%u\n",
+@@ -12071,6 +12282,7 @@ void rsx_d3d12_backend_shutdown(void)
+         }
+         if (s_d3d.tex_upload[parity]) s_d3d.tex_upload[parity]->lpVtbl->Release(s_d3d.tex_upload[parity]);
+         if (s_video_upload[parity]) s_video_upload[parity]->lpVtbl->Release(s_video_upload[parity]);
++        if (s_video_src[parity]) s_video_src[parity]->lpVtbl->Release(s_video_src[parity]);
+         if (s_guest_fb_upload[parity]) s_guest_fb_upload[parity]->lpVtbl->Release(s_guest_fb_upload[parity]);
+         for (u32 i = 0; i < SAMPLER_MAX_PAGES; ++i) {
+             ID3D12DescriptorHeap* heap = s_sampler_pages[parity][i].heap;
+@@ -12079,6 +12291,8 @@ void rsx_d3d12_backend_shutdown(void)
+     }
+     memset(s_sampler_pages, 0, sizeof(s_sampler_pages));
+     memset(s_video_upload, 0, sizeof(s_video_upload));
++    memset(s_video_src, 0, sizeof(s_video_src));
++    if (s_video_pso) { s_video_pso->lpVtbl->Release(s_video_pso); s_video_pso = NULL; }
+     memset(s_guest_fb_upload, 0, sizeof(s_guest_fb_upload));
+     vp_staging_frame_end();
+ 
