@@ -34,7 +34,7 @@ struct fsr_output {
     ComPtr<ID3D12Resource> sharp;
     ID3D12Resource* inputs[OUTPUT_FRAMES * 2]{};
     ID3D12Resource* outputs[OUTPUT_FRAMES * 2]{};
-    UINT srv_step{}, rtv_step{}, constants[32]{};
+    UINT srv_step{}, rtv_step{}, constants[36]{};
     rsx_d3d12_output_rect content{};
     UINT width = 1920, height = 1080;
     UINT input_width = 1280, input_height = 720;
@@ -207,7 +207,7 @@ int initialize(void*, void* device, void*, u32 input_width, u32 input_height,
     parameters[1].DescriptorTable.pDescriptorRanges = &range1;
     parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    parameters[2].Constants.Num32BitValues = 32;
+    parameters[2].Constants.Num32BitValues = 36;
     parameters[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     D3D12_STATIC_SAMPLER_DESC samplers[2]{};
     for (int s = 0; s < 2; ++s) {
@@ -335,7 +335,7 @@ int record_output(void* command_list, void* input, void* destination, u32 frame,
     ID3D12DescriptorHeap* heaps[] = {output.srv_heap.Get()};
     list->SetDescriptorHeaps(1, heaps);
     list->SetGraphicsRootSignature(output.root.Get());
-    list->SetGraphicsRoot32BitConstants(2, 32, output.constants, 0);
+    list->SetGraphicsRoot32BitConstants(2, 36, output.constants, 0);
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
     if (output.aa_enabled && !aa_post) {
@@ -369,15 +369,15 @@ int record_output(void* command_list, void* input, void* destination, u32 frame,
             list->SetPipelineState(output.smaa_blend.Get());
             list->SetGraphicsRootDescriptorTable(0, gpu_handle(descriptor));
             list->SetGraphicsRootDescriptorTable(1, gpu_handle(SMAA_WEIGHTS_DESCRIPTOR));
-            /* This pre-upscale blend is an intermediate: grading happens once,
-             * on the final RCAS draw. */
-            const UINT grade_off = 0;
-            list->SetGraphicsRoot32BitConstants(2, 1, &grade_off, 31);
+            /* This pre-upscale blend is an intermediate: grading and dither
+             * happen once, on the final draw. */
+            const UINT post_off[2] = {0, 0};
+            list->SetGraphicsRoot32BitConstants(2, 2, post_off, 31);
             list->DrawInstanced(3, 1, 0, 0);
             transition(list, output.smaa_color.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             output.smaa_color_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
             list->SetGraphicsRoot32BitConstants(2, 6, output.constants + 20, 20);
-            list->SetGraphicsRoot32BitConstants(2, 1, &output.constants[31], 31);
+            list->SetGraphicsRoot32BitConstants(2, 2, output.constants + 31, 31);
         }
     }
 
@@ -400,9 +400,9 @@ int record_output(void* command_list, void* input, void* destination, u32 frame,
             list->OMSetRenderTargets(1, &sharp_rtv, FALSE, nullptr);
             list->SetPipelineState(output.rcas.Get());
             list->SetGraphicsRootDescriptorTable(0, gpu_handle(INTERMEDIATE_DESCRIPTOR));
-            /* Grading belongs to the final blend, not this intermediate. */
-            const UINT grade_off = 0;
-            list->SetGraphicsRoot32BitConstants(2, 1, &grade_off, 31);
+            /* Grading and dither belong to the final blend, not this intermediate. */
+            const UINT post_off[2] = {0, 0};
+            list->SetGraphicsRoot32BitConstants(2, 2, post_off, 31);
             list->DrawInstanced(3, 1, 0, 0);
             transition(list, output.sharp.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -454,8 +454,8 @@ int record_output(void* command_list, void* input, void* destination, u32 frame,
         list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
         set_viewport(list, output.content);
         /* RCAS ran with grading disabled; restore the enable for the final
-         * blend (grading.w lives in constants[31]). */
-        list->SetGraphicsRoot32BitConstants(2, 1, &output.constants[31], 31);
+         * blend (grading.w lives in constants[31], dither in constants[32]). */
+        list->SetGraphicsRoot32BitConstants(2, 2, &output.constants[31], 31);
         list->SetPipelineState(output.smaa_blend.Get());
         list->SetGraphicsRootDescriptorTable(0, gpu_handle(SHARP_DESCRIPTOR));
         list->SetGraphicsRootDescriptorTable(1, gpu_handle(SMAA_WEIGHTS_DESCRIPTOR));
@@ -565,6 +565,11 @@ int bakugan_output_configure() {
     output.aa_post = true;
     if (const char* post = std::getenv("PS3_AA_POST"))
         output.aa_post = !(post[0] == '0' && post[1] == '\0');
+    float deband_on = 1.0f;
+    if (const char* deband = std::getenv("PS3_DEBAND"))
+        deband_on = (deband[0] == '0' && deband[1] == '\0') ? 0.0f : 1.0f;
+    std::memcpy(&output.constants[32], &deband_on, 4);
+    const char* deband_name = deband_on > 0.0f ? "on" : "off";
     output.fsr_enabled = enable != 0;
     output.aa_enabled = aa;
 
@@ -579,8 +584,9 @@ int bakugan_output_configure() {
                                  "use PS3_FSR=fsr1 for a larger presentation\n",
                          output.width, output.height);
         }
-        std::fprintf(stderr, "[OUTPUT] native %ux%u, AA=%s\n",
-                     output.width, output.height, output.aa_enabled ? "smaa" : "off");
+        std::fprintf(stderr, "[OUTPUT] native %ux%u, AA=%s, deband %s\n",
+                     output.width, output.height, output.aa_enabled ? "smaa" : "off",
+                     deband_name);
         const rsx_d3d12_output_pass pass{output.width, output.height, nullptr, initialize, record, shutdown, record_hudless, resize};
         return rsx_d3d12_backend_set_output_pass(&pass);
     }
@@ -610,11 +616,11 @@ int bakugan_output_configure() {
     std::memcpy(&output.constants[29], &grade_con, 4);
     std::memcpy(&output.constants[30], &grade_gam, 4);
     std::memcpy(&output.constants[31], &grade_on, 4);
-    std::fprintf(stderr, "[OUTPUT] %dp internal -> %ux%u, AA=%s%s, FSR1 sharpness %.2f, grade %s\n",
+    std::fprintf(stderr, "[OUTPUT] %dp internal -> %ux%u, AA=%s%s, FSR1 sharpness %.2f, grade %s, deband %s\n",
                  internal_height, output.width, output.height,
                  output.aa_enabled ? "smaa" : "off",
                  output.aa_enabled && output.aa_post ? " (post)" : "", output.sharpness,
-                 grade_name);
+                 grade_name, deband_name);
     rsx_d3d12_output_pass pass{output.width, output.height, nullptr, initialize, record, shutdown, record_hudless, resize};
     return rsx_d3d12_backend_set_output_pass(&pass);
 }
