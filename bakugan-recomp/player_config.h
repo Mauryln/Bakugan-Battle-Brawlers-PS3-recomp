@@ -48,6 +48,7 @@ enum class ButtonPromptStyle : int { PlayStation = 0, Xbox = 1, Nintendo = 2, Ke
 struct Config {
     std::wstring output = L"1080p", display_mode = L"borderless";
     std::wstring fsr = L"auto", aa_mode = L"smaa", language = L"auto", ui_language = L"auto";
+    std::wstring lod_bias = L"0", grade = L"off";
     std::wstring frame_gen = bakugan::FRAME_GEN_OFF;
     std::wstring button_prompts = L"auto";
     float sharpness = 0.6f, mouse_sensitivity = 0.5f, deadzone = 0.15f;

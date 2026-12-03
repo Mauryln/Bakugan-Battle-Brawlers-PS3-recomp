@@ -281,6 +281,10 @@ bool load(Config &c, const std::wstring &path, std::wstring *error) {
     else
         a = (int)number(aniso_raw, 16, 1, 16);
     c.aniso = (a == 1 || a == 2 || a == 4 || a == 8 || a == 16) ? a : 16;
+    std::wstring lod_raw = lower_ws(first_set(L"LodBias", L"lod_bias", L"0"));
+    c.lod_bias = choose(lod_raw, {L"0", L"-0.25", L"-0.5", L"-1"}, L"0");
+    std::wstring grade_raw = lower_ws(first_set(L"Grade", L"grade", L"off"));
+    c.grade = choose(grade_raw, {L"off", L"vivid", L"anime"}, L"off");
     c.input = (InputMode)(int)number(get(L"Input", L"Mode", L"0", path), 0, 0, 2);
     c.motion = (MotionMode)(int)number(get(L"Input", L"Motion", L"0", path), 0, 0, 2);
     const auto profile = static_cast<SixaxisProfile>(static_cast<int>(
@@ -367,6 +371,8 @@ bool save(const Config &c, const std::wstring &path, std::wstring *error) {
     put(L"Graphics", L"AAMode", c.aa_mode);
     put(L"Graphics", L"Sharpness", std::to_wstring(c.sharpness));
     put(L"Graphics", L"Anisotropy", std::to_wstring(c.aniso));
+    put(L"Graphics", L"LodBias", c.lod_bias);
+    put(L"Graphics", L"Grade", c.grade);
     put(L"Input", L"Mode", std::to_wstring((int)c.input));
     put(L"Input", L"Motion", std::to_wstring((int)c.motion));
     put(L"Input", L"SixaxisProfile", std::to_wstring((int)c.sixaxis_profile));
@@ -494,7 +500,8 @@ void apply_environment(const Config &c, const std::wstring &path) {
     env(bakugan::FRAME_GEN_ENV,
         choose(c.frame_gen, {bakugan::FRAME_GEN_OFF, bakugan::FRAME_GEN_FSR3}, L""));
     env(L"PS3_ANISO", std::to_wstring(c.aniso));
-    env(L"PS3_LOD_BIAS", L"0");
+    env(L"PS3_LOD_BIAS", c.lod_bias);
+    env(L"PS3_GRADE", c.grade);
     env(L"PS3_BUTTON_PROMPTS", normalize_button_prompts(c.button_prompts, L"auto"));
     env(L"" PS3_ENV_FPS_CAP, L"" PS3_DEFAULT_FPS_CAP);
     env(L"PS3_TICK_HZ", L"");
