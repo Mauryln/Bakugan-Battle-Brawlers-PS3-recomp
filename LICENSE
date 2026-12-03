@@ -19,10 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-This license covers the port's own source code (bakugan-recomp/, tools/,
-patches/, docs/). It does not cover Bakugan: Battle Brawlers, which remains the
-property of its rights holders, nor the ps3recomp toolkit, which is MIT licensed
-by Ned Heller / sp00nznet (see CREDITS.md).

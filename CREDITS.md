@@ -27,4 +27,9 @@ This project is built upon the pioneering static recompilation research and HLE 
 
 ## Legal Disclaimer
 
+This license covers the port's own source code (bakugan-recomp/, tools/,
+patches/, docs/). It does not cover Bakugan: Battle Brawlers, which remains the
+property of its rights holders, nor the ps3recomp toolkit, which is MIT licensed
+by Ned Heller / sp00nznet (see CREDITS.md).
+
 Bakugan: Battle Brawlers (PlayStation 3, 2009, `BLES00758`) is © Activision, Nowpro, Nelvana, Spin Master, Sega Sammy, and its respective rights holders. This repository and its releases ship **no game code, no assets, no encryption keys, no lifted sources, and no copyrighted game binaries**. Everything is generated or extracted from the user's own legally owned retail disc dump.
