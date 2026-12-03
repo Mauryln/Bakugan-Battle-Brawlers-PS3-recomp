@@ -369,10 +369,15 @@ int record_output(void* command_list, void* input, void* destination, u32 frame,
             list->SetPipelineState(output.smaa_blend.Get());
             list->SetGraphicsRootDescriptorTable(0, gpu_handle(descriptor));
             list->SetGraphicsRootDescriptorTable(1, gpu_handle(SMAA_WEIGHTS_DESCRIPTOR));
+            /* This pre-upscale blend is an intermediate: grading happens once,
+             * on the final RCAS draw. */
+            const UINT grade_off = 0;
+            list->SetGraphicsRoot32BitConstants(2, 1, &grade_off, 31);
             list->DrawInstanced(3, 1, 0, 0);
             transition(list, output.smaa_color.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             output.smaa_color_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
             list->SetGraphicsRoot32BitConstants(2, 6, output.constants + 20, 20);
+            list->SetGraphicsRoot32BitConstants(2, 1, &output.constants[31], 31);
         }
     }
 
@@ -395,6 +400,9 @@ int record_output(void* command_list, void* input, void* destination, u32 frame,
             list->OMSetRenderTargets(1, &sharp_rtv, FALSE, nullptr);
             list->SetPipelineState(output.rcas.Get());
             list->SetGraphicsRootDescriptorTable(0, gpu_handle(INTERMEDIATE_DESCRIPTOR));
+            /* Grading belongs to the final blend, not this intermediate. */
+            const UINT grade_off = 0;
+            list->SetGraphicsRoot32BitConstants(2, 1, &grade_off, 31);
             list->DrawInstanced(3, 1, 0, 0);
             transition(list, output.sharp.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -585,10 +593,25 @@ int bakugan_output_configure() {
             if (output.sharpness > 2.0f) output.sharpness = 2.0f;
         }
     }
-    std::fprintf(stderr, "[OUTPUT] %dp internal -> %ux%u, AA=%s%s, FSR1 sharpness %.2f\n",
+    float grade_sat = 1.0f, grade_con = 1.0f, grade_gam = 1.0f, grade_on = 0.0f;
+    const char* grade_name = "off";
+    if (const char* g = std::getenv("PS3_GRADE"); g && *g) {
+        if (!_stricmp(g, "vivid"))      { grade_sat = 1.12f; grade_con = 1.05f; grade_on = 1.0f; grade_name = "vivid"; }
+        else if (!_stricmp(g, "anime")) { grade_sat = 1.20f; grade_con = 1.10f; grade_gam = 0.98f; grade_on = 1.0f; grade_name = "anime"; }
+        else if (_stricmp(g, "off")) {
+            std::fprintf(stderr, "[OUTPUT] PS3_GRADE must be off, vivid or anime\n");
+            return -1;
+        }
+    }
+    std::memcpy(&output.constants[28], &grade_sat, 4);
+    std::memcpy(&output.constants[29], &grade_con, 4);
+    std::memcpy(&output.constants[30], &grade_gam, 4);
+    std::memcpy(&output.constants[31], &grade_on, 4);
+    std::fprintf(stderr, "[OUTPUT] %dp internal -> %ux%u, AA=%s%s, FSR1 sharpness %.2f, grade %s\n",
                  internal_height, output.width, output.height,
                  output.aa_enabled ? "smaa" : "off",
-                 output.aa_enabled && output.aa_post ? " (post)" : "", output.sharpness);
+                 output.aa_enabled && output.aa_post ? " (post)" : "", output.sharpness,
+                 grade_name);
     rsx_d3d12_output_pass pass{output.width, output.height, nullptr, initialize, record, shutdown, record_hudless, resize};
     return rsx_d3d12_backend_set_output_pass(&pass);
 }

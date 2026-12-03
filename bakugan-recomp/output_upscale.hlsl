@@ -17,7 +17,18 @@ cbuffer FsrConstants : register(b0) {
     uint4 rcas;
     uint4 viewport_sizes; // xy = fitted output, zw = input
     uint4 viewport_origin;
+    uint4 grading;        // x=saturation y=contrast z=gamma w=enable
 };
+float3 apply_grade(float3 c) {
+    float sat = asfloat(grading.x), con = asfloat(grading.y);
+    float gam = asfloat(grading.z), on  = asfloat(grading.w);
+    if (on <= 0.0) return c;
+    float l = dot(c, float3(0.2126, 0.7152, 0.0722));
+    c = lerp(float3(l, l, l), c, sat);
+    c = (c - 0.5) * con + 0.5;
+    c = pow(saturate(c), gam);
+    return saturate(c);
+}
 
 AF4 FsrEasuRF(AF2 p) { return input_color.GatherRed(clamp_sampler, p); }
 AF4 FsrEasuGF(AF2 p) { return input_color.GatherGreen(clamp_sampler, p); }
@@ -167,18 +178,18 @@ float4 smaa_blend_main(float4 p : SV_Position) : SV_Target {
     int2 ip = min(int2(uv * viewport_sizes.zw), int2(viewport_sizes.zw) - 1);
     float4 w = aux_texture.Load(int3(ip, 0));
     if (dot(w, float4(1.0, 1.0, 1.0, 1.0)) < 1e-5)
-        return float4(input_color.SampleLevel(clamp_sampler, uv, 0).rgb, 1.0);
+        return float4(apply_grade(input_color.SampleLevel(clamp_sampler, uv, 0).rgb), 1.0);
     float2 texel = 1.0 / float2(viewport_sizes.zw);
     float2 offset = float2(0.0, 0.0);
     if (max(w.r, w.g) > max(w.b, w.a))
         offset.y = (w.r > w.g ? -w.r : w.g) * texel.y;
     else
         offset.x = (w.b > w.a ? -w.b : w.a) * texel.x;
-    return float4(input_color.SampleLevel(clamp_sampler, uv + offset, 0).rgb, 1.0);
+    return float4(apply_grade(input_color.SampleLevel(clamp_sampler, uv + offset, 0).rgb), 1.0);
 }
 float4 copy_main(float4 p : SV_Position) : SV_Target {
     float2 uv = (p.xy - viewport_origin.xy) / float2(viewport_sizes.xy);
-    return float4(input_color.SampleLevel(clamp_sampler, uv, 0).rgb, 1.0);
+    return float4(apply_grade(input_color.SampleLevel(clamp_sampler, uv, 0).rgb), 1.0);
 }
 float4 easu_main(float4 p : SV_Position) : SV_Target {
     float3 color;
@@ -188,5 +199,5 @@ float4 easu_main(float4 p : SV_Position) : SV_Target {
 float4 rcas_main(float4 p : SV_Position) : SV_Target {
     float3 color;
     FsrRcasF(color.r, color.g, color.b, uint2(p.xy - viewport_origin.xy), rcas);
-    return float4(saturate(color), 1);
+    return float4(apply_grade(saturate(color)), 1);
 }
