@@ -251,6 +251,23 @@ add_executable(${PROJECT_NAME}
     ${SPU_SOURCES}
 )
 
+# Region of the lifted game. EU = BLES00758 (default), US = BLUS30356. The two
+# discs are the same build with a 0x70-byte layout delta; the port layer maps
+# the addresses at compile time (see docs/NTSCU_BLUS30356.md).
+set(BAKUGAN_REGION "EU" CACHE STRING
+    "Region of the lifted game: EU (BLES00758) or US (BLUS30356)")
+set_property(CACHE BAKUGAN_REGION PROPERTY STRINGS EU US)
+string(TOUPPER "${BAKUGAN_REGION}" BAKUGAN_REGION)
+if(BAKUGAN_REGION STREQUAL "US")
+    target_compile_definitions(${PROJECT_NAME} PRIVATE BAKUGAN_NTSCU=1)
+    set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "BakuganRecomp-US")
+elseif(BAKUGAN_REGION STREQUAL "EU")
+    set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "BakuganRecomp")
+else()
+    message(FATAL_ERROR "BAKUGAN_REGION must be EU or US, got '${BAKUGAN_REGION}'")
+endif()
+message(STATUS "Game region:     ${BAKUGAN_REGION}")
+
 # The lifted SPU sources use bare #include "spu_context.h". Scope that include
 # directory (and their flags) to those TUs alone: adding it to the whole target
 # changes the compile command of every lifted PPU TU, and those are large enough
@@ -457,6 +474,10 @@ if(WIN32)
         ../tools/tests/player_pad_provider_test.cpp "${PS3RECOMP_DIR}/libs/input/cellPad.c")
     target_include_directories(PlayerPadProviderTest PRIVATE "${PS3RECOMP_DIR}" "${PS3RECOMP_DIR}/include")
     target_link_libraries(PlayerPadProviderTest PRIVATE user32 Xinput9_1_0)
+    add_executable(MoviePlaybackTest EXCLUDE_FROM_ALL
+        ../tools/tests/movie_playback_test.cpp movie_audio.cpp movie_video.cpp video_decoder.cpp)
+    target_include_directories(MoviePlaybackTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(MoviePlaybackTest PRIVATE mfplat mfreadwrite mfuuid ole32 winmm)
     add_executable(PlayerTrophyTest EXCLUDE_FROM_ALL
         ../tools/tests/player_trophy_test.cpp trophy_integration.cpp
         "${PS3RECOMP_DIR}/libs/network/sceNpTrophy.c"

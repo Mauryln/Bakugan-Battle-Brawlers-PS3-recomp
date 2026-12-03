@@ -557,9 +557,9 @@ namespace BakuganInstaller
             else
             {
                 reason = Loc.T(
-                    "La carpeta seleccionada no es válida o no corresponde a Bakugan: Battle Brawlers (PS3 BLES00758). " +
+                    "La carpeta seleccionada no es válida o no corresponde a Bakugan: Battle Brawlers (PS3 BLES00758/BLUS30356). " +
                     "Debe contener PS3_GAME\\USRDIR\\EBOOT.BIN (o ser directamente la carpeta PS3_GAME).",
-                    "The selected folder is invalid or does not match Bakugan: Battle Brawlers (PS3 BLES00758). " +
+                    "The selected folder is invalid or does not match Bakugan: Battle Brawlers (PS3 BLES00758/BLUS30356). " +
                     "It must contain PS3_GAME\\USRDIR\\EBOOT.BIN (or be the PS3_GAME folder directly).");
                 return false;
             }
@@ -570,9 +570,9 @@ namespace BakuganInstaller
             if (!Directory.Exists(ps3GameDir) || (!File.Exists(elf) && !File.Exists(bin)))
             {
                 reason = Loc.T(
-                    "La carpeta seleccionada no es válida o no corresponde a Bakugan: Battle Brawlers (PS3 BLES00758). " +
+                    "La carpeta seleccionada no es válida o no corresponde a Bakugan: Battle Brawlers (PS3 BLES00758/BLUS30356). " +
                     "No contiene la estructura PS3_GAME\\USRDIR\\EBOOT.BIN.",
-                    "The selected folder is invalid or does not match Bakugan: Battle Brawlers (PS3 BLES00758). " +
+                    "The selected folder is invalid or does not match Bakugan: Battle Brawlers (PS3 BLES00758/BLUS30356). " +
                     "It does not contain PS3_GAME\\USRDIR\\EBOOT.BIN.");
                 return false;
             }
@@ -743,6 +743,7 @@ namespace BakuganInstaller
 
             if (reuseGame)
             {
+                SelectRegionalExecutable(o.Dir, log);
                 log.AppendLine("existing game data reused");
                 return;
             }
@@ -750,6 +751,7 @@ namespace BakuganInstaller
             if (isFolder)
             {
                 InstallGameFromSource(folderSource, folderSfb, o.Dir, o.Eboot, log);
+                SelectRegionalExecutable(o.Dir, log);
                 log.AppendLine("game source: folder (" + folderSource + ")");
                 return;
             }
@@ -761,6 +763,7 @@ namespace BakuganInstaller
                 string source = Path.Combine(letter + ":\\", "PS3_GAME");
                 string sfb = Path.Combine(letter + ":\\", "PS3_DISC.SFB");
                 InstallGameFromSource(source, sfb, o.Dir, o.Eboot, log);
+                SelectRegionalExecutable(o.Dir, log);
                 log.AppendLine("game source: ISO (" + sourceInput + ")");
             }
             finally
@@ -777,9 +780,9 @@ namespace BakuganInstaller
             if (!Directory.Exists(source) || (!File.Exists(sourceElf) && !File.Exists(sourceBin)))
             {
                 throw new Exception(Loc.T(
-                    "El origen seleccionado no es válido o no corresponde a Bakugan: Battle Brawlers (PS3 BLES00758). " +
+                    "El origen seleccionado no es válido o no corresponde a Bakugan: Battle Brawlers (PS3 BLES00758/BLUS30356). " +
                     "No contiene la estructura PS3_GAME\\USRDIR\\EBOOT.BIN.",
-                    "The selected source is invalid or does not match Bakugan: Battle Brawlers (PS3 BLES00758). " +
+                    "The selected source is invalid or does not match Bakugan: Battle Brawlers (PS3 BLES00758/BLUS30356). " +
                     "It does not contain PS3_GAME\\USRDIR\\EBOOT.BIN."));
             }
 
@@ -835,7 +838,7 @@ namespace BakuganInstaller
                     "Asegúrate de haber descomprimido todo el ZIP (con la carpeta 'payload' junto a BakuganSetup.exe) y de usar una copia válida de PS3 (BLES00758).",
                     "Could not automatically extract a valid EBOOT.elf from the selected ISO or folder.\n\n" +
                     "Cause: " + (string.IsNullOrEmpty(reason) ? "EBOOT.elf missing, truncated (< 1 MB), or invalid ELF header" : reason) + "\n\n" +
-                    "Ensure you extracted the complete ZIP (with the 'payload' folder beside BakuganSetup.exe) and selected a valid European PS3 copy (BLES00758)."));
+                    "Ensure you extracted the complete ZIP (with the 'payload' folder beside BakuganSetup.exe) and selected a valid PS3 copy (BLES00758/BLUS30356)."));
             }
             log.AppendLine("game data copied to " + gameDir);
         }
@@ -844,19 +847,71 @@ namespace BakuganInstaller
 
         private static bool HasExpectedTitleId(string ps3GameDir)
         {
+            return ReadTitleId(ps3GameDir) != null;
+        }
+
+        /* Both supported discs carry their serial in PARAM.SFO. BLES00758 is the
+         * PAL build and BLUS30356 the NTSC-U build; they are the same game with
+         * a 0x70-byte layout delta, so the installer must pick the matching
+         * executable. Returns null when the folder is not a supported dump. */
+        private static string ReadTitleId(string ps3GameDir)
+        {
             string sfo = Path.Combine(ps3GameDir, "PARAM.SFO");
             if (!File.Exists(sfo))
-                return false;
+                return null;
             try
             {
                 byte[] bytes = File.ReadAllBytes(sfo);
                 string ascii = Encoding.ASCII.GetString(bytes);
-                return ascii.IndexOf("BLES00758", StringComparison.OrdinalIgnoreCase) >= 0;
+                int bles = ascii.IndexOf("BLES00758", StringComparison.OrdinalIgnoreCase);
+                int blus = ascii.IndexOf("BLUS30356", StringComparison.OrdinalIgnoreCase);
+                if (blus >= 0 && (bles < 0 || blus < bles))
+                    return "BLUS30356";
+                if (bles >= 0)
+                    return "BLES00758";
             }
-            catch
+            catch { }
+            return null;
+        }
+
+        /* The payload ships BakuganRecomp.exe (PAL) and BakuganRecomp-US.exe
+         * (NTSC-U). Keep only the one matching the installed PARAM.SFO and
+         * leave region.ini so the launcher can limit the language list. */
+        private static void SelectRegionalExecutable(string installDir, StringBuilder log)
+        {
+            string ps3Game = Path.Combine(installDir, "game", "PS3_GAME");
+            string title = ReadTitleId(ps3Game) ?? "BLES00758";
+            bool ntscU = string.Equals(title, "BLUS30356", StringComparison.OrdinalIgnoreCase);
+            string target = Path.Combine(installDir, "BakuganRecomp.exe");
+            string usExe = Path.Combine(installDir, "BakuganRecomp-US.exe");
+            if (ntscU)
             {
-                return false;
+                if (File.Exists(usExe))
+                {
+                    File.Copy(usExe, target, true);
+                    log.AppendLine("regional executable: NTSC-U (" + title + ")");
+                }
+                else
+                {
+                    log.AppendLine("WARNING: regional executable missing: " + usExe);
+                }
             }
+            else
+            {
+                log.AppendLine("regional executable: PAL (" + title + ")");
+            }
+            try
+            {
+                if (!ntscU && File.Exists(usExe))
+                    File.Delete(usExe);
+            }
+            catch { }
+            try
+            {
+                File.WriteAllText(Path.Combine(installDir, "region.ini"),
+                    "region=" + (ntscU ? "us" : "eu") + "\r\ntitle=" + title + "\r\n");
+            }
+            catch { }
         }
 
         private static string BuildSourceFingerprint(string sourceInput)
@@ -906,7 +961,7 @@ namespace BakuganInstaller
                     log.AppendLine("prepare reused existing game data (keeps_copy)");
                     return;
                 }
-                throw new Exception("Prepared game data is missing. Select your European PS3 copy (BLES00758) and run Set Up again.");
+                throw new Exception("Prepared game data is missing. Select your own PS3 copy (BLES00758 or BLUS30356) and run Set Up again.");
             }
 
             string fingerprint = BuildSourceFingerprint(sourceInput);
@@ -942,7 +997,7 @@ namespace BakuganInstaller
                 if (!ResolveDirectorySource(sourceInput, out folderSource, out folderSfb, out folderReason))
                     throw new Exception(folderReason);
                 if (!HasExpectedTitleId(folderSource))
-                    throw new Exception("Wrong game edition: this recomp requires the European PS3 release (BLES00758).");
+                    throw new Exception("Wrong game edition: this recomp requires the PS3 release BLES00758 (PAL) or BLUS30356 (NTSC-U).");
                 if (File.Exists(marker)) File.Delete(marker);
                 if (onProgress != null) onProgress(0.05, "Preparing game data from folder...");
                 InstallGameFromSource(folderSource, folderSfb, dataDir, fallbackEboot, log);
@@ -958,7 +1013,7 @@ namespace BakuganInstaller
                     string source = Path.Combine(letter + ":\\", "PS3_GAME");
                     string sfb = Path.Combine(letter + ":\\", "PS3_DISC.SFB");
                     if (!HasExpectedTitleId(source))
-                        throw new Exception("Wrong game edition: this recomp requires the European PS3 release (BLES00758).");
+                        throw new Exception("Wrong game edition: this recomp requires the PS3 release BLES00758 (PAL) or BLUS30356 (NTSC-U).");
                     if (File.Exists(marker)) File.Delete(marker);
                     InstallGameFromSource(source, sfb, dataDir, fallbackEboot, log);
                     log.AppendLine("prepare source: ISO (" + sourceInput + ")");
@@ -974,6 +1029,25 @@ namespace BakuganInstaller
             }
 
             File.WriteAllText(marker, fingerprint);
+            string preparedTitle = ReadTitleId(preparedPs3Game) ?? "BLES00758";
+            try
+            {
+                File.WriteAllText(Path.Combine(dataDir, "region.ini"),
+                    "region=" + (string.Equals(preparedTitle, "BLUS30356", StringComparison.OrdinalIgnoreCase) ? "us" : "eu") +
+                    "\r\ntitle=" + preparedTitle + "\r\n");
+            }
+            catch { }
+            try
+            {
+                string exeDir = Path.GetDirectoryName(Application.ExecutablePath);
+                string payloadDir = Path.Combine(exeDir, "payload");
+                string chosen = string.Equals(preparedTitle, "BLUS30356", StringComparison.OrdinalIgnoreCase)
+                    ? "BakuganRecomp-US.exe" : "BakuganRecomp.exe";
+                string src = Path.Combine(payloadDir, chosen);
+                if (File.Exists(src))
+                    File.Copy(src, Path.Combine(dataDir, "BakuganRecomp.exe"), true);
+            }
+            catch { }
             if (onProgress != null) onProgress(1.0, "Ready to play");
         }
 
@@ -1117,8 +1191,8 @@ namespace BakuganInstaller
 
             var l1 = new Label
             {
-                Text = Loc.T("ISO o carpeta del juego (PS3_GAME, BLES00758). Opcional al actualizar:",
-                             "Game ISO or folder (PS3_GAME, BLES00758). Optional when updating:"),
+                Text = Loc.T("ISO o carpeta del juego (PS3_GAME, BLES00758/BLUS30356). Opcional al actualizar:",
+                             "Game ISO or folder (PS3_GAME, BLES00758/BLUS30356). Optional when updating:"),
                 Location = new Point(18, 18),
                 AutoSize = true
             };

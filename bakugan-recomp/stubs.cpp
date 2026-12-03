@@ -20,10 +20,23 @@
 #include <cstdlib>
 #include <cmath>
 #include "ppu_recomp.h"
+#include "port_region.h"
 #include "cellPad.h"
 #include "input_bridge.h"
 #include "input_context.h"
 #include "portrait_patch.h"
+
+/* BLUS30356 moved every function after the recompiled 0x2B412C function down
+ * by 0x70 bytes, so the US lift names them func_<US VA>. Alias the EU names
+ * used by the hooks below; docs/NTSCU_BLUS30356.md has the verified map. */
+#if BAKUGAN_REGION_IS_NTSCU
+#  define func_002E3930 func_002E38C0
+#  define func_003FED28 func_003FECB8
+#  define func_0040FF88 func_0040FF18
+#  define func_004439C8 func_00443958
+#  define func_0047F2B4 func_0047F244
+#  define func_004FFDB0 func_004FFD40
+#endif
 
 extern "C" void ppu_register_function(uint64_t, void (*)(ppu_context*));
 extern "C" void ps3_hle_register_ctx(uint32_t, const char*, void (*)(ppu_context*));
@@ -163,7 +176,7 @@ static void trace_pause_task(ppu_context* ctx)
 
 void bakugan_install_pause_trace()
 {
-    ppu_register_function(0x002E3930, pad_update_start_pressed);
+    ppu_register_function(bakugan::port_va(0x002E3930u), pad_update_start_pressed);
     ppu_register_function(0x00114CB4, trace_pause_task);
     if (!pause_trace_on())
         return;
@@ -225,7 +238,7 @@ void bakugan_install_portrait_patch(const char* vfs_root)
 {
     const bool ok = bakugan::load_portrait_patch_cache(vfs_root, s_portrait_cache);
     /* 2D portrait & direct PAR texture loaders */
-    ppu_register_function(0x004FFDB0, hook_portrait_par_4FFDB0);
+    ppu_register_function(bakugan::port_va(0x004FFDB0u), hook_portrait_par_4FFDB0);
     ppu_register_function(0x0007B9B4, hook_asset_loader_req<func_0007B9B4>);
     ppu_register_function(0x00212AEC, hook_asset_loader_req<func_00212AEC>);
     ppu_register_function(0x00285638, hook_asset_loader_req<func_00285638>);
@@ -517,7 +530,7 @@ static void autosave_popup_close(ppu_context* ctx)
         s_autosave_cursor = {};
         if (vm_read32(group.slot) == group.work) {
             vm_write32(group.slot, 0);
-            ppu_guest_call_ct(0x002BE41C, kModuleToc, group.draw_list, group.group_id, 0, 0, 0, 0, 0, 0);
+            ppu_guest_call_ct(bakugan::port_va(0x002BE41Cu), kModuleToc, group.draw_list, group.group_id, 0, 0, 0, 0, 0, 0);
         }
     }
     func_0003E64C(ctx);
@@ -570,7 +583,7 @@ static void teardown_host_cursor(uint32_t draw_list)
     if (valid_guest_ptr(cur.slot) && vm_read32(cur.slot) == cur.work)
         vm_write32(cur.slot, 0);
     if (cur.draw_list == draw_list && valid_guest_ptr(draw_list))
-        ppu_guest_call_ct(0x002BE41C, kModuleToc, cur.draw_list, cur.group_id, 0, 0, 0, 0, 0, 0);
+        ppu_guest_call_ct(bakugan::port_va(0x002BE41Cu), kModuleToc, cur.draw_list, cur.group_id, 0, 0, 0, 0, 0, 0);
     if (input_trace_on())
         fprintf(stderr, "[input] host cursor removed from group 0x%X\n", cur.group_id);
 }
@@ -689,7 +702,7 @@ static void sys2d_update_frame(ppu_context* ctx)
                 vm_write8(slot + 0x12, 1);
                 vm_write8(slot + 0x14, 0);
                 s_injected_mgr_mask |= (1u << kb_port);
-                ppu_guest_call_ct(0x002B7458, kModuleToc, mgr, 0, 0, 0, 0, 0, 0, 0);
+                ppu_guest_call_ct(bakugan::port_va(0x002B7458u), kModuleToc, mgr, 0, 0, 0, 0, 0, 0, 0);
                 if (!player::pointer_nav_active()) {
                     vm_write8(slot + 0x12, 0);
                     const uint32_t hid = hid_manager(ctx);
@@ -1250,7 +1263,7 @@ static void chara_icon_item_update(ppu_context* ctx)
         const float frame = static_cast<float>(static_cast<int32_t>(vm_read32(self + 0xE8)));
         vm_write32(self + 0x18, std::bit_cast<uint32_t>(frame));
         vm_write8(self + 0xDA, 0);
-        ppu_guest_call_ct(0x002BCF28, kModuleToc, self, draw_list, 1, 1, 0, 0, 0, 0);
+        ppu_guest_call_ct(bakugan::port_va(0x002BCF28u), kModuleToc, self, draw_list, 1, 1, 0, 0, 0, 0);
     }
     ctx->gpr[3] = 0;
 }
@@ -1302,21 +1315,44 @@ static void trace_player_pads(ppu_context* ctx)
     fprintf(stderr, "\n");
 }
 
+static void title_screen_update(ppu_context* ctx)
+{
+    // BLES00758 CTitleTask, vtable slot +0x14. State 3 polls the
+    // "Press ... to continue" prompt before starting the transition out.
+    constexpr uint32_t title_vtable = 0x006894B0u;
+    constexpr uint32_t wait_for_continue = 3;
+    const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+    const bool is_title = ctx->gpr[2] == kModuleToc && valid_guest_ptr(self) &&
+                          vm_read32(self) == title_vtable;
+    if (is_title && vm_read32(self + 0x14) == wait_for_continue &&
+        bakugan_input_exit_selection() != player::ExitDialog::Closed) {
+        // The title increments this timer before launching the attract movie.
+        // Suspend that countdown while the dialog owns the controls.
+        const uint32_t idle_frames = vm_read32(self + 0x34);
+        if (idle_frames)
+            vm_write32(self + 0x34, idle_frames - 1);
+    }
+    func_0019CFF4(ctx);
+    if (is_title)
+        bakugan_input_observe_title_screen(vm_read32(self + 0x14) == wait_for_continue);
+}
+
 void bakugan_install_pc_input()
 {
+    ppu_register_function(0x0019CFF4, title_screen_update);
     ppu_register_function(0x00094768, trace_vibrate_call);
     ppu_register_function(0x002A6AA0, pointer_hid_update);
     ppu_register_function(0x002B4100, pointer_manager_frame);
     ppu_register_function(0x000411A0, autosave_popup_update);
     ppu_register_function(0x0003E64C, autosave_popup_close);
-    ppu_register_function(0x0040FF88, pointer_draw_frame);
+    ppu_register_function(bakugan::port_va(0x0040FF88u), pointer_draw_frame);
     ppu_register_function(0x002A1150, sys2d_update_frame);
-    ppu_register_function(0x0047F2B4, chara_icon_item_update);
+    ppu_register_function(bakugan::port_va(0x0047F2B4u), chara_icon_item_update);
     ppu_register_function(0x002A64AC, ctx_pointer_enabled);
-    ppu_register_function(0x004452A4, bakugan_select_task_thunk);
+    ppu_register_function(bakugan::port_va(0x004452A4u), bakugan_select_task_thunk);
     ppu_register_function(0x00112288, bakugan_select_update);
     ppu_register_function(0x0003D2C0, bakugan_cursor_mgr_update);
-    ppu_register_function(0x003FED28, tray_cursor_index);
+    ppu_register_function(bakugan::port_va(0x003FED28u), tray_cursor_index);
     ppu_register_function(0x0017E270, shoot_battle_frame);
     ppu_register_function(0x002A7788, battle_left_stick);
     ppu_register_function(0x000FDFC8, ctx_battle_turn);
@@ -1328,7 +1364,7 @@ void bakugan_install_pc_input()
     ppu_register_function(0x000E8C68, ctx_throw);
     ppu_register_function(0x0017A0B4, ctx_power);
     ppu_register_function(0x00186100, ctx_sync);
-    ppu_register_function(0x004439C8, ctx_arena);
+    ppu_register_function(bakugan::port_va(0x004439C8u), ctx_arena);
 }
 
 static void trace_boot_movies(ppu_context* ctx)

@@ -1,24 +1,59 @@
 #include "movie_video.h"
 #include "movie_audio.h"
+#include <windows.h>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <mutex>
 #include <string_view>
 #include <thread>
 
 extern "C" void rsx_d3d12_backend_video_frame(const uint8_t*, uint32_t, uint32_t);
+extern "C" void rsx_d3d12_backend_video_frame_timed(const uint8_t*, uint32_t, uint32_t, uint64_t);
 
 namespace {
 bool av_sync_debug()
 {
-    static int enabled=-1;
-    if (enabled<0) {
+    static const bool enabled=[] {
         const char* e=std::getenv("BAKUGAN_AV_SYNC_DEBUG");
-        enabled=(e && *e && std::string_view(e)!="0") ? 1 : 0;
-    }
-    return enabled!=0;
+        return e && *e && std::string_view(e)!="0";
+    }();
+    return enabled;
+}
+
+std::atomic<uint64_t> next_frame_tag{0};
+
+double qpc_ms()
+{
+    static const double scale=[] {
+        LARGE_INTEGER frequency;
+        QueryPerformanceFrequency(&frequency);
+        return 1000.0 / double(frequency.QuadPart);
+    }();
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return double(now.QuadPart) * scale;
+}
+
+void trace_movie(const char* event, uint64_t tag, unsigned frame, double event_ms,
+                 int64_t video_start, int64_t video_pts, const MovieAudio* probe)
+{
+    const auto a=probe ? probe->sync_stats() : MovieAudio::SyncStats{};
+    const double audio_qpc_ms=qpc_ms();
+    const double v_ms=double(video_pts-video_start)*1e-4;
+    const double audio_ms=a.started_output && a.first_pts_100ns
+        ? a.video_clock_sec(video_start)*1000.0 : std::numeric_limits<double>::quiet_NaN();
+    fprintf(stderr,
+            "[AVSYNC][MOVIE-%s] tag=%llu frame=%u qpc_ms=%.3f qpc_audio_ms=%.3f "
+            "v_start_ms=%.3f v_ms=%.3f a_offset_ms=%.3f a_ms=%.3f drift_a_minus_v_ms=%.3f "
+            "a_played_ms=%.3f a_submitted_ms=%.3f a_queued_ms=%.3f a_finished=%d\n",
+            event, static_cast<unsigned long long>(tag), frame, event_ms, audio_qpc_ms,
+            video_start*1e-4, v_ms, a.track_offset_sec(video_start)*1000.0, audio_ms, audio_ms-v_ms,
+            a.played_sec*1000.0, a.submitted_sec*1000.0,
+            (a.submitted_sec-a.played_sec)*1000.0, a.finished);
 }
 } // namespace
 
@@ -30,7 +65,7 @@ struct MovieVideo::Impl {
     bool stop=false, ready=false, playing=false, paused=false, finished=false;
     int32_t error=0;
     uint32_t width=0, height=0;
-    unsigned presented=0;
+    unsigned delivered=0;
     Clock::time_point started, paused_at;
     const MovieAudio* audio_probe=nullptr;
 
@@ -51,11 +86,9 @@ struct MovieVideo::Impl {
         changed.notify_all();
         if (rc || eof) return;
         const int64_t first_pts=frame.pts_100ns;
-        Clock::time_point last_sync_log{};
-        bool logged_first=false;
-        double last_v_pts_ms=0.0;
+        const bool trace=av_sync_debug();
         for (;;) {
-            if (presented == 0) {
+            if (delivered == 0) {
                 const MovieAudio* startup_probe=nullptr;
                 {
                     std::unique_lock lock(mutex);
@@ -95,10 +128,7 @@ struct MovieVideo::Impl {
                     MovieAudio::SyncStats a{};
                     if (sync_probe) a=sync_probe->sync_stats();
                     if (sync_probe && a.output_open && a.played_sec>0.0) {
-                        const double a_offset_sec=(a.first_pts_ms>=0.0)
-                            ? (a.first_pts_ms*1e-3-double(first_pts)*1e-7)
-                            : 0.0;
-                        const double audio_sec=a.played_sec+a_offset_sec;
+                        const double audio_sec=a.video_clock_sec(first_pts);
                         {
                             std::lock_guard lock(mutex);
                             if (!paused && playing) {
@@ -128,67 +158,34 @@ struct MovieVideo::Impl {
                     }
                 }
             }
-            bool do_log=false;
-            unsigned log_frame=0;
-            double log_wall_ms=0.0, log_v_pts_ms=0.0;
+            const auto pts=frame.pts_100ns;
+            const uint64_t tag=trace ? ++next_frame_tag : 0;
+            double submit_ms=0.0;
             const MovieAudio* probe=nullptr;
             {
                 std::unique_lock lock(mutex);
                 changed.wait(lock,[&]{ return stop || (playing && !paused); });
                 if (stop) return;
-                if (presented==0) started=Clock::now();
-                rsx_d3d12_backend_video_frame(frame.pixels.data(),frame.width,frame.height);
-                ++presented;
-                if (av_sync_debug()) {
-                    const auto present_now=Clock::now();
-                    last_v_pts_ms=double(frame.pts_100ns-first_pts)/10000.0;
-                    if (!logged_first || present_now-last_sync_log>=std::chrono::seconds(1)) {
-                        logged_first=true;
-                        last_sync_log=present_now;
-                        do_log=true;
-                        log_frame=presented;
-                        log_wall_ms=std::chrono::duration<double,std::milli>(present_now-started).count();
-                        log_v_pts_ms=last_v_pts_ms;
-                        probe=audio_probe;
-                    }
+                if (delivered==0) started=Clock::now();
+                if (trace) {
+                    probe=audio_probe;
+                    submit_ms=qpc_ms();
+                    rsx_d3d12_backend_video_frame_timed(frame.pixels.data(),frame.width,frame.height,tag);
+                } else {
+                    rsx_d3d12_backend_video_frame(frame.pixels.data(),frame.width,frame.height);
                 }
+                ++delivered;
             }
-            if (do_log) {
-                MovieAudio::SyncStats a{};
-                if (probe) a=probe->sync_stats();
-                const double a_play_ms=a.played_sec*1000.0;
-                const double a_sub_ms=a.submitted_sec*1000.0;
-                fprintf(stderr,
-                    "[AVSYNC][MOVIE] frame=%u wall_ms=%.1f v_pts_ms=%.1f v_late_ms=%.1f a_open=%d a_play_ms=%.1f a_sub_ms=%.1f drift_a_minus_v_ms=%.1f\n",
-                    log_frame,log_wall_ms,log_v_pts_ms,log_wall_ms-log_v_pts_ms,
-                    a.output_open?1:0,a_play_ms,a_sub_ms,a_play_ms-log_v_pts_ms);
-            }
+            if (trace)
+                trace_movie("SUBMIT",tag,delivered,submit_ms,first_pts,pts,probe);
             rc=decoder.read(frame,eof);
             if (rc || eof) {
-                const MovieAudio* end_probe=nullptr;
-                unsigned total=0;
-                double end_wall_ms=0.0;
-                bool emit_end=false;
-                {
-                    std::lock_guard lock(mutex);
-                    if (!stop) {
-                        error=rc; finished=true; playing=false;
-                        total=presented;
-                        end_probe=audio_probe;
-                        end_wall_ms=std::chrono::duration<double,std::milli>(Clock::now()-started).count();
-                        emit_end=av_sync_debug();
-                        fprintf(stderr,"[video] end frames=%u error=%08X (native clock)\n",presented,(uint32_t)rc);
-                    }
-                }
-                if (emit_end) {
-                    MovieAudio::SyncStats a{};
-                    if (end_probe) a=end_probe->sync_stats();
-                    const double a_play_ms=a.played_sec*1000.0;
-                    const double a_sub_ms=a.submitted_sec*1000.0;
-                    fprintf(stderr,
-                        "[AVSYNC][MOVIE] eof frame=%u wall_ms=%.1f v_pts_ms=%.1f v_late_ms=%.1f a_open=%d a_play_ms=%.1f a_sub_ms=%.1f drift_a_minus_v_ms=%.1f\n",
-                        total,end_wall_ms,last_v_pts_ms,end_wall_ms-last_v_pts_ms,
-                        a.output_open?1:0,a_play_ms,a_sub_ms,a_play_ms-last_v_pts_ms);
+                if (trace)
+                    trace_movie(rc ? "DECODE-ERROR" : "VIDEO-EOF",tag,delivered,qpc_ms(),first_pts,pts,probe);
+                std::lock_guard lock(mutex);
+                if (!stop) {
+                    error=rc; finished=true; playing=false;
+                    fprintf(stderr,"[video] end frames=%u error=%08X (native clock)\n",delivered,(uint32_t)rc);
                 }
                 return;
             }
@@ -204,7 +201,7 @@ int32_t MovieVideo::open(const std::wstring& path, VideoFrame& format)
     {
         std::lock_guard lock(impl_->mutex);
         impl_->stop=impl_->ready=impl_->playing=impl_->paused=impl_->finished=false;
-        impl_->error=0; impl_->presented=0;
+        impl_->error=0; impl_->delivered=0;
     }
     impl_->thread=std::thread([this,path]{ impl_->run(path); });
     std::unique_lock lock(impl_->mutex);
@@ -241,12 +238,17 @@ void MovieVideo::close()
 bool MovieVideo::take_finished()
 {
     std::lock_guard lock(impl_->mutex);
-    bool result=impl_->finished;
+    if (!impl_->finished)
+        return false;
+    // The SAIL completion callback releases the video plane and stops audio.
+    // Keep the last frame available until WaveOut returns its queued buffers.
+    if (!impl_->error && impl_->audio_probe && !impl_->audio_probe->finished())
+        return false;
     impl_->finished=false;
-    return result;
+    return true;
 }
 unsigned MovieVideo::frames() const
 {
     std::lock_guard lock(impl_->mutex);
-    return impl_->presented;
+    return impl_->delivered;
 }

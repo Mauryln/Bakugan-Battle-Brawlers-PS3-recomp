@@ -7,7 +7,7 @@
     {
       "id": "game",
       "role": "game",
-      "label": "Your European PlayStation 3 copy of Bakugan: Battle Brawlers (BLES00758): a decrypted .iso disc image or an extracted folder containing PS3_GAME.",
+      "label": "Your own PlayStation 3 copy of Bakugan: Battle Brawlers: a decrypted .iso disc image or an extracted folder containing PS3_GAME (PAL BLES00758 or NTSC-U BLUS30356).",
       "formats": [
         { "type": "file", "extensions": ["iso"] },
         { "type": "folder" }
@@ -15,7 +15,7 @@
       "check": {
         "file": "PS3_GAME/PARAM.SFO",
         "iso9660": "PS3_DISC.SFB",
-        "ids": ["BLES00758"]
+        "ids": ["BLES00758", "BLUS30356"]
       }
     }
   ],
@@ -31,7 +31,7 @@
     "keeps_copy": true
   },
   "start": {
-    "program": ["payload/BakuganRecomp.exe", "BakuganRecomp.exe"],
+    "program": ["{data}/BakuganRecomp.exe", "payload/BakuganRecomp.exe", "BakuganRecomp.exe"],
     "args": ["--game", "{data}/game", "--data", "{data}"]
   },
   "config": [
@@ -90,7 +90,7 @@
     }
   },
   "exit_codes": {
-    "1": "The game could not start or could not load EBOOT.elf. Try running Set Up again with your European PS3 copy (BLES00758).",
+    "1": "The game could not start or could not load EBOOT.elf. Try running Set Up again with your own PS3 copy (PAL BLES00758 or NTSC-U BLUS30356).",
     "2": "This build requires a 64-bit CPU with AVX2 and SSE4.1 support, or could not find the prepared game data."
   },
   "settings": [
@@ -185,7 +185,7 @@
       "id": "language",
       "label": "Game language",
       "group": "General",
-      "help": "Language used inside the game. Automatic follows Windows.",
+      "help": "Language used inside the game. Automatic follows Windows. The NTSC-U release (BLUS30356) ships only English and French; other choices fall back to English there.",
       "choices": [
         { "label": "Automatic", "set": { "Player/Language": "auto" } },
         { "label": "English", "set": { "Player/Language": "en" } },

@@ -34,5 +34,5 @@
         "Controller compatibility testing"
     ],
     "tags": ["bakugan", "ps3", "static-recompilation", "d3d12"],
-    "notes": "Playable from start to finish on Windows x64. Features native Direct3D 12 rendering, FSR1 upscaling, keyboard/mouse and gamepad controls, Sixaxis steering, and a bilingual launcher and installer. Based on the European PS3 release BLES00758. Development continues on battle performance, audio stability and compatibility."
+    "notes": "Playable from start to finish on Windows x64. Supports the PAL release BLES00758 and the NTSC-U release BLUS30356 (same build, 0x70-byte layout delta; the installer picks the matching executable). Features native Direct3D 12 rendering, FSR1 upscaling, keyboard/mouse and gamepad controls, Sixaxis steering, and a bilingual launcher and installer. Development continues on battle performance, audio stability and compatibility."
 }

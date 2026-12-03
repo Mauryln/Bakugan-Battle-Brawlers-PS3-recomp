@@ -18,7 +18,7 @@ are smaller than they look.
 
 ## Building
 
-See [README.md](README.md#build-it). You need your own `BLES00758` disc dump and
+See [README.md](README.md#build-it). You need your own `BLES00758` (PAL) or `BLUS30356` (NTSC-U) disc dump and
 Visual Studio 2022 Build Tools with clang-cl.
 
 ## What is useful right now

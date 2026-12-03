@@ -1,0 +1,189 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -6898,15 +6898,17 @@
+ static SRWLOCK s_video_lock = SRWLOCK_INIT;
+ static u8* s_video_pixels;
+ static u32 s_video_width, s_video_height;
++static u64 s_video_tag;
+ static volatile LONG s_video_active = 0;
+ static ID3D12Resource* s_video_upload[FRAME_COUNT];
+ static ID3D12Resource* s_guest_fb_upload[FRAME_COUNT];
+ 
+-void rsx_d3d12_backend_video_frame(const u8* pixels, u32 width, u32 height)
++void rsx_d3d12_backend_video_frame_timed(const u8* pixels, u32 width, u32 height, u64 tag)
+ {
+     AcquireSRWLockExclusive(&s_video_lock);
+     if (!pixels || !width || !height || width > 8192 || height > 8192) {
+         s_video_width = s_video_height = 0;
++        s_video_tag = 0;
+         InterlockedExchange(&s_video_active, 0);
+     } else {
+         size_t size = (size_t)width * height * 4;
+@@ -6915,10 +6917,16 @@
+             s_video_pixels = copy;
+             memcpy(copy, pixels, size);
+             s_video_width = width; s_video_height = height;
++            s_video_tag = tag;
+             InterlockedExchange(&s_video_active, 1);
+         }
+     }
+     ReleaseSRWLockExclusive(&s_video_lock);
++}
++
++void rsx_d3d12_backend_video_frame(const u8* pixels, u32 width, u32 height)
++{
++    rsx_d3d12_backend_video_frame_timed(pixels, width, height, 0);
+ }
+ 
+ int rsx_d3d12_backend_video_active(void)
+@@ -6928,10 +6936,10 @@
+ 
+ /* Native media presentation is independent of the guest's offscreen resolve.
+  * The current parity has already retired before reusing its upload buffer. */
+-static void video_present(u32 fi, u32 parity)
++static u64 video_present(u32 fi, u32 parity)
+ {
+     AcquireSRWLockShared(&s_video_lock);
+-    if (!s_video_width) { ReleaseSRWLockShared(&s_video_lock); return; }
++    if (!s_video_width) { ReleaseSRWLockShared(&s_video_lock); return 0; }
+     u32 w = s_d3d.width, h = s_d3d.height;
+     u32 pitch = (w * 4u + 255u) & ~255u;
+     if (!s_video_upload[parity]) {
+@@ -6942,10 +6950,10 @@
+         s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE,
+             &bd, D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &IID_ID3D12Resource, (void**)&s_video_upload[parity]);
+     }
+-    if (!s_video_upload[parity]) { ReleaseSRWLockShared(&s_video_lock); return; }
++    if (!s_video_upload[parity]) { ReleaseSRWLockShared(&s_video_lock); return 0; }
+     u8* mapped = NULL; D3D12_RANGE nr = {0,0};
+     if (FAILED(s_video_upload[parity]->lpVtbl->Map(s_video_upload[parity], 0, &nr, (void**)&mapped))) {
+-        ReleaseSRWLockShared(&s_video_lock); return;
++        ReleaseSRWLockShared(&s_video_lock); return 0;
+     }
+     u32 dw = w, dh = (u32)((u64)w * s_video_height / s_video_width);
+     if (dh > h) { dh = h; dw = (u32)((u64)h * s_video_width / s_video_height); }
+@@ -6961,6 +6969,7 @@
+     }
+     D3D12_RANGE wr = {0,(SIZE_T)pitch*h};
+     s_video_upload[parity]->lpVtbl->Unmap(s_video_upload[parity], 0, &wr);
++    const u64 tag = s_video_tag;
+     ReleaseSRWLockShared(&s_video_lock);
+     D3D12_RESOURCE_BARRIER b = {0}; b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+     b.Transition.pResource = s_d3d.render_targets[fi];
+@@ -6978,6 +6987,15 @@
+     b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+     b.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+     s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
++    return tag;
++}
++
++static void trace_video_present(u64 tag, HRESULT result)
++{
++    static volatile LONG64 last_tag;
++    if (tag && result == S_OK && InterlockedExchange64(&last_tag, (LONG64)tag) != (LONG64)tag)
++        fprintf(stderr, "[AVSYNC][MOVIE-PRESENT] tag=%llu qpc_ms=%.3f\n",
++                (unsigned long long)tag, perf_now() * 1000.0);
+ }
+ 
+ static void guest_fb_present(u32 fi, u32 parity)
+@@ -7409,7 +7427,7 @@
+ typedef struct {
+     ID3D12GraphicsCommandList* list;
+     ID3D12Resource* output;
+-    u64 fence_value, frame;
++    u64 fence_value, frame, video_tag;
+     rsx_d3d12_present_flip flip;
+     int display, interval, timed, trace;
+     HRESULT present_result, signal_result;
+@@ -7489,6 +7507,8 @@
+             if (SUCCEEDED(result) && SUCCEEDED(signal) && p.display)
+                 result = swapchain->lpVtbl->Present(swapchain, p.interval, 0);
+             double end = (p.trace || p.timed) ? perf_now() : 0.0;
++            if (p.display && SUCCEEDED(signal))
++                trace_video_present(p.video_tag, result);
+             trace_packet_span(&p, "present", start, end, (u32)result);
+             if (FAILED(result) || FAILED(signal)) failure = FAILED(result) ? result : signal;
+             const int timed = p.timed && p.display && SUCCEEDED(result) && SUCCEEDED(signal);
+@@ -7512,12 +7532,12 @@
+     return 0;
+ }
+ 
+-static void enqueue_frame_packet(u32 parity, ID3D12GraphicsCommandList* list)
++static void enqueue_frame_packet(u32 parity, ID3D12GraphicsCommandList* list, u64 video_tag)
+ {
+     extern unsigned cellGcm_flip_request_count(void);
+     const FramePacket packet = {
+         .list = list, .output = s_output_pass_ready ? s_d3d.output_targets[parity] : s_d3d.render_targets[parity],
+-        .fence_value = ++s_d3d.next_fence_value, .frame = s_d3d.frame_count,
++        .fence_value = ++s_d3d.next_fence_value, .frame = s_d3d.frame_count, .video_tag = video_tag,
+         .flip = s_present_worker.timed ? s_present_worker.flip
+               : (rsx_d3d12_present_flip){.id = cellGcm_flip_request_count()},
+         .display = s_present_this_frame,
+@@ -9193,7 +9213,7 @@
+ skip_dump_consider: ;
+     guest_fb_present(fi, recorded_parity);
+     composite_present(fi);
+-    video_present(fi, recorded_parity);
++    const u64 video_tag = video_present(fi, recorded_parity);
+     int dumping = (s_d3d.dump_frames_left > 0 && s_d3d.readback_buf
+                    && s_d3d.dump_skip_left == 0);
+     { static int mind2 = -1;
+@@ -9416,7 +9436,7 @@
+         rsx_capture_frame(fi, s_dbg_last_draws, capture.trigger, frame_hudless);
+ 
+     if (s_present_worker.thread) {
+-        enqueue_frame_packet(recorded_parity, submit_on_producer ? NULL : s_d3d.cmd_list);
++        enqueue_frame_packet(recorded_parity, submit_on_producer ? NULL : s_d3d.cmd_list, video_tag);
+     } else {
+         if (s_d3d.native_packets) {
+             if (s_present_this_frame) {
+@@ -9443,6 +9463,7 @@
+              * clock (tearing is expected). */
+             double present_trace = rsx_stall_mark();
+             HRESULT result = s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, presentation_vsync(), 0);
++            trace_video_present(video_tag, result);
+             rsx_stall_end("present", present_trace, (u32)result);
+             if ((s_d3d.fps_title_enabled || s_d3d.diagnostics_enabled) && result == S_OK)
+                 sample_presentation();
+@@ -12233,6 +12254,8 @@
+ void rsx_d3d12_backend_present(void) {}
+ void rsx_d3d12_backend_video_frame(const u8* pixels, u32 width, u32 height)
+ { (void)pixels; (void)width; (void)height; }
++void rsx_d3d12_backend_video_frame_timed(const u8* pixels, u32 width, u32 height, u64 tag)
++{ (void)pixels; (void)width; (void)height; (void)tag; }
+ int rsx_d3d12_backend_video_active(void) { return 0; }
+ void rsx_d3d12_backend_alias_resolve(u32 dst_off, u32 src_off)
+ { (void)dst_off; (void)src_off; }
+diff --git a/libs/video/rsx_d3d12_backend.h b/libs/video/rsx_d3d12_backend.h
+--- a/libs/video/rsx_d3d12_backend.h
++++ b/libs/video/rsx_d3d12_backend.h
+@@ -173,6 +173,8 @@
+ /* Optional native media plane, BGRA8 top-down. NULL disables it. The backend
+  * owns a copy; callers may release their frame as soon as this returns. */
+ void rsx_d3d12_backend_video_frame(const u8* pixels, u32 width, u32 height);
++/* A diagnostic tag follows the copied pixels through the queue to DXGI Present. */
++void rsx_d3d12_backend_video_frame_timed(const u8* pixels, u32 width, u32 height, u64 tag);
+ /* Non-zero while the native video plane is overwriting the RSX backbuffer. */
+ int rsx_d3d12_backend_video_active(void);
+ 
+diff --git a/tests/test_d3d12_frame_packets.c b/tests/test_d3d12_frame_packets.c
+--- a/tests/test_d3d12_frame_packets.c
++++ b/tests/test_d3d12_frame_packets.c
+@@ -38,6 +38,7 @@
+     (void)swapchain; (void)interval; (void)flags;
+     const LONG index = InterlockedIncrement(&fixture.present_count) - 1;
+     CHECK(index >= 0 && index < PROBE_COUNT);
++    CHECK(s_present_worker.packet[(u32)index % FRAME_COUNT].video_tag == 100u + (u32)index);
+     SetEvent(fixture.entered[index]);
+     CHECK(WaitForSingleObject(fixture.resume[index], 10000) == WAIT_OBJECT_0);
+     return S_OK;
+@@ -167,7 +168,7 @@
+     list->lpVtbl->CopyBufferRegion(list, fixture.results[sequence], 0, scratch, 0, 4 * sizeof(u32));
+     CHECK(retire_frame_resources(&scratch, NULL));
+     OK(list->lpVtbl->Close(list));
+-    enqueue_frame_packet(parity, list);
++    enqueue_frame_packet(parity, list, 100u + sequence);
+     s_d3d.vp_parity = (s_d3d.vp_parity + 1) % (int)frame_ring_count();
+ }
+ 

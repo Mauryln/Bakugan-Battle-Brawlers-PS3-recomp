@@ -2,13 +2,13 @@
 
 # Bakugan: Battle Brawlers — Recompilación Nativa de PS3 para Windows
 
-<p><strong>El lanzamiento original de PlayStation 3 (<code>BLES00758</code>), recompilado estáticamente a un ejecutable nativo de Windows x64 — ejecución 100 % nativa sin emuladores.</strong></p>
+<p><strong>El lanzamiento original de PlayStation 3 (<code>BLES00758</code> PAL / <code>BLUS30356</code> NTSC-U), recompilado estáticamente a un ejecutable nativo de Windows x64 — ejecución 100 % nativa sin emuladores.</strong></p>
 
 <p>
 <a href="https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.1"><img src="https://img.shields.io/badge/release-v1.5.1.1-blue.svg?style=flat-square" alt="Lanzamiento: v1.5.1.1"></a>
 <img src="https://img.shields.io/badge/plataforma-Windows%20x64-0078D6?style=flat-square" alt="Plataforma: Windows x64">
 <img src="https://img.shields.io/badge/gr%C3%A1ficos-Direct3D%2012-107C10?style=flat-square" alt="Gráficos: Direct3D 12">
-<img src="https://img.shields.io/badge/t%C3%ADtulo-BLES00758%20(Europa)-c0392b?style=flat-square" alt="Título: BLES00758 (Europa)">
+<img src="https://img.shields.io/badge/t%C3%ADtulo-BLES00758%20%2F%20BLUS30356-c0392b?style=flat-square" alt="Título: BLES00758 / BLUS30356">
 <img src="https://img.shields.io/badge/licencia-MIT-2ea44f?style=flat-square" alt="Licencia: MIT">
 <img src="https://img.shields.io/badge/estado-jugable%20completo-brightgreen?style=flat-square" alt="Jugable de principio a fin">
 </p>
@@ -235,20 +235,20 @@ Las siguientes capacidades vienen de versiones anteriores y siguen activas en la
 | **Almacenamiento** | 6 GB de espacio disponible (compatible con HDD) | 6 GB de espacio disponible en SSD |
 | **Sonido** | Dispositivo de audio compatible con Windows / WASAPI | Auriculares o altavoces estéreo / multicanal |
 | **Dependencias de Runtime** | **Ninguna** (DLLs `/MD` firmadas por Microsoft incluidas; no requiere VC++ Redistributable) | — |
-| **Copia del Juego** | Copia legal del disco europeo original de PS3 (`BLES00758`) | Imagen `.iso` o carpeta `PS3_GAME` extraída |
+| **Copia del Juego** | Copia legal del disco original de PS3 (PAL `BLES00758` o NTSC-U `BLUS30356`) | Imagen `.iso` o carpeta `PS3_GAME` extraída |
 
 > [!NOTE]
 > Los binarios Release se compilan con **SSE4.1** y **AVX2** activados para los kernels SPU de audio y cómputo. Los procesadores sin soporte para AVX2 o SSE4.1 no son compatibles con los binarios precompilados.
 
 ---
 
-## Requisito de Edición del Juego (Versión Europea)
+## Requisito de Edición del Juego (PAL y NTSC-U)
 
 > [!IMPORTANT]
-> Esta recompilación requiere exclusivamente los archivos de la **versión europea en disco de Bakugan: Battle Brawlers (`BLES00758`)**.
-> Otras ediciones regionales (como la americana `BLUS30409`) tienen direcciones binarias distintas y no son compatibles con esta versión de los lifts.
+> Esta recompilación es compatible con la **versión PAL en disco (`BLES00758`)** y la **versión NTSC-U en disco (`BLUS30356`)** de Bakugan: Battle Brawlers.
+> Ambos discos salen del mismo build; el instalador detecta el serial en `PARAM.SFO` e instala el ejecutable correspondiente. El disco NTSC-U solo incluye audio y textos en inglés y francés.
 
-Debes proporcionar tu propia copia legal del disco europeo en formato **archivo ISO (`.iso`)** o una carpeta extraída que contenga `PS3_GAME/USRDIR/EBOOT.BIN`.
+Debes proporcionar tu propia copia legal del disco en formato **archivo ISO (`.iso`)** o una carpeta extraída que contenga `PS3_GAME/USRDIR/EBOOT.BIN`.
 
 ---
 
@@ -258,7 +258,7 @@ Debes proporcionar tu propia copia legal del disco europeo en formato **archivo 
 1. Descarga el paquete completo de la versión **`Bakugan-Battle-Brawlers-Recomp-1.5.1.1-win64.zip`** desde la sección de [lanzamiento en GitHub](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.1).
 2. Descomprime completamente el archivo ZIP en la carpeta que prefieras (mantén `payload` junto a `BakuganSetup.exe`).
 3. Ejecuta **`BakuganSetup.exe`** desde la carpeta descomprimida.
-4. Selecciona tu **archivo ISO europeo (`BLES00758`)** o carpeta **`PS3_GAME`** extraída (mediante **ISO...** o **Carpeta...**).
+4. Selecciona tu **archivo ISO PAL (`BLES00758`)** o **ISO NTSC-U (`BLUS30356`)**, o la carpeta **`PS3_GAME`** extraída (mediante **ISO...** o **Carpeta...**).
 5. Elige la carpeta de destino y accesos directos (Escritorio / Menú Inicio), y pulsa en **Instalar / Actualizar**. `BakuganSetup.exe` copia los datos del juego y extrae `EBOOT.elf` nativamente con `SelfExtract` (sin binarios de emulador).
 6. Abre el juego desde el acceso directo o ejecutando **`BakuganLauncher.exe`**, configura gráficos y controles, y pulsa **Jugar**.
 
@@ -352,4 +352,4 @@ Bakugan: Battle Brawlers es © de Activision, Nowpro, Nelvana, Spin Master y Seg
 Este proyecto es una recreación independiente de código abierto y **no está afiliado, respaldado ni patrocinado por Sony Interactive Entertainment, Activision ni los titulares de los derechos**.
 
 **NO SE DISTRIBUYEN ARCHIVOS PROTEGIDOS POR COPYRIGHT, CÓDIGO PROPIETARIO, CLAVES NI DATOS DEL JUEGO.**  
-Los usuarios deben poseer y proporcionar su propia copia original del disco de PlayStation 3 en su edición europea (`BLES00758`).
+Los usuarios deben poseer y proporcionar su propia copia original del disco de PlayStation 3 (`BLES00758` PAL o `BLUS30356` NTSC-U).

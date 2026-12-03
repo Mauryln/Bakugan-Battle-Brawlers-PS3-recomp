@@ -315,6 +315,26 @@ No prometer 30 FPS ni mejoras de carga sin A/B con imagen y comportamiento idén
   draws. Subir esos rangos antes de decodificar costaría más que el `vfetch`
   actual con `RSX_PACK_WORKERS=2`; no se toca.
 
+### Fase E: pack HD offline (2026-12-03)
+
+Lo único que añade detalle real; D3/D4 seguían sin resolver el arte DXT. El
+backend ya puede volcar texturas y cargar un pack por hash:
+
+- `BAKUGAN_DUMP_TEX=1` vuelca toda textura decodificable a `diagnostics/hd_dump`
+  con `manifest.tsv` (hash, tamaño, formato, mips, binds, wrap, png). Es
+  independiente de `BAKUGAN_DUMP_UI_TEX`, que conserva su alcance de prompts.
+  Parche `patches/0115-d3d12-hd-texture-dump.patch`.
+- `PS3_HD_TEX=0|1|2` (off / PNG / BC7 DDS) indexa `assets/hd_textures` por el
+  mismo hash y sube el reemplazo a su propio tamaño con cadena de mips completa.
+  Presupuesto en `PS3_HD_TEX_BUDGET_MB` (512 por defecto) y ruta explícita en
+  `BAKUGAN_HD_TEXTURES_DIR`. Parche `patches/0116-d3d12-hd-texture-pack.patch`.
+- Pipeline completo (selección con `tools/hd_pack_select.py`, IA, alfa,
+  `texconv -f BC7_UNORM -m 0`, validación A/B, DOF y VRAM) en
+  [HD_PACK.md](HD_PACK.md).
+
+El dump y la carga compilan, pero la validación en ejecución depende del dump del
+usuario y de `realesrgan-ncnn-vulkan`/`texconv`; no se ha medido FPS con pack.
+
 
 ## 8. Diagnóstico y validación para agentes
 

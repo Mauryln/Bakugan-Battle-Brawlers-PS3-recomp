@@ -12,6 +12,8 @@
 #include <vector>
 #include <string>
 #include <string_view>
+#include <fstream>
+#include <iterator>
 #include <cmath>
 #include "player_config.h"
 #include "gamepad_devices.h"
@@ -102,8 +104,47 @@ void apply_ui_language() {
 
 const wchar_t *outputs[] = {L"720p", L"1080p", L"1440p", L"2160p", L"auto", L"native"};
 const wchar_t *windows[] = {L"windowed", L"borderless", L"fullscreen"};
-const wchar_t *languages[] = {L"auto", L"es", L"en", L"fr", L"de", L"it", L"nl", L"sv"};
+const wchar_t *languages_eu[] = {L"auto", L"es", L"en", L"fr", L"de", L"it", L"nl", L"sv"};
+const wchar_t *languages_us[] = {L"auto", L"en", L"fr"};
 const wchar_t *ui_languages[] = {L"auto", L"es", L"en"};
+
+/* BLUS30356 only ships English and French voice/menu data, so the launcher
+ * must not offer the other PAL languages for that install. The installer
+ * writes region.ini; when it is missing (older install, RecompLauncher) the
+ * installed PARAM.SFO is the fallback. */
+bool region_is_ntscu() {
+    static int cached = -1;
+    if (cached >= 0) return cached != 0;
+    cached = 0;
+    std::error_code ec;
+    std::ifstream ini(std::filesystem::path(directory) / L"region.ini");
+    std::string line;
+    while (std::getline(ini, line)) {
+        if (line.rfind("region=", 0) == 0) {
+            if (line.find("us") != std::string::npos) cached = 1;
+            break;
+        }
+    }
+    if (!cached) {
+        std::ifstream sfo(std::filesystem::path(directory) / L"game/PS3_GAME/PARAM.SFO", std::ios::binary);
+        if (sfo) {
+            std::string data((std::istreambuf_iterator<char>(sfo)), std::istreambuf_iterator<char>());
+            if (data.find("BLUS30356") != std::string::npos) cached = 1;
+        }
+    }
+    (void)ec;
+    return cached != 0;
+}
+
+const wchar_t *const *active_languages(size_t &count) {
+    if (region_is_ntscu()) {
+        count = std::size(languages_us);
+        return languages_us;
+    }
+    count = std::size(languages_eu);
+    return languages_eu;
+}
+
 const wchar_t *button_prompt_values[] = {L"auto", L"playstation", L"xbox", L"nintendo", L"keyboard_mouse"};
 const wchar_t *lod_bias_values[] = {L"0", L"-0.25", L"-0.5", L"-1"};
 const wchar_t *grade_values[] = {L"off", L"vivid", L"anime"};
@@ -304,7 +345,14 @@ void read_controls() {
     config.aniso = aniso[index(ID_ANISO, 5)];
     config.lod_bias = lod_bias_values[index(ID_LOD_BIAS, 4)];
     config.grade = grade_values[index(ID_GRADE, 3)];
-    config.language = languages[index(ID_LANG, 8)];
+    {
+        size_t count = 0;
+        const wchar_t *const *active = active_languages(count);
+        int idx = index(ID_LANG, static_cast<int>(count));
+        if (idx < 0) idx = 0;
+        if (static_cast<size_t>(idx) >= count) idx = static_cast<int>(count) - 1;
+        config.language = active[idx];
+    }
     config.ui_language = ui_languages[index(ID_UI_LANG, 3)];
     config.button_prompts =
         button_prompt_values[index(ID_BUTTON_PROMPTS, static_cast<int>(std::size(button_prompt_values)))];
@@ -336,7 +384,15 @@ void sync_sixaxis_sliders() {
 void fill_controls() {
     choose(ID_OUTPUT, outputs, config.output);
     choose(ID_WINDOW, windows, config.display_mode);
-    choose(ID_LANG, languages, config.language);
+    {
+        size_t count = 0;
+        const wchar_t *const *active = active_languages(count);
+        int found = 0;
+        for (size_t i = 0; i < count; ++i)
+            if (config.language == active[i])
+                found = static_cast<int>(i);
+        choose(ID_LANG, found);
+    }
     choose(ID_UI_LANG, ui_languages, config.ui_language);
     int a = 0;
     for (int n = config.aniso; n > 1; n /= 2)
@@ -1109,9 +1165,13 @@ void create_controls() {
     add(L"BUTTON", S(L"Usar teclado y ratón como control", L"Use keyboard and mouse as a controller"),
         ID_PC_CONTROLS, 649, 134, 319, 24, BS_AUTOCHECKBOX | WS_TABSTOP);
     label(S(L"Idioma del juego", L"Game language"), 348, 173, 112);
-    combo(ID_LANG, 465, 169, 163,
-          {S(L"Automático", L"Automatic"), L"Español", L"English",
-           L"Français", L"Deutsch", L"Italiano", L"Nederlands", L"Svenska"});
+    if (region_is_ntscu())
+        combo(ID_LANG, 465, 169, 163,
+              {S(L"Automático", L"Automatic"), L"English", L"Français"});
+    else
+        combo(ID_LANG, 465, 169, 163,
+              {S(L"Automático", L"Automatic"), L"Español", L"English",
+               L"Français", L"Deutsch", L"Italiano", L"Nederlands", L"Svenska"});
     label(S(L"Mando", L"Controller"), 646, 173, 103);
     combo(ID_DEVICE, 751, 169, 217, {S(L"Buscando mandos…", L"Searching for controllers…")});
     label(S(L"Perfil Sixaxis", L"Sixaxis profile"), 348, 205, 112);

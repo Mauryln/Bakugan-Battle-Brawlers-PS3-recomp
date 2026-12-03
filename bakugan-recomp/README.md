@@ -1,6 +1,6 @@
 # Bakugan: Battle Brawlers — port nativo (ps3recomp)
 
-Port de **Bakugan: Battle Brawlers** (`BLES00758`) a Windows x64 mediante
+Port de **Bakugan: Battle Brawlers** (`BLES00758` PAL / `BLUS30356` NTSC-U) a Windows x64 mediante
 recompilación estática del código PPU y SPU de PS3 con
 [ps3recomp](https://github.com/sp00nznet/ps3recomp).
 
@@ -32,6 +32,24 @@ Desde la raíz del repositorio, con una build Release ya configurada:
 Se necesita clang-cl, el SDK de Windows, el toolkit y los lifts generados desde
 el dump propio. `cl` no admite las extensiones que requiere el port.
 Los antiguos `tools/build.py` y `tools/pipeline.py` ya no existen.
+
+### Variante NTSC-U (`BLUS30356`)
+
+El disco americano es el mismo build con un desplazamiento de `0x70`; se compila
+aparte, sin tocar el lift PAL:
+
+```powershell
+cmake -S bakugan-recomp -B bakugan-recomp\build-us -G Ninja -DCMAKE_BUILD_TYPE=Release `
+  -DCMAKE_C_COMPILER="...\clang-cl.exe" -DCMAKE_CXX_COMPILER="...\clang-cl.exe" `
+  -DRECOMP_DIR="$PWD\bakugan-recomp\recompiled-us" `
+  -DSPU_DIR="$PWD\bakugan-recomp\spu" -DBAKUGAN_REGION=US
+ninja -C bakugan-recomp\build-us
+```
+
+El resultado es `BakuganRecomp-US.exe`. El instalador detecta el serial en
+`PARAM.SFO` y lo instala como `BakuganRecomp.exe`; el guard del ejecutable
+rechaza el ELF de la otra región. Los comandos del lift y la tabla de
+direcciones están en [docs/NTSCU_BLUS30356.md](../docs/NTSCU_BLUS30356.md).
 
 ## Estado
 

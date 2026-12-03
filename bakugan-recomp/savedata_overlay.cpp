@@ -29,6 +29,7 @@
 #include "savedata_gdi_cache.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -68,6 +69,7 @@ constexpr UINT PICKER_SRV = 0;
 constexpr UINT DIAGNOSTICS_SRV = 1;
 constexpr UINT HUD_WIDTH = 352;
 constexpr UINT HUD_HEIGHT = 116;
+std::atomic<bool> exit_overlay_ready{false};
 
 struct OverlayCanvas {
     ComPtr<ID3D12Resource> texture, upload;
@@ -531,6 +533,37 @@ void render_picker(OverlayCanvas& canvas)
     draw_picker_footer(gr, l);
 }
 
+void render_exit_dialog(OverlayCanvas& canvas, player::ExitDialog::Selection selected)
+{
+    Graphics gr(canvas.bitmap.get());
+    gr.SetSmoothingMode(SmoothingModeAntiAlias);
+    gr.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    gr.Clear(rgba(168, 10, 11, 17));
+
+    const float s = std::min(canvas.width / kBaseWidth, canvas.height / kBaseHeight);
+    const float x = (canvas.width - 440 * s) / 2;
+    const float y = (canvas.height - 168 * s) / 2;
+    const RectF panel(x, y, 440 * s, 168 * s);
+    const Color text = rgba(255, 251, 243, 231);
+    const Color gold = rgba(255, 218, 179, 96);
+    gr.FillRectangle(g.gdi_cache.get_brush(rgba(255, 23, 22, 32)), panel);
+    Pen outline(gold, s);
+    gr.DrawRectangle(&outline, panel);
+    draw_heading(gr, L"\u00bfSalir del juego?", RectF(x + 24 * s, y + 25 * s, 392 * s, 45 * s), 30 * s);
+
+    StringFormat centered;
+    centered.SetAlignment(StringAlignmentCenter);
+    centered.SetLineAlignment(StringAlignmentCenter);
+    const Color fill = rgba(255, 38, 38, 48);
+    const Color edge = rgba(255, 112, 104, 106);
+    draw_capsule(gr, RectF(x + 40 * s, y + 94 * s, 166 * s, 46 * s), L"Cancelar",
+                 fill, selected == player::ExitDialog::Cancel ? gold : edge, text,
+                 21 * s, 2 * s, centered);
+    draw_capsule(gr, RectF(x + 234 * s, y + 94 * s, 166 * s, 46 * s), L"Salir",
+                 fill, selected == player::ExitDialog::Exit ? gold : edge, text,
+                 21 * s, 2 * s, centered);
+}
+
 bool upload_canvas(OverlayCanvas& canvas)
 {
     if (!rsx_d3d12_backend_wait_shared_uploads()) return false;
@@ -820,6 +853,7 @@ int overlay_initialize(void*, void* device, void*, u32, u32, u32, u32)
 
     g.prompt_style = rsx_d3d12_backend_get_button_prompts();
     g.ready = 1;
+    exit_overlay_ready.store(g.gdiplus_ready != 0, std::memory_order_relaxed);
     return 0;
 }
 
@@ -1085,8 +1119,10 @@ void draw_canvas(ID3D12GraphicsCommandList* list, OverlayCanvas& canvas, UINT in
 int overlay_record(void*, void* command_list, void* target, u32, const rsx_d3d12_overlay_frame* frame)
 {
     static int was_active = 0;
+    static auto last_exit = player::ExitDialog::Closed;
     if (!g.ready) return 0;
     const int active = __atomic_load_n(&g.active, __ATOMIC_ACQUIRE);
+    const auto exit = active ? player::ExitDialog::Closed : bakugan_input_exit_selection();
     if (active && !was_active) {
         g.prev_cursor = SetCursor(LoadCursor(nullptr, IDC_ARROW));
     } else if (!active && was_active) {
@@ -1102,7 +1138,10 @@ int overlay_record(void*, void* command_list, void* target, u32, const rsx_d3d12
     }
     was_active = active;
     if (!frame->diagnostics) g.next_hud_update = 0;
-    if ((!active && !frame->diagnostics) || !g.gdiplus_ready) return 0;
+    if ((!active && exit == player::ExitDialog::Closed && !frame->diagnostics) || !g.gdiplus_ready) {
+        last_exit = player::ExitDialog::Closed;
+        return 0;
+    }
     const auto& content = frame->content;
     if (!content.width || !content.height) return 0;
 
@@ -1111,7 +1150,16 @@ int overlay_record(void*, void* command_list, void* target, u32, const rsx_d3d12
     const auto rtv = g.rtv_heap->GetCPUDescriptorHandleForHeapStart();
     g.device->CreateRenderTargetView(res, nullptr, rtv);
 
-    if (active) {
+    if (exit != player::ExitDialog::Closed) {
+        const bool size_changed = g.picker.width != content.width || g.picker.height != content.height;
+        if (create_canvas_upload(g.picker, content.width, content.height, PICKER_SRV)) {
+            if (size_changed || exit != last_exit) {
+                render_exit_dialog(g.picker, exit);
+                last_exit = upload_canvas(g.picker) ? exit : player::ExitDialog::Closed;
+            }
+            draw_canvas(list, g.picker, PICKER_SRV, content, rtv);
+        }
+    } else if (active) {
         poll_pad();
         const int prompt_style = rsx_d3d12_backend_get_button_prompts();
         if (prompt_style != g.prompt_style) {
@@ -1127,7 +1175,8 @@ int overlay_record(void*, void* command_list, void* target, u32, const rsx_d3d12
         g.output_height = frame->output_height;
         const bool size_changed = g.picker.width != content.width || g.picker.height != content.height;
         if (create_canvas_upload(g.picker, content.width, content.height, PICKER_SRV)) {
-            if (__atomic_exchange_n(&g.dirty, 0, __ATOMIC_RELAXED) || size_changed) {
+            if (__atomic_exchange_n(&g.dirty, 0, __ATOMIC_RELAXED) || size_changed ||
+                last_exit != player::ExitDialog::Closed) {
                 render_picker(g.picker);
                 if (!upload_canvas(g.picker))
                     __atomic_store_n(&g.dirty, 1, __ATOMIC_RELAXED);
@@ -1135,6 +1184,8 @@ int overlay_record(void*, void* command_list, void* target, u32, const rsx_d3d12
             draw_canvas(list, g.picker, PICKER_SRV, content, rtv);
         }
     }
+    if (exit == player::ExitDialog::Closed)
+        last_exit = exit;
 
     if (frame->diagnostics && create_canvas_upload(g.diagnostics, HUD_WIDTH, HUD_HEIGHT, DIAGNOSTICS_SRV)) {
         const ULONGLONG now = GetTickCount64();
@@ -1154,6 +1205,7 @@ int overlay_record(void*, void* command_list, void* target, u32, const rsx_d3d12
 
 void overlay_shutdown(void*)
 {
+    exit_overlay_ready.store(false, std::memory_order_relaxed);
     g.ready = 0;
     if (g.done) SetEvent(g.done);
     g.gdi_cache.clear();
@@ -1237,6 +1289,10 @@ int pick_slot(int is_save, const CellSaveDataSlotInfo* slots, int count, int foc
 }
 
 } // namespace
+
+bool bakugan_exit_overlay_ready() {
+    return exit_overlay_ready.load(std::memory_order_relaxed);
+}
 
 extern "C" bool bakugan_savedata_overlay_active() {
     return __atomic_load_n(&g.active, __ATOMIC_RELAXED) != 0 ||

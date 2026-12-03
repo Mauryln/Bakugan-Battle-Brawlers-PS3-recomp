@@ -1,0 +1,582 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -224,6 +224,10 @@
+     ID3D12Resource* up[FRAME_COUNT];
+     u64 res_id;         /* unique generation id for SRV dirty check */
+     u32 off, w, h, fmt, mips, pitch; /* current resource shape and guest format */
++    u32 res_w, res_h;   /* the RESOURCE's dimensions: an HD pack uploads a
++                         * larger image than the guest bound, so cache and
++                         * recreation decisions compare these, not w/h */
++    u32 res_mips;       /* resource mip levels (guest chains are usually 1) */
+     u64 chash;          /* content hash of the upload, for the dump's bind count */
+     DXGI_FORMAT srv_fmt; /* actual DXGI format of res (differs when RGBA8 replaces DXT) */
+     u32 csum;           /* sparse checksum of the source bytes last uploaded */
+@@ -5202,15 +5206,15 @@
+ }
+ 
+ /* ---------------------------------------------------------------------------
+- * HD texture pack, step 1: full dump with bind counts (H0)
++ * Offline HD texture pack: full dump (H0) and hash-keyed replacement (H4)
+  *
+  * BAKUGAN_DUMP_TEX=1 writes every distinct colour texture to diagnostics\
+- * hd_dump plus a manifest carrying bind counts, so the offline selection step
+- * ranks assets by how much screen time they get instead of guessing. The dump
+- * is read-only with respect to guest memory: it never feeds back into TEX_CSUM
+- * or the guest page generations. Colour is written as decoded, with no gamma
+- * or band masks, because the pack is generated FROM these bytes and compared
+- * against the original texture, not against the framebuffer.
++ * hd_dump plus a manifest carrying bind counts, so the selection step ranks
++ * assets by how much screen time they get instead of guessing. PS3_HD_TEX
++ * indexes an installed pack by the same content hash and uploads the
++ * replacement at ITS dimensions with a full mip chain. Both are read-only
++ * with respect to guest memory; the pack never feeds back into TEX_CSUM or
++ * the guest page generations.
+  * -----------------------------------------------------------------------*/
+ 
+ /* The UI dump's older seen-list is tiny and sized for one prompt atlas. */
+@@ -5416,6 +5420,419 @@
+     s_hd_dump_variants_reported = 0;
+     s_hd_dump_binds_pending = 0;
+     s_hd_dump_last_flush = 0;
++}
++
++/* --- installed pack ------------------------------------------------------- */
++
++#define HD_TEX_MAX 4096u
++
++typedef struct {
++    u64  hash;
++    u32  w, h;          /* the FILE's dimensions, not the guest's */
++    u32  dxgi;          /* DXGI_FORMAT the file holds */
++    u32  mips;          /* DDS level count; 0 for a PNG */
++    u32  data_off;      /* DDS: byte offset of level 0 */
++    u32  file_size;
++    u8*  rgba;          /* PNG: decoded RGBA8 */
++    u8*  dds;           /* DDS: whole file, copied once */
++    int  loaded;
++    int  failed;
++    char path[MAX_PATH];
++} HDTexEntry;
++
++typedef struct {
++    const u8* rgba;     /* PNG RGBA8, NULL for DDS */
++    const HDTexEntry* dds;
++    u32 w, h, mips;
++    u64 bytes;          /* VRAM this asset costs, for the budget */
++    DXGI_FORMAT fmt;
++} HDReplace;
++
++static HDTexEntry s_hd_tex[HD_TEX_MAX];
++static u32       s_hd_tex_n;
++static int       s_hd_tex_scanned;
++static u64       s_hd_tex_budget_used;
++static int       s_hd_tex_budget_reported;
++static int       s_hd_tex_dupe_reported;
++static u64       s_hd_tex_reported[64];
++static u32       s_hd_tex_reported_n;
++
++static u64 hd_tex_budget(void)
++{
++    static u64 budget = ~0ull;
++    if (budget == ~0ull) {
++        const char* e = getenv("PS3_HD_TEX_BUDGET_MB");
++        u64 mb = (e && *e) ? strtoull(e, NULL, 10) : 512ull;
++        if (mb < 16ull) mb = 16ull;
++        budget = mb << 20;
++    }
++    return budget;
++}
++
++static int hd_tex_find_root(char* out, size_t cap)
++{
++    const char* env_dir = getenv("BAKUGAN_HD_TEXTURES_DIR");
++    if (env_dir && *env_dir && ui_dir_exists(env_dir)) {
++        snprintf(out, cap, "%s", env_dir);
++        return 1;
++    }
++    char exe_dir[MAX_PATH];
++    DWORD len = GetModuleFileNameA(NULL, exe_dir, (DWORD)sizeof exe_dir);
++    if (len > 0 && len < sizeof exe_dir) {
++        char* slash = strrchr(exe_dir, '\\');
++        if (!slash) slash = strrchr(exe_dir, '/');
++        if (slash) {
++            *slash = '\0';
++            static const char* const kRel[] = {
++                "%s\\assets\\hd_textures",
++                "%s\\..\\assets\\hd_textures",
++                "%s\\..\\..\\bakugan-recomp\\assets\\hd_textures",
++            };
++            for (size_t i = 0; i < sizeof kRel / sizeof kRel[0]; i++) {
++                snprintf(out, cap, kRel[i], exe_dir);
++                if (ui_dir_exists(out)) return 1;
++            }
++        }
++    }
++    static const char* const kCwd[] = {
++        "bakugan-recomp\\assets\\hd_textures",
++        "assets\\hd_textures",
++    };
++    for (size_t i = 0; i < sizeof kCwd / sizeof kCwd[0]; i++) {
++        if (ui_dir_exists(kCwd[i])) {
++            snprintf(out, cap, "%s", kCwd[i]);
++            return 1;
++        }
++    }
++    return 0;
++}
++
++/* Filenames are <hash16>_<w>x<h>_fmt<xx>.<ext> (the dump's own scheme). */
++static int hd_tex_parse_hash(const char* filename, u64* out_hash)
++{
++    if (!filename || strlen(filename) < 16) return 0;
++    u64 val = 0;
++    for (size_t i = 0; i < 16; i++) {
++        unsigned char c = (unsigned char)filename[i];
++        u64 digit;
++        if (c >= '0' && c <= '9') digit = (u64)(c - '0');
++        else if (c >= 'a' && c <= 'f') digit = (u64)(c - 'a' + 10);
++        else if (c >= 'A' && c <= 'F') digit = (u64)(c - 'A' + 10);
++        else return 0;
++        val = (val << 4) | digit;
++    }
++    *out_hash = val;
++    return 1;
++}
++
++/* DDS header -> dimensions/format/data offset. Only BC7 is accepted: the pack
++ * is generated with texconv -f BC7_UNORM precisely because it is 1 B/texel. */
++static u32 hd_tex_full_mips(u32 w, u32 h)
++{
++    u32 levels = 1u;
++    while ((w > 1u || h > 1u) && levels < RSX_MAX_TEXTURE_LEVELS) {
++        w = w > 1u ? w >> 1 : 1u;
++        h = h > 1u ? h >> 1 : 1u;
++        levels++;
++    }
++    return levels;
++}
++
++static int hd_tex_dds_header(const u8* h, u32 size, u32* w, u32* hh, u32* mips,
++                             u32* dxgi, u32* data_off)
++{
++    if (size < 128u || memcmp(h, "DDS ", 4) != 0) return 0;
++    u32 height = (u32)h[12] | ((u32)h[13] << 8) | ((u32)h[14] << 16) | ((u32)h[15] << 24);
++    u32 width  = (u32)h[16] | ((u32)h[17] << 8) | ((u32)h[18] << 16) | ((u32)h[19] << 24);
++    u32 levels = (u32)h[28] | ((u32)h[29] << 8) | ((u32)h[30] << 16) | ((u32)h[31] << 24);
++    u32 fourcc = (u32)h[84] | ((u32)h[85] << 8) | ((u32)h[86] << 16) | ((u32)h[87] << 24);
++    u32 format = 0;
++    u32 off = 128u;
++    if (fourcc == 0x30315844u) {                  /* 'DX10' */
++        if (size < 148u) return 0;
++        format = (u32)h[128] | ((u32)h[129] << 8) | ((u32)h[130] << 16) | ((u32)h[131] << 24);
++        off = 148u;
++    } else if (fourcc == 0x20374342u) {           /* 'BC7 ' legacy fourcc */
++        format = (u32)DXGI_FORMAT_BC7_UNORM;
++    } else {
++        return 0;
++    }
++    if (format != (u32)DXGI_FORMAT_BC7_UNORM) return 0;
++    if (!width || !height || width > 8192u || height > 8192u) return 0;
++    if (!levels) levels = 1u;
++    u32 allowed = hd_tex_full_mips(width, height);
++    if (levels > allowed) levels = allowed;
++    *w = width; *hh = height; *mips = levels;
++    *dxgi = format; *data_off = off;
++    return 1;
++}
++
++/* Bytes of the BC7 chain, for the VRAM budget. */
++static u64 hd_tex_dds_bytes(u32 w, u32 h, u32 mips)
++{
++    u64 total = 0;
++    for (u32 m = 0; m < mips; m++) {
++        u32 mw = w > (1u << m) ? w >> m : 1u;
++        u32 mh = h > (1u << m) ? h >> m : 1u;
++        total += (u64)((mw + 3u) / 4u) * ((mh + 3u) / 4u) * 16u;
++    }
++    return total;
++}
++
++static int hd_tex_file_fits(const char* path, long* size_out)
++{
++    FILE* f = fopen(path, "rb");
++    if (!f) return 0;
++    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
++    long size = ftell(f);
++    fclose(f);
++    if (size <= 0 || size > 256L * 1024L * 1024L) return 0;
++    *size_out = size;
++    return 1;
++}
++
++static int hd_tex_scan(void)
++{
++    if (s_hd_tex_scanned) return (int)s_hd_tex_n;
++    s_hd_tex_scanned = 1;
++    char root[MAX_PATH];
++    if (!hd_tex_find_root(root, sizeof root)) return 0;
++    static const char* const kExt[] = { "png", "dds" };
++    u32 skipped = 0;
++    for (size_t x = 0; x < sizeof kExt / sizeof kExt[0]; x++) {
++        char pattern[MAX_PATH];
++        snprintf(pattern, sizeof pattern, "%s\\*.%s", root, kExt[x]);
++        WIN32_FIND_DATAA fd;
++        HANDLE found = FindFirstFileA(pattern, &fd);
++        if (found == INVALID_HANDLE_VALUE) continue;
++        do {
++            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
++            if (s_hd_tex_n >= HD_TEX_MAX) break;
++            u64 hash = 0;
++            if (!hd_tex_parse_hash(fd.cFileName, &hash)) { skipped++; continue; }
++            char full[MAX_PATH];
++            snprintf(full, sizeof full, "%s\\%s", root, fd.cFileName);
++            u32 fw = 0, fh = 0, mips = 0, dxgi = 0, data_off = 0;
++            if (x == 0) {
++#if RSX_HAS_STB_IMAGE
++                int pw = 0, ph = 0, comp = 0;
++                if (!stbi_info(full, &pw, &ph, &comp) || pw <= 0 || ph <= 0) { skipped++; continue; }
++                fw = (u32)pw; fh = (u32)ph;
++                dxgi = (u32)DXGI_FORMAT_R8G8B8A8_UNORM;
++                mips = 0;
++#else
++                skipped++;
++                continue;
++#endif
++            } else {
++                long size = 0;
++                if (!hd_tex_file_fits(full, &size)) { skipped++; continue; }
++                FILE* f = fopen(full, "rb");
++                if (!f) { skipped++; continue; }
++                u8 head[148];
++                size_t rd = fread(head, 1, sizeof head, f);
++                fclose(f);
++                if (rd < 128u || !hd_tex_dds_header(head, (u32)rd, &fw, &fh, &mips,
++                                                    &dxgi, &data_off)) {
++                    skipped++;
++                    continue;
++                }
++            }
++            int dupe = 0;
++            for (u32 i = 0; i < s_hd_tex_n; i++)
++                if (s_hd_tex[i].hash == hash) { dupe = 1; break; }
++            if (dupe) {
++                if (!s_hd_tex_dupe_reported++) fprintf(stderr,
++                    "[hd_tex] duplicate hash %016llx (%s); first file wins\n",
++                    (unsigned long long)hash, fd.cFileName);
++                continue;
++            }
++            HDTexEntry* e = &s_hd_tex[s_hd_tex_n++];
++            memset(e, 0, sizeof *e);
++            e->hash = hash; e->w = fw; e->h = fh; e->dxgi = dxgi;
++            e->mips = mips; e->data_off = data_off;
++            snprintf(e->path, sizeof e->path, "%s", full);
++        } while (FindNextFileA(found, &fd));
++        FindClose(found);
++    }
++    if (s_hd_tex_n) {
++        u32 png = 0, dds = 0;
++        for (u32 i = 0; i < s_hd_tex_n; i++)
++            if (s_hd_tex[i].dxgi == (u32)DXGI_FORMAT_BC7_UNORM) dds++; else png++;
++        fprintf(stderr, "[hd_tex] %u asset(s) in %s (%u PNG, %u BC7 DDS, %u skipped)\n",
++                s_hd_tex_n, root, png, dds, skipped);
++    }
++    return (int)s_hd_tex_n;
++}
++
++/* 0 off, 1 PNG, 2 BC7 DDS. Unset means "use whatever is installed". */
++static int hd_tex_mode(void)
++{
++    static int mode = -2;
++    if (mode != -2) return mode;
++    mode = 0;
++    const char* e = getenv("PS3_HD_TEX");
++    if (e && *e) {
++        int v = atoi(e);
++        mode = (v >= 2) ? 2 : (v > 0 ? 1 : 0);
++        if (mode) hd_tex_scan();
++        fprintf(stderr, "[hd_tex] mode=%d (PS3_HD_TEX), %u asset(s)\n", mode, s_hd_tex_n);
++        return mode;
++    }
++    if (!hd_tex_scan()) return mode;
++    for (u32 i = 0; i < s_hd_tex_n; i++)
++        if (s_hd_tex[i].dxgi == (u32)DXGI_FORMAT_BC7_UNORM) { mode = 2; break; }
++    if (!mode) mode = 1;
++    fprintf(stderr, "[hd_tex] mode=%d (auto: pack present)\n", mode);
++    return mode;
++}
++
++static void hd_tex_report_once(u64 hash, const char* what, u32 gw, u32 gh, u32 fw, u32 fh)
++{
++    for (u32 i = 0; i < s_hd_tex_reported_n; i++)
++        if (s_hd_tex_reported[i] == hash) return;
++    if (s_hd_tex_reported_n >= sizeof s_hd_tex_reported / sizeof s_hd_tex_reported[0]) return;
++    s_hd_tex_reported[s_hd_tex_reported_n++] = hash;
++    fprintf(stderr, "[hd_tex] rejected %016llx %s (guest %ux%u, file %ux%u)\n",
++            (unsigned long long)hash, what, gw, gh, fw, fh);
++}
++
++static HDTexEntry* hd_tex_find(u64 hash, int mode)
++{
++    u32 want = (mode == 2) ? (u32)DXGI_FORMAT_BC7_UNORM : (u32)DXGI_FORMAT_R8G8B8A8_UNORM;
++    for (u32 i = 0; i < s_hd_tex_n; i++)
++        if (s_hd_tex[i].hash == hash && s_hd_tex[i].dxgi == want) return &s_hd_tex[i];
++    return NULL;
++}
++
++static int hd_tex_load(HDTexEntry* e)
++{
++    if (e->loaded) return 1;
++    if (e->failed) return 0;
++    long size = 0;
++    if (!hd_tex_file_fits(e->path, &size)) { e->failed = 1; return 0; }
++    FILE* f = fopen(e->path, "rb");
++    if (!f) { e->failed = 1; return 0; }
++    u8* buf = (u8*)malloc((size_t)size);
++    if (!buf) { fclose(f); return 0; }
++    size_t rd = fread(buf, 1, (size_t)size, f);
++    fclose(f);
++    if (rd != (size_t)size) { free(buf); return 0; }   /* transient: retry later */
++    if (e->dxgi == (u32)DXGI_FORMAT_BC7_UNORM) {
++        u32 w = 0, h = 0, mips = 0, dxgi = 0, off = 0;
++        if (!hd_tex_dds_header(buf, (u32)size, &w, &h, &mips, &dxgi, &off) ||
++            w != e->w || h != e->h || mips != e->mips) {
++            free(buf); e->failed = 1; return 0;
++        }
++        if ((u64)off + hd_tex_dds_bytes(w, h, mips) > (u64)size) {
++            free(buf); e->failed = 1; return 0;
++        }
++        e->dds = buf;
++        e->file_size = (u32)size;
++        e->data_off = off;
++    } else {
++#if RSX_HAS_STB_IMAGE
++        int pw = 0, ph = 0, comp = 0;
++        u8* rgba = stbi_load_from_memory(buf, (int)size, &pw, &ph, &comp, 4);
++        free(buf);
++        if (!rgba || (u32)pw != e->w || (u32)ph != e->h) {
++            if (rgba) stbi_image_free(rgba);
++            e->failed = 1;
++            return 0;
++        }
++        e->rgba = rgba;
++#else
++        free(buf);
++        e->failed = 1;
++        return 0;
++#endif
++    }
++    e->loaded = 1;
++    return 1;
++}
++
++/* Replace `gw`x`gh` with the pack's version. The file must be an integer
++ * upscale of the guest texture: anything else means the hash matched but the
++ * dimensions did not, and uploading it would break UVs silently. */
++static int hd_tex_apply(u64 hash, u32 gw, u32 gh, int mode, u32 cur_w, u32 cur_h,
++                        HDReplace* out)
++{
++    if (!hash || !mode) return 0;
++    HDTexEntry* e = hd_tex_find(hash, mode);
++    if (!e) return 0;
++    if (!gw || !gh || e->w < gw || e->h < gh || (e->w % gw) || (e->h % gh)) {
++        hd_tex_report_once(hash, "non-integer scale", gw, gh, e->w, e->h);
++        return 0;
++    }
++    const u32 sx = e->w / gw, sy = e->h / gh;
++    if (sx != sy || sx > 8u) {
++        hd_tex_report_once(hash, "aspect changed", gw, gh, e->w, e->h);
++        return 0;
++    }
++    u64 bytes = (mode == 2) ? hd_tex_dds_bytes(e->w, e->h, e->mips)
++                            : (u64)e->w * e->h * 4u * 4u / 3u;
++    /* A slot that already owns the HD resource re-uploads into it for free;
++     * anything new has to fit the budget before VRAM starts growing. */
++    const int already = (cur_w == e->w && cur_h == e->h);
++    if (!already && s_hd_tex_budget_used + bytes > hd_tex_budget()) {
++        if (!s_hd_tex_budget_reported++) fprintf(stderr,
++            "[hd_tex] budget of %llu MB exhausted; remaining assets stay at guest size\n",
++            (unsigned long long)(hd_tex_budget() >> 20));
++        return 0;
++    }
++    if (!hd_tex_load(e)) {
++        hd_tex_report_once(hash, "unreadable image", gw, gh, e->w, e->h);
++        return 0;
++    }
++    memset(out, 0, sizeof *out);
++    out->rgba = e->rgba;
++    out->dds = (e->dds != NULL) ? e : NULL;
++    out->w = e->w;
++    out->h = e->h;
++    out->mips = e->dds ? e->mips : hd_tex_full_mips(e->w, e->h);
++    out->bytes = bytes;
++    out->fmt = (DXGI_FORMAT)e->dxgi;
++    return 1;
++}
++
++/* BC7 levels are already authoring-quality mips: copy them into the staging
++ * footprint rows without touching a texel. */
++static void hd_tex_copy_dds(u8* mapped, const HDReplace* r,
++                            const D3D12_PLACED_SUBRESOURCE_FOOTPRINT* footprints)
++{
++    const HDTexEntry* e = r->dds;
++    const u8* p = e->dds + e->data_off;
++    const u8* end = e->dds + e->file_size;
++    for (u32 m = 0; m < r->mips; m++) {
++        u32 mw = e->w > (1u << m) ? e->w >> m : 1u;
++        u32 mh = e->h > (1u << m) ? e->h >> m : 1u;
++        u32 tight = ((mw + 3u) / 4u) * 16u;
++        u32 rows = (mh + 3u) / 4u;
++        if (p + (u64)tight * rows > end) return;
++        u32 pitch = footprints[m].Footprint.RowPitch;
++        for (u32 y = 0; y < rows; y++)
++            memcpy(mapped + footprints[m].Offset + (size_t)y * pitch,
++                   p + (size_t)y * tight, tight);
++        p += (u64)tight * rows;
++    }
++}
++
++static void hd_tex_shutdown(void)
++{
++    for (u32 i = 0; i < s_hd_tex_n; i++) {
++#if RSX_HAS_STB_IMAGE
++        if (s_hd_tex[i].rgba) stbi_image_free(s_hd_tex[i].rgba);
++#endif
++        free(s_hd_tex[i].dds);
++        s_hd_tex[i].rgba = NULL;
++        s_hd_tex[i].dds = NULL;
++    }
++    s_hd_tex_n = 0;
++    s_hd_tex_scanned = 0;
++    s_hd_tex_budget_used = 0;
++    s_hd_tex_budget_reported = 0;
++    s_hd_tex_dupe_reported = 0;
++    s_hd_tex_reported_n = 0;
+ }
+ 
+ static int ui_duel_draw_style(const D3D12DrawRecord* dr, int left, int right)
+@@ -5683,14 +6100,19 @@
+     if (slot < 0) slot = freeslot;
+     VPTexSlot* t = &s_d3d.vp_tex[slot];
+     const u8* replaced_rgba = NULL;
++    HDReplace hd_tex;
++    memset(&hd_tex, 0, sizeof hd_tex);
++    int hd_active = 0;
+     u64 content_hash = 0;
+-    {
+-        const int dump_mode = ui_dump_mode();
+-        const u32 dump_limit = (dump_mode >= 2) ? 1024u : 512u;
+-        const int want_dump = prompt_eligible && dump_mode > 0 && w <= dump_limit && h <= dump_limit;
++    {   /* Sizes actually uploaded. Without a pack they are the guest's. */
++        const u32 hd_mode = (u32)hd_tex_mode();
++        const int hd_dump = hd_dump_on();
++        const int want_dump = prompt_eligible && ui_dump_mode() > 0 &&
++            w <= ((ui_dump_mode() >= 2) ? 1024u : 512u) &&
++            h <= ((ui_dump_mode() >= 2) ? 1024u : 512u);
+         const int want_replace = prompt_eligible && ui_prompt_style_has_size(prompt_style, w, h);
+-        const int hd_dump = hd_dump_on();
+-        if (!vpchk_on() && (want_dump || want_replace || hd_dump)) {
++        const int want_hd = hd_mode > 0 && !cube;
++        if (!vpchk_on() && (want_dump || want_replace || want_hd || hd_dump)) {
+             content_hash = ui_tex_content_hash(vm_base + off, w, h, &tl);
+             if (want_dump)
+                 ui_dump_texture_once(content_hash, vm_base + off, w, h, fmt, mips, source_pitch, &tl);
+@@ -5710,27 +6132,38 @@
+                     dxfmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+                 }
+             }
+-        }
+-    }
++            /* A whitelisted prompt atlas is the more specific override. */
++            if (want_hd && !replaced_rgba &&
++                hd_tex_apply(content_hash, w, h, (int)hd_mode, t->res ? t->res_w : 0,
++                             t->res ? t->res_h : 0, &hd_tex)) {
++                hd_active = 1;
++                dxfmt = hd_tex.fmt;
++            }
++        }
++    }
++    const u32 res_w = hd_active ? hd_tex.w : w;
++    const u32 res_h = hd_active ? hd_tex.h : h;
++    const u32 res_mips = hd_active ? hd_tex.mips : level_count;
+     const uint64_t tex_start = ps3_gp_begin(PS3_GP_TEX);
+     const int had_res = (t->res != NULL);
+     const int key_changed = had_res &&
+         (t->key != key_off || t->w != w || t->h != h || t->fmt != fmt ||
+          t->cube != cube || t->mips != level_count || t->pitch != source_pitch ||
+-         t->prompt_variant != variant);
++         t->prompt_variant != variant || t->res_w != res_w || t->res_h != res_h ||
++         t->res_mips != res_mips);
+     /* The upload buffer's rows hold the DECODED image, so they are sized from
+      * dst_row_bytes -- w * bpp is the source row, which is narrower for any
+      * format rsx_texture_decode unpacks. */
+     D3D12_RESOURCE_DESC td = {0};
+     td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+-    td.Width = w; td.Height = h;
++    td.Width = res_w; td.Height = res_h;
+     td.DepthOrArraySize = cube ? 6 : 1;
+-    td.MipLevels = (UINT16)level_count;
++    td.MipLevels = (UINT16)res_mips;
+     td.Format = dxfmt; td.SampleDesc.Count = 1;
+     td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprints[6 * RSX_MAX_TEXTURE_LEVELS];
+     UINT64 upload_bytes = 0;
+-    u32 subresources = level_count * td.DepthOrArraySize;
++    u32 subresources = res_mips * td.DepthOrArraySize;
+     s_d3d.device->lpVtbl->GetCopyableFootprints(s_d3d.device, &td, 0,
+         subresources, 0, footprints, NULL, NULL, &upload_bytes);
+     u32 pitch = footprints[0].Footprint.RowPitch;
+@@ -5739,8 +6172,8 @@
+     /* The shared texture is transitioned and written on the ordered direct
+      * queue. CPU staging for an update must belong to this parity. */
+     ID3D12Resource** up = &t->up[s_d3d.vp_parity];
+-    if (t->res && (t->w != w || t->h != h || t->fmt != fmt ||
+-                   t->cube != cube || t->mips != level_count || t->srv_fmt != dxfmt)) {
++    if (t->res && (t->res_w != res_w || t->res_h != res_h || t->fmt != fmt ||
++                   t->cube != cube || t->res_mips != res_mips || t->srv_fmt != dxfmt)) {
+         if (!retire_frame_resources(&t->res, up)) {
+             ps3_gp_end(PS3_GP_TEX, tex_start);
+             return -1;
+@@ -5765,6 +6198,9 @@
+         }
+         t->res_id = ++s_next_srv_res_id;
+         fresh = 1;
++        /* Charged only when the larger resource is actually created; a slot
++         * that re-uploads its own HD image costs nothing new. */
++        if (hd_active) s_hd_tex_budget_used += hd_tex.bytes;
+     }
+     if (!*up) {
+         D3D12_HEAP_PROPERTIES hu = {0}; hu.Type = D3D12_HEAP_TYPE_UPLOAD;
+@@ -5814,12 +6250,14 @@
+     const u32 _nfaces     = cube ? 6u : 1u;
+     const u32 _off0 = off; u8* const _map0 = (u8*)mapped;
+     if (replaced_rgba) {
+-        ui_upload_rgba8_mips((u8*)mapped, replaced_rgba, w, h, level_count, footprints);
++        ui_upload_rgba8_mips((u8*)mapped, replaced_rgba, res_w, res_h, res_mips, footprints);
++    } else if (hd_active && hd_tex.dds) {
++        hd_tex_copy_dds((u8*)mapped, &hd_tex, footprints);
+     } else {
+         vp_decode_texture_subresources(mapped, vm_base + off, levels, level_count,
+             _nfaces, face_stride, footprints, rsx_texture_argb_is_rgba());
+     }
+-    for (u32 _f = 0; _f < _nfaces && !replaced_rgba; _f++) {
++    for (u32 _f = 0; _f < _nfaces && !replaced_rgba && !hd_active; _f++) {
+     off    = _off0 + _f * _face_bytes;
+     if (cube && getenv("CUBEDBG")) { u32 _s=0; const u8* _p = vm_base + off;
+         for (u32 _i = 0; _i < _face_bytes; _i += 97) _s = _s*131 + _p[_i];
+@@ -6123,6 +6561,7 @@
+      * cache descriptors overlapped DRAW_SRV_BASE once slot reached 31. */
+     t->off = off; t->key = key_off; t->w = w; t->h = h; t->fmt = fmt;
+     t->srv_fmt = dxfmt;
++    t->res_w = res_w; t->res_h = res_h; t->res_mips = res_mips;
+     t->chash = content_hash;
+     t->cube = cube; t->mips = level_count; t->pitch = source_pitch; t->used = 1;
+     t->prompt_style = prompt_style;
+@@ -12486,6 +12925,7 @@
+     s_screen_copy_id = 0;
+     /* The HD dump's manifest is rewritten on close, not appended per bind. */
+     hd_dump_shutdown();
++    hd_tex_shutdown();
+     if (!s_d3d.initialized) {
+         s_d3d.vp_fp_n = 0;
+         s_d3d.vp_vs_n = 0;

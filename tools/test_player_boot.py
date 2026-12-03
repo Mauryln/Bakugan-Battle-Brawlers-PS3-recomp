@@ -5,6 +5,58 @@ import subprocess
 import tempfile
 
 
+def check_shadercache_seed(exe, work):
+    standalone = work / "BakuganRecomp/shadercache"
+    standalone.mkdir()
+    binaries = {
+        "fp_v4_local.cache": b"fragment",
+        "vs_v1_local.cache": b"vertex",
+        "pso_v1_local.bin": b"pipeline",
+    }
+    for name, blob in {**binaries, "player.ini": b"ignored", "fp_v3_obsolete.cache": b"ignored"}.items():
+        (standalone / name).write_bytes(blob)
+
+    report_path = work / "cache-boot.txt"
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("PS3_", "BAKUGAN_", "PAD_", "RECOMPLAUNCHER_", "RL_SESSION"))}
+    env.update(LOCALAPPDATA=str(work), PS3_VERBOSE="0", BAKUGAN_BOOT_REPORT=str(report_path))
+
+    def boot(profile, expected_cache):
+        report_path.unlink(missing_ok=True)
+        result = subprocess.run([str(exe), "--game", str(work / "missing.elf"), "--data", str(profile)],
+                                env=env, cwd=work, capture_output=True, timeout=20)
+        assert result.returncode != 0, "The fixture must reject the missing ELF"
+        report = dict(line.split("=", 1) for line in report_path.read_text().splitlines() if "=" in line)
+        assert Path(report["PS3_SHADERCACHE"]) == expected_cache
+
+    profile = work / "new launcher profile"
+    cache = profile / "cache/shadercache"
+    boot(profile, cache)
+    assert {p.name: p.read_bytes() for p in cache.iterdir()} == binaries
+    assert (cache.parent / ".standalone-shadercache-imported").is_file()
+
+    for p in cache.iterdir():
+        p.unlink()
+    cache.rmdir()
+    boot(profile, cache)
+    assert not any(cache.iterdir()), "Clearing the profile cache must not reimport standalone files"
+
+    existing = work / "existing launcher profile"
+    cache = existing / "cache/shadercache"
+    cache.mkdir(parents=True)
+    (cache / "pso_v1_local.bin").write_bytes(b"newer profile pipeline")
+    boot(existing, cache)
+    assert {p.name: p.read_bytes() for p in cache.iterdir()} == {
+        **binaries, "pso_v1_local.bin": b"newer profile pipeline"}
+
+    diagnostic = work / "diagnostic cache"
+    env["PS3_SHADERCACHE"] = str(diagnostic)
+    profile = work / "diagnostic launcher profile"
+    boot(profile, diagnostic)
+    assert not profile.exists() and not diagnostic.exists(), "An explicit override opts out of seeding"
+    assert {name: (standalone / name).read_bytes() for name in binaries} == binaries
+
+
 def main():
     root = Path(__file__).resolve().parent.parent
     exe = root / "bakugan-recomp/build/BakuganRecomp.exe"
@@ -85,7 +137,8 @@ def main():
         assert "keymap_version=2\n" in migrated and "14=key:88\n" in migrated
         assert "10=key:49\n" in migrated and "11=key:50\n" in migrated
         assert "PS3_PLAYER_CONFIG=<unset>" in report_path.read_text()
-    print("PASS: player.ini graphics, keyboard migration, environment precedence, and FidelityFX linkage")
+        check_shadercache_seed(exe, work)
+    print("PASS: player.ini graphics, keyboard migration, environment precedence, FidelityFX, and shader-cache seeding")
 
 
 if __name__ == "__main__":

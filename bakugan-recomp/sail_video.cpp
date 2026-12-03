@@ -308,8 +308,12 @@ void get_frame(ppu_context* c)
     // keep running even when asset loading prevents these guest polls.
     if (p->video.take_finished()) {
         p->running=false;
-        if (av_sync_debug())
-            fprintf(stderr,"[AVSYNC][SAIL] finish frames=%u uri=%s\n",p->video.frames(),p->uri.c_str());
+        if (av_sync_debug()) {
+            const auto audio=p->audio.sync_stats();
+            fprintf(stderr,"[AVSYNC][SAIL] finish frames=%u a_finished=%d a_played_ms=%.3f a_submitted_ms=%.3f uri=%s\n",
+                    p->video.frames(),audio.finished,audio.played_sec*1000.0,
+                    audio.submitted_sec*1000.0,p->uri.c_str());
+        }
         const uint32_t cb = p->callback, arg = p->arg;
         notify_cb(cb,arg,3,0,7); notify_cb(cb,arg,3,0,4);
     }

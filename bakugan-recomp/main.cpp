@@ -31,6 +31,7 @@
 /* The lifter's generated header, which declares ppu_context and the function
  * table. It comes first: everything below is written against that struct. */
 #include "ppu_recomp.h"
+#include "port_region.h"
 #if defined(BAKUGAN_SPU_SSE41)
 #include <intrin.h>
 #endif
@@ -47,7 +48,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
+#include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #ifndef _WIN32
@@ -77,6 +80,11 @@ void     lv2_init_syscalls(void);             /* the lv2 syscall table */int    
 /* cellGame: read TITLE_ID/TITLE/CATEGORY/version from the game's PARAM.SFO.
  * Call before ppu_run -- cellGame/cellSaveData build /dev_hdd0/game/<id> from it. */
 void     cellGame_init_from_paramsfo(const char* sfo_path);
+const char* cellGame_get_title_id(void);
+
+/* SPU audio codec/mixer overlays: the generated table registers the EU image
+ * container addresses; a regional build re-registers its own region. */
+void     spu_overlay_register_region(uint32_t content_ea, uint32_t span, int image_id);
 
 /* The SPURS LF queue this title created and the first descriptors pushed into
  * it, recorded by libs/spurs/cellSpurs.c. Diagnostics (BAKUGAN_DUMP_QUEUE). */
@@ -1076,24 +1084,78 @@ static void prepare_savedata_root(void)
     }
 }
 
+static void seed_shadercache(const std::filesystem::path& cache_dir)
+{
+    namespace fs = std::filesystem;
+    const wchar_t* local = _wgetenv(L"LOCALAPPDATA");
+    if (!local || !*local) return;
+
+    // Keep the marker outside shadercache so the launcher's Clear Cache
+    // action can force recompilation without restoring the standalone copy.
+    const auto marker = cache_dir.parent_path() / L".standalone-shadercache-imported";
+    std::error_code error;
+    if (fs::exists(marker, error) || error) return;
+
+    const auto source = fs::path(local) / L"BakuganRecomp" / L"shadercache";
+    unsigned copied = 0;
+    if (fs::exists(source, error)) {
+        for (fs::directory_iterator it(source, error), end; !error && it != end; it.increment(error)) {
+            const auto name = it->path().filename().wstring();
+            const std::wstring_view filename(name);
+            const bool shader = (filename.starts_with(L"fp_v4_") || filename.starts_with(L"vs_v1_")) &&
+                                filename.ends_with(L".cache");
+            const bool pipeline = filename.starts_with(L"pso_v1_") && filename.ends_with(L".bin");
+            if (!shader && !pipeline)
+                continue;
+            const auto status = it->symlink_status(error);
+            if (error) break;
+            if (!fs::is_regular_file(status))
+                continue;
+            const auto destination = cache_dir / name;
+            if (fs::exists(destination, error))
+                continue;
+            if (error) break;
+
+            // Publish whole files and let any concurrent profile cache writer
+            // win. The backend still checks the adapter and cache format.
+            wchar_t temporary[MAX_PATH];
+            if (!GetTempFileNameW(cache_dir.c_str(), L"bkr", 0, temporary))
+                return;
+            const bool installed = CopyFileW(it->path().c_str(), temporary, FALSE) &&
+                                   SetFileAttributesW(temporary, FILE_ATTRIBUTE_NORMAL) &&
+                                   MoveFileExW(temporary, destination.c_str(), MOVEFILE_WRITE_THROUGH);
+            if (installed) {
+                ++copied;
+            } else {
+                DeleteFileW(temporary);
+                if (!fs::exists(destination, error) || error)
+                    return;
+            }
+        }
+    }
+    if (error) return;
+    HANDLE imported = CreateFileW(marker.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (imported != INVALID_HANDLE_VALUE)
+        CloseHandle(imported);
+    if (copied)
+        printf("[shadercache] seeded %u local cache files into the launcher profile\n", copied);
+}
+
 static void prepare_shadercache_root(void)
 {
-    const char* explicit_cache = getenv("PS3_SHADERCACHE");
+    const wchar_t* explicit_cache = _wgetenv(L"PS3_SHADERCACHE");
     if (explicit_cache && *explicit_cache) return;
 
-    const char* rl_data = getenv("RECOMPLAUNCHER_DATA");
+    const wchar_t* rl_data = _wgetenv(L"RECOMPLAUNCHER_DATA");
     if (!rl_data || !*rl_data) return;
 
-    char root[1024], cache_dir[1152];
-    snprintf(root, sizeof root, "%s", rl_data);
-    size_t len = strlen(root);
-    while (len > 0 && (root[len - 1] == '\\' || root[len - 1] == '/'))
-        root[--len] = '\0';
-    if (len == 0) return;
-
-    snprintf(cache_dir, sizeof cache_dir, "%s\\cache\\shadercache", root);
-    ensure_host_dirs(cache_dir);
-    _putenv_s("PS3_SHADERCACHE", cache_dir);
+    const auto cache_dir = std::filesystem::path(rl_data) / L"cache" / L"shadercache";
+    _wputenv_s(L"PS3_SHADERCACHE", cache_dir.c_str());
+    std::error_code error;
+    std::filesystem::create_directories(cache_dir, error);
+    if (!error)
+        seed_shadercache(cache_dir);
 }
 
 static bool resolve_game_elf_path(const char* input, std::string& out_elf)
@@ -1133,6 +1195,29 @@ static bool resolve_game_elf_path(const char* input, std::string& out_elf)
     return true;
 }
 #endif
+
+/* Both retail ELFs are 7,144,736 bytes, so the file size cannot tell the
+ * regions apart. The title id is embedded in the image's rodata; scanning for
+ * it is what lets a regional build refuse the other region's EBOOT.elf with a
+ * clear message instead of dispatching the wrong lifted code. */
+static bool elf_has_title_id(const char* path, const char* title)
+{
+    FILE* f = fopen(path, "rb");
+    if (!f) return false;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return false; }
+    const long size = ftell(f);
+    if (size <= 0) { fclose(f); return false; }
+    rewind(f);
+    std::vector<char> data(static_cast<size_t>(size));
+    const size_t got = fread(data.data(), 1, data.size(), f);
+    fclose(f);
+    if (got != data.size()) return false;
+    const size_t n = strlen(title);
+    if (!n || n > data.size()) return false;
+    for (size_t i = 0; i + n <= data.size(); ++i)
+        if (memcmp(data.data() + i, title, n) == 0) return true;
+    return false;
+}
 
 int main(int argc, char** argv)
 {
@@ -1217,10 +1302,8 @@ int main(int argc, char** argv)
     /* Pack frozen vertex staging while the owner prepares draw materials.
      * Preserve RSX_PACK_WORKERS=0 as the synchronous diagnostic path. */
     if (!getenv("RSX_PACK_WORKERS")) _putenv_s("RSX_PACK_WORKERS", "2");
-    /* A "-00" directory holding only PARAM.SFO is the aborted first-save stub.
-     * Hide that stub from the load chooser; a real -00 save stays visible. */
-    if (!getenv("PS3_SAVEDATA_HIDE_LOAD"))
-        _putenv_s("PS3_SAVEDATA_HIDE_LOAD", "BLES00758-PLAYER-DATA-00");
+    /* The aborted-first-save stub is hidden once the SFO has set the title id
+     * (see below); the name must follow BLES00758/BLUS30356, not be fixed. */
     /* This title needs a quiet log even when stderr is a file or a pipe: the
      * per-event lines share one FILE lock and starve the guest, and the title
      * then loses its HUD and cinematics. The launcher already exports 0, but a
@@ -1264,6 +1347,16 @@ int main(int argc, char** argv)
         rsx_d3d12_backend_set_button_prompts(static_cast<int>(
             player::resolve_prompt_style(resolved_prompts, initial_prompt_fallback)));
     }
+    /* NTSC-U ships only English and French audio/menu data. Resolve "auto" to
+     * the host language when it is one of the two, and clamp a stale value
+     * (for example "es" copied from a PAL player.ini) to English. */
+    if (BAKUGAN_REGION_IS_NTSCU) {
+        const char* lang = getenv("PS3_LANG");
+        if (!lang || (strcmp(lang, "en") && strcmp(lang, "fr"))) {
+            const bool french = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_FRENCH;
+            _putenv_s("PS3_LANG", french ? "fr" : "en");
+        }
+    }
     if (!getenv("PS3_VERBOSE")) _putenv_s("PS3_VERBOSE", "0");
     /* The same applies to the renderer's diagnostic switches: every one of
      * these was documented to remove HUD, cinematics or cards. Clearing them
@@ -1294,7 +1387,7 @@ int main(int argc, char** argv)
 
     if (const char* report = getenv("BAKUGAN_BOOT_REPORT")) {
         if (FILE* file = fopen(report, "wb")) {
-            const char* keys[] = {"PS3_DEBUG", "PS3_VERBOSE", "PS3_VFS_ROOT", "PS3_GAMEDATA_ROOT",
+            const char* keys[] = {"PS3_DEBUG", "PS3_VERBOSE", "PS3_VFS_ROOT", "PS3_GAMEDATA_ROOT", "PS3_SHADERCACHE",
                 "PS3_PLAYER_CONFIG", "PS3_INTERNAL", "PS3_OUTPUT", "PS3_FSR", "PS3_AA", "PS3_FSR_SHARPNESS",
                 PS3_ENV_FRAME_GEN, "PS3_FPS_CAP", "PS3_TICK_HZ", "PS3_WINDOW_MODE",
                 "PS3_WINDOW_MONITOR", "PS3_LANG", "PS3_ANISO",
@@ -1348,6 +1441,19 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    if (!elf_has_title_id(resolved_elf.c_str(), BAKUGAN_TITLE_ID)) {
+        const bool has_eu = elf_has_title_id(resolved_elf.c_str(), "BLES00758");
+        const bool has_us = elf_has_title_id(resolved_elf.c_str(), "BLUS30356");
+        const char* detected = has_us ? "BLUS30356 (NTSC-U)" :
+                               has_eu ? "BLES00758 (PAL)" : "an unknown title";
+        fprintf(stderr,
+                "ERROR: the selected EBOOT.elf is %s but this build is %s.\n"
+                "Install with the matching regional build: BLES00758 uses "
+                "BakuganRecomp.exe, BLUS30356 uses BakuganRecomp-US.exe.\n",
+                detected, BAKUGAN_TITLE_ID);
+        return 1;
+    }
+
     // Saves can refer to restored shop entries even if an old INI disabled them.
     const size_t patch_vm_size = ppu_vm_size ? static_cast<size_t>(ppu_vm_size)
                                              : static_cast<size_t>(VM_SIZE);
@@ -1390,6 +1496,19 @@ int main(int argc, char** argv)
         cellGame_init_from_paramsfo(sfo);
     }
 
+    /* A "-00" directory holding only PARAM.SFO is the aborted first-save stub.
+     * Hide that stub from the load chooser; a real -00 save stays visible. The
+     * name follows the SFO title id so each region hides its own slot. */
+    if (!getenv("PS3_SAVEDATA_HIDE_LOAD")) {
+        char hide[96];
+        snprintf(hide, sizeof hide, "%s-PLAYER-DATA-00", cellGame_get_title_id());
+#ifdef _WIN32
+        _putenv_s("PS3_SAVEDATA_HIDE_LOAD", hide);
+#else
+        setenv("PS3_SAVEDATA_HIDE_LOAD", hide, 1);
+#endif
+    }
+
     /* cellOskDialog is a stub that returns a preset string. On first boot the
      * title asks for the player's name and refuses an empty one ("You have not
      * entered a name"), so give it something valid. */
@@ -1399,6 +1518,12 @@ int main(int argc, char** argv)
     ppu_recomp_register();   /* lifted function table -> address map */
     ps3_load_prx_modules();  /* this game's lifted system PRX, if it has any */
     ppu_hle_init();          /* firmware import NID -> HLE handlers */
+#if BAKUGAN_REGION_IS_NTSCU
+    /* spu_audio_overlays.c registers the EU container VAs. BLUS30356 holds the
+     * same two overlay images 0x80 lower, so register that region too. */
+    spu_overlay_register_region(bakugan::port_va(0x00676C80u), 0x1FC0u, 6);
+    spu_overlay_register_region(bakugan::port_va(0x00678E80u), 0x1310u, 7);
+#endif
     extern void bakugan_install_pause_trace();
     bakugan_install_pause_trace();
     extern void bakugan_install_pc_input();

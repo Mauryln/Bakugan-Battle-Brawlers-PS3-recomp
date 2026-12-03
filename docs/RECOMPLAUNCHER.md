@@ -17,7 +17,7 @@ A partir de esta integración, los desarrollos de **Bakugan: Battle Brawlers —
 1. **Mantener `recomplauncher.json` sincronizado con el código**
    - El manifiesto vive en la raíz del repositorio (`recomplauncher.json`) y usa `"format": 1` con `"inputs"` (nunca el campo deprecado `"game"`).
    - Cualquier ajuste nuevo, renombrado o eliminado en `bakugan-recomp/player_config.cpp` (`player.ini`), nuevo argumento CLI, código de salida o requisito del sistema debe reflejarse en `recomplauncher.json`.
-   - No inventar hashes ni tamaños para `dumps`: solo añadir valores verificados (para PS3, Redump publica hashes de imágenes cifradas; los dumps descifrados se verifican mediante `check.ids: ["BLES00758"]`).
+   - No inventar hashes ni tamaños para `dumps`: solo añadir valores verificados (para PS3, Redump publica hashes de imágenes cifradas; los dumps descifrados se verifican mediante `check.ids: ["BLES00758", "BLUS30356"]`).
 
 2. **Aislamiento total de datos bajo `RECOMPLAUNCHER_DATA` (`{data}`)**
    - Cuando `RECOMPLAUNCHER_DATA` está definida (o se pasa `--data <ruta>`), todo lo que escribe el juego debe quedar dentro de `{data}`:
@@ -28,11 +28,12 @@ A partir de esta integración, los desarrollos de **Bakugan: Battle Brawlers —
      - Datos preparados del disco: `{data}/game/PS3_GAME/...`.
      - Logs: `{data}/`.
    - Cuando `RECOMPLAUNCHER_DATA` no está definida, el juego y `BakuganLauncher.exe` deben conservar sin cambios el comportamiento standalone actual (`%LOCALAPPDATA%\BakuganRecomp`).
+   - Al preparar la caché de un perfil por primera vez, el runtime copia los archivos de shaders y pipelines que falten desde la caché standalone del mismo equipo. El backend valida su formato y compatibilidad. El marcador de importación vive en `{data}/cache` para que borrar `shadercache` permita regenerarla desde cero.
 
 3. **Interfaz CLI y paso de preparación sin ventana (`prepare`)**
    - Todos los cambios de integración son **opt-in**: sin los argumentos del lanzador, `BakuganRecomp.exe`, `BakuganLauncher.exe` y `BakuganSetup.exe` deben comportarse igual que siempre.
    - `BakuganRecomp.exe` acepta `--game <ruta>` (archivo `EBOOT.elf` o carpeta con `PS3_GAME`) y `--data <ruta>`.
-   - `BakuganSetup.exe --prepare --game=<ruta> --data=<ruta>` se ejecuta sin ventana, emite progreso con `progress 0.xx <texto>` usando punto decimal (`InvariantCulture`), valida `BLES00758` en `PARAM.SFO`, mantiene idempotencia mediante `.prepared-version` y soporta `keeps_copy: true` cuando RecompLauncher omite `--game` al actualizar.
+   - `BakuganSetup.exe --prepare --game=<ruta> --data=<ruta>` se ejecuta sin ventana, emite progreso con `progress 0.xx <texto>` usando punto decimal (`InvariantCulture`), valida `BLES00758`/`BLUS30356` en `PARAM.SFO`, mantiene idempotencia mediante `.prepared-version`, escribe `region.ini` y copia el ejecutable de la región a `{data}/BakuganRecomp.exe`, y soporta `keeps_copy: true` cuando RecompLauncher omite `--game` al actualizar.
    - `prepare.done` exige `EBOOT.elf`, `PARAM.SFO` y el marcador `.prepared-version`, que se escribe después de terminar la copia.
    - Respetar las variables de entorno del lanzador (`RECOMPLAUNCHER=1`, `RECOMPLAUNCHER_DATA`, `RECOMPLAUNCHER_MODE`, `RECOMPLAUNCHER_PAD`).
 
@@ -61,7 +62,7 @@ el JSON se envían como anteriores a la sesión.
 La lista pública de logros se configura en **Developer Hub → PC recomps →
 Achievements**. El manifiesto declara el JSON de progreso en `saves` para
 incluirlo en los respaldos. Genera la lista de catálogo desde tu propio disco
-BLES00758 desde la raíz del repo.
+(`BLES00758` o `BLUS30356`; ambos usan el set `NPWR00874`) desde la raíz del repo.
 
 ```powershell
 python tools/build_recomp_trophies.py game/PS3_GAME/TROPDIR/NPWR00874_00/TROPHY.TRP diagnostics/recomp-achievements.json

@@ -34,6 +34,16 @@ foreach ($name in $runtimeBins) {
     Copy-Item $source $payload -Force
 }
 
+# NTSC-U (BLUS30356) build. The installer picks it from PARAM.SFO and renames
+# it to BakuganRecomp.exe on install; keep both exes in the payload.
+$usBuild = Join-Path $root 'bakugan-recomp\build-us'
+$usExe = Join-Path $usBuild 'BakuganRecomp-US.exe'
+if (Test-Path $usExe) {
+    Copy-Item $usExe $payload -Force
+} else {
+    Write-Warning "No se encontró $usExe; el instalador no podrá instalar discos NTSC-U (BLUS30356). Compila bakugan-recomp\build-us."
+}
+
 # Bundle Microsoft-signed VC++ runtime DLLs so dynamic CRT (/MD) builds run on
 # clean Windows installs without forcing a separate redistributable setup.
 $crtDir = Get-ChildItem 'C:\Program Files*\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT' -Directory -ErrorAction SilentlyContinue |

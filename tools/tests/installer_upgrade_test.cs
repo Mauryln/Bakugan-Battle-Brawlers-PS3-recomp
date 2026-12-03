@@ -148,6 +148,31 @@ internal static class InstallerUpgradeTest
         Check(File.ReadAllBytes(Path.Combine(directInstall, "game", "PS3_GAME", "USRDIR", "EBOOT.elf")).SequenceEqual(elf),
               "Direct PS3_GAME install did not copy EBOOT.elf.");
 
+        // NTSC-U (BLUS30356): serial detection and regional selection.
+        string usDump = Path.Combine(fixture, "ntscu-dump");
+        string usPs3Game = Path.Combine(usDump, "PS3_GAME");
+        Directory.CreateDirectory(Path.Combine(usPs3Game, "USRDIR"));
+        File.WriteAllText(Path.Combine(usDump, "PS3_DISC.SFB"), "disc descriptor ntsc-u");
+        File.WriteAllText(Path.Combine(usPs3Game, "PARAM.SFO"), "BLUS30356");
+        File.WriteAllBytes(Path.Combine(usPs3Game, "USRDIR", "EBOOT.elf"), elf);
+        var readTitle = typeof(Installer).GetMethod("ReadTitleId", BindingFlags.NonPublic | BindingFlags.Static);
+        Check(readTitle != null, "ReadTitleId helper missing.");
+        Check((string)readTitle.Invoke(null, new object[] { usPs3Game }) == "BLUS30356",
+              "NTSC-U serial detection failed.");
+        Check((string)readTitle.Invoke(null, new object[] { dumpPs3Game }) == "BLES00758",
+              "PAL serial detection failed.");
+        string usInstall = Path.Combine(fixture, "ntscu-install");
+        log.Clear();
+        Installer.InstallFiles(new Options { Iso = usDump, Dir = usInstall }, log, null);
+        Check(File.Exists(Path.Combine(usInstall, "region.ini")), "NTSC-U region marker missing.");
+        Check(File.ReadAllText(Path.Combine(usInstall, "region.ini")).Contains("region=us"),
+              "NTSC-U region marker must say us.");
+        Check(File.Exists(Path.Combine(usInstall, "BakuganRecomp.exe")), "NTSC-U BakuganRecomp.exe missing.");
+        string payloadUs = Path.Combine(payload, "BakuganRecomp-US.exe");
+        if (File.Exists(payloadUs))
+            Check(File.ReadAllBytes(Path.Combine(usInstall, "BakuganRecomp.exe")).SequenceEqual(File.ReadAllBytes(payloadUs)),
+                  "NTSC-U install must select BakuganRecomp-US.exe.");
+
         string fallbackSource = Path.Combine(fixture, "unreadable-bin-dump");
         Directory.CreateDirectory(Path.Combine(fallbackSource, "PS3_GAME", "USRDIR"));
         File.WriteAllText(Path.Combine(fallbackSource, "PS3_GAME", "PARAM.SFO"), "BLES00758");
@@ -231,6 +256,6 @@ internal static class InstallerUpgradeTest
         Check(!Directory.Exists(Path.Combine(folderInstall, "shaders")), "shaders/ was not removed.");
         Check(!Directory.Exists(Path.Combine(folderInstall, "game")), "game/ was not removed.");
 
-        Console.WriteLine("PASS: read-only ISO repair, 1.2.0 upgrade without ISO, folder/PS3_GAME install, overlap & save guards, uninstaller cleanup, and zero-rpcs3 installed tree.");
+        Console.WriteLine("PASS: read-only ISO repair, 1.2.0 upgrade without ISO, folder/PS3_GAME install, overlap & save guards, NTSC-U serial/selection, uninstaller cleanup, and zero-rpcs3 installed tree.");
     }
 }

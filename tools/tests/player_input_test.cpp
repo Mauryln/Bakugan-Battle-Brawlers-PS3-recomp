@@ -10,6 +10,7 @@
 #include "gamepad_devices.h"
 #include "input_model.h"
 #include "input_context.h"
+#include "exit_dialog.h"
 #include <filesystem>
 #include <fstream>
 #include <cstdio>
@@ -35,6 +36,55 @@ int main() {
     CHECK(c.deadzone == 0.15f && c.gyro_sensitivity == 1.00f && c.sixaxis_smoothing == 0.45f);
     CHECK(c.button_prompts == L"auto");
     CHECK(!c.pc_controls);
+    CHECK(c.gamepad[CIRCLE].kind == BindingKind::Button && c.gamepad[CIRCLE].code == SDL_GAMEPAD_BUTTON_EAST);
+    const auto back_button = static_cast<SDL_GamepadButton>(c.gamepad[CIRCLE].code);
+    CHECK(SDL_GetGamepadButtonLabelForType(SDL_GAMEPAD_TYPE_PS5, back_button) == SDL_GAMEPAD_BUTTON_LABEL_CIRCLE);
+    CHECK(SDL_GetGamepadButtonLabelForType(SDL_GAMEPAD_TYPE_XBOXONE, back_button) == SDL_GAMEPAD_BUTTON_LABEL_B);
+    CHECK(SDL_GetGamepadButtonLabelForType(SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO, back_button) ==
+          SDL_GAMEPAD_BUTTON_LABEL_A);
+    {
+        using Dialog = ExitDialog;
+        Dialog dialog;
+        bool close = false;
+        CHECK(!dialog.step(true, false, false, Dialog::Back, close)); // menu after the title, pause or picker
+        CHECK(!dialog.step(true, true, false, Dialog::Back, close)); // held across transition
+        CHECK(!dialog.step(true, true, false, 0, close));
+        CHECK(dialog.step(true, true, false, Dialog::Back | Dialog::Accept, close));
+        CHECK(dialog.selection() == Dialog::Cancel && !close);
+        CHECK(dialog.step(true, true, false, Dialog::Back | Dialog::Accept, close));
+        CHECK(dialog.selection() == Dialog::Cancel && !close);
+        CHECK(dialog.step(true, true, false, 0, close));
+        CHECK(dialog.step(true, true, false, Dialog::Accept, close));
+        CHECK(dialog.selection() == Dialog::Closed && !close);
+        CHECK(dialog.step(true, true, false, 0, close));
+        CHECK(!dialog.step(true, true, true, Dialog::Escape, close)); // PC Back
+        CHECK(!dialog.step(true, true, false, 0, close));
+        CHECK(dialog.step(true, true, false, Dialog::Escape, close)); // fallback keyboard
+        CHECK(dialog.selection() == Dialog::Cancel && !close);
+        CHECK(dialog.step(false, true, false, 0, close)); // focus loss
+        CHECK(dialog.selection() == Dialog::Closed && !close);
+        CHECK(dialog.step(true, true, false, Dialog::Escape, close)); // held on refocus
+        CHECK(dialog.selection() == Dialog::Closed && !close);
+        CHECK(dialog.step(true, true, false, 0, close));
+        CHECK(dialog.step(true, true, true, Dialog::Back, close)); // pad still opens in PC mode
+        CHECK(dialog.step(true, true, true, Dialog::Right, close));
+        CHECK(dialog.selection() == Dialog::Exit && !close);
+        CHECK(dialog.step(true, true, true, Dialog::Left, close));
+        CHECK(dialog.selection() == Dialog::Cancel && !close);
+        CHECK(dialog.step(true, true, true, Dialog::Escape, close));
+        CHECK(dialog.selection() == Dialog::Closed && !close);
+        CHECK(dialog.step(true, true, true, 0, close));
+        CHECK(dialog.step(true, true, true, Dialog::Back, close));
+        CHECK(dialog.step(true, true, true, Dialog::Right, close));
+        CHECK(dialog.step(true, true, true, Dialog::Accept, close));
+        CHECK(dialog.selection() == Dialog::Closed && close);
+        CHECK(dialog.step(true, true, true, Dialog::Accept, close));
+        CHECK(!close);
+        CHECK(dialog.step(true, true, true, 0, close));
+        CHECK(dialog.step(true, true, true, Dialog::Back, close));
+        CHECK(dialog.step(true, false, true, Dialog::Accept, close));
+        CHECK(dialog.selection() == Dialog::Closed && !close);
+    }
     CHECK(!has_input_overrides(c));
     c.button_prompts = L"xbox";
     CHECK(has_input_overrides(c));

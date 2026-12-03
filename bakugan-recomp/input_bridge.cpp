@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+bool bakugan_exit_overlay_ready();
 namespace {
 // Exported by the toolkit's cellGcmSys.c; the port links against it.
 extern "C" unsigned cellGcm_flip_request_count(void);
@@ -34,6 +35,10 @@ std::optional<player::ButtonPromptStyle> fixed_prompt_style;
 std::optional<std::array<player::ButtonPromptStyle, 2>> last_duel_prompt_styles;
 player::ButtonPromptTurn prompt_turn;
 player::PortPromptStyles port_prompt_styles;
+// Expire the observation if the guest leaves the title task.
+constexpr ULONGLONG TITLE_SCREEN_HEARTBEAT_MS = 150;
+std::atomic<ULONGLONG> title_screen_seen{0};
+std::atomic<player::ExitDialog::Selection> exit_selection{player::ExitDialog::Closed};
 
 // Called under lock by both the input worker and the guest turn hooks.
 void publish_prompt_style(player::ButtonPromptStyle style) {
@@ -158,6 +163,16 @@ bool focused(HWND &hwnd) {
         return false;
     char cls[32]{};
     return GetClassNameA(hwnd, cls, sizeof cls) > 0 && std::strcmp(cls, "ps3recomp_d3d12") == 0;
+}
+
+unsigned exit_buttons(const ps3_host_pad_report& report) {
+    using Dialog = player::ExitDialog;
+    unsigned buttons = 0;
+    if (report.buttons & (1u << player::CIRCLE)) buttons |= Dialog::Back;
+    if (report.buttons & (1u << player::CROSS)) buttons |= Dialog::Accept;
+    if ((report.buttons & (1u << player::LEFT)) || report.lx < 64) buttons |= Dialog::Left;
+    if ((report.buttons & (1u << player::RIGHT)) || report.lx > 192) buttons |= Dialog::Right;
+    return buttons;
 }
 
 /* MOUSE_SCRIPT=<path>: autonomous gameplay input. The thread polls for the
@@ -507,6 +522,7 @@ unsigned __stdcall run(void *arg) {
         ULONGLONG last_sent_ms = 0;
     };
     std::array<AppliedRumble, MAX_PORTS> applied_rumble{};
+    player::ExitDialog exit_dialog;
     bool first_tick = true;
     while (first_tick || WaitForSingleObject(stop_event, 4) == WAIT_TIMEOUT) {
         auto tick_now = std::chrono::steady_clock::now();
@@ -563,6 +579,7 @@ unsigned __stdcall run(void *arg) {
         player::PortPromptStyles next_prompt_styles{};
         player::HostMotion primary_motion;
         std::string state;
+        unsigned dialog_buttons = 0;
         for (int p = 0; p < assignment.gamepad_count; ++p) {
             player::Device *dev = ordered[static_cast<size_t>(assignment.gamepad_index[p])];
             for (int old_p = 0; old_p < player::kMaxPlayerPorts; ++old_p) {
@@ -580,6 +597,7 @@ unsigned __stdcall run(void *arg) {
             const bool shake_battle = now < shake_read_until[p].load(std::memory_order_relaxed);
             next_ports[p].report =
                 sample_gamepad(dev, foreground, now, dt_sec, next_ports[p], shake_battle, &sampled_motion);
+            dialog_buttons |= exit_buttons(next_ports[p].report);
             if (p == 0)
                 primary_motion = sampled_motion;
             if (!state.empty()) state += " | ";
@@ -613,22 +631,45 @@ unsigned __stdcall run(void *arg) {
                 next_ports[i].report = neutral_report();
             }
         }
+        const bool overlay_open = bakugan_savedata_overlay_active();
+        const bool video_active = rsx_d3d12_backend_video_active() != 0;
+        const auto title_seen = title_screen_seen.load(std::memory_order_relaxed);
+        const bool title_screen = title_seen && GetTickCount64() - title_seen <= TITLE_SCREEN_HEARTBEAT_MS;
+        if (foreground) {
+            using Dialog = player::ExitDialog;
+            const auto down = [](int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; };
+            if (down(VK_ESCAPE)) dialog_buttons |= Dialog::Escape;
+            if (down(VK_RETURN) || down(VK_SPACE)) dialog_buttons |= Dialog::Accept;
+            if (down(VK_LEFT)) dialog_buttons |= Dialog::Left;
+            if (down(VK_RIGHT)) dialog_buttons |= Dialog::Right;
+        }
+        bool close_window = false;
+        const bool consume_exit_input = exit_dialog.step(
+            foreground, title_screen && !overlay_open && !video_active && bakugan_exit_overlay_ready(),
+            config.pc_controls, dialog_buttons, close_window);
+        if (consume_exit_input) {
+            reset_keyboard_state(capture, mouse_virt_x, mouse_virt_y, mouse_look_x, mouse_look_y,
+                                 kb_sixaxis, kb_pulse);
+            for (auto& port : next_ports)
+                port.report = neutral_report();
+        }
         AcquireSRWLockExclusive(&lock);
         for (int i = 0; i < MAX_PORTS; ++i)
             ports[i] = next_ports[i];
         port_prompt_styles = next_prompt_styles;
         refresh_prompt_style(cellGcm_flip_request_count());
         ReleaseSRWLockExclusive(&lock);
+        exit_selection.store(exit_dialog.selection(), std::memory_order_relaxed);
+        if (close_window && GetForegroundWindow() == hwnd)
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
         const int active_mouse_port =
             (config.pc_controls && assignment.keyboard_port >= 0) ? assignment.keyboard_port : -1;
         pc_mouse_port.store(active_mouse_port, std::memory_order_relaxed);
 
-        const bool overlay_open = bakugan_savedata_overlay_active();
         static const char *const os_cursor = getenv("BAKUGAN_PC_OS_CURSOR");
-        const bool mouse_controls = active_mouse_port >= 0 && foreground && !overlay_open &&
+        const bool mouse_controls = active_mouse_port >= 0 && foreground && !overlay_open && !consume_exit_input &&
                                     !vm.active && player::pointer_snapshot(nullptr, nullptr, nullptr);
         const bool j1_drawn = player::pointer_drawn(cellGcm_flip_request_count());
-        const bool video_active = rsx_d3d12_backend_video_active() != 0;
         const bool gamepad_only = !config.pc_controls && assignment.gamepad_count > 0 &&
                                   assignment.keyboard_port < 0;
         const bool cursor_visible =
@@ -730,12 +771,21 @@ unsigned __stdcall run(void *arg) {
             }
         }
     }
+    exit_selection.store(player::ExitDialog::Closed, std::memory_order_relaxed);
     release_cursor_clip(capture.clipped);
     pads.stop_all_rumble();
     pads.close(true);
     return 0;
 }
 } // namespace
+void bakugan_input_observe_title_screen(bool interactive) {
+    title_screen_seen.store(interactive ? GetTickCount64() : 0, std::memory_order_relaxed);
+}
+
+player::ExitDialog::Selection bakugan_input_exit_selection() {
+    return exit_selection.load(std::memory_order_relaxed);
+}
+
 bool bakugan_input_install() {
     wchar_t path[32768];
     DWORD n = GetEnvironmentVariableW(L"PS3_PLAYER_CONFIG", path, 32768);

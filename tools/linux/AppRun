@@ -310,7 +310,7 @@ Type=Application
 Version=1.0
 Name=Bakugan Battle Brawlers Recomp
 GenericName=Action Strategy Game
-Comment=Bakugan: Battle Brawlers (PS3 BLES00758) Recompiled
+Comment=Bakugan: Battle Brawlers (PS3 BLES00758 / BLUS30356) Recompiled
 Exec="$escaped_exec"
 Icon=$icon_dest
 Categories=Game;
@@ -594,7 +594,7 @@ install_game() {
         local choice
         choice="$(zenity --list --radiolist \
             --title="$(t 'Bakugan: Battle Brawlers Recomp — Instalación' 'Bakugan: Battle Brawlers Recomp — Setup')" \
-            --text="$(t "No se encontraron los datos del juego en:\n$GAME_DIR\n\nSelecciona el origen de tu copia propia (BLES00758):" "Game data was not found in:\n$GAME_DIR\n\nSelect the source of your own European copy (BLES00758):")" \
+            --text="$(t "No se encontraron los datos del juego en:\n$GAME_DIR\n\nSelecciona el origen de tu copia propia (BLES00758 o BLUS30356):" "Game data was not found in:\n$GAME_DIR\n\nSelect the source of your own copy (BLES00758 or BLUS30356):")" \
             --width=560 --height=260 \
             --column="Sel" --column="$(t 'Modo' 'Mode')" --column="$(t 'Descripción' 'Description')" \
             TRUE "iso" "$(t 'Imagen de disco (.iso)' 'Disc image (.iso)')" \
@@ -602,7 +602,7 @@ install_game() {
 
         if [[ "$choice" == "iso" ]]; then
             SOURCE_ISO="$(zenity --file-selection \
-                --title="$(t 'Selecciona tu archivo .iso de Bakugan (BLES00758)' 'Select your Bakugan .iso file (BLES00758)')" \
+                --title="$(t 'Selecciona tu archivo .iso de Bakugan (BLES00758 o BLUS30356)' 'Select your Bakugan .iso file (BLES00758 or BLUS30356)')" \
                 --file-filter="$(t 'Imagen de disco (*.iso) | *.iso *.ISO' 'Disc image (*.iso) | *.iso *.ISO')" \
                 --file-filter="$(t 'Todos los archivos | *' 'All files | *')")" || exit 0
         else

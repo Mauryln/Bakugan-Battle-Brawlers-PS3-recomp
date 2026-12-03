@@ -1,4 +1,5 @@
 #pragma once
+#include "exit_dialog.h"
 #include "ps3emu/host_input.h"
 // Install on the runner's main thread, before guest execution. No SDL video.
 bool bakugan_input_install();
@@ -12,6 +13,8 @@ void bakugan_input_update_duel_prompt_ports(int left, int right);
 void bakugan_input_update_pause_prompts();
 int bakugan_input_pc_mouse_port();
 bool bakugan_input_pc_mouse_enabled();
+void bakugan_input_observe_title_screen(bool interactive);
+player::ExitDialog::Selection bakugan_input_exit_selection();
 // PC mouse position in the title's 1280x720 space, valid inside the image
 // while the keyboard and mouse hold an active player port (0..3).
 extern "C" bool bakugan_input_pointer(float *x, float *y);
