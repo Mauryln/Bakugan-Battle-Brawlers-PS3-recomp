@@ -67,11 +67,11 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-WORK_ROOT="$REPO_ROOT/diagnostics/appimage-build"
+WORK_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/bakugan-appimage-build.XXXXXX")"
+trap 'rm -rf "$WORK_ROOT"' EXIT
 APPDIR="$WORK_ROOT/BakuganRecomp.AppDir"
 OUTPUT_APPIMAGE="${OUTPUT_ARG:-$REPO_ROOT/dist/Bakugan-Battle-Brawlers-Recomp-$VERSION-x86_64.AppImage}"
 
-rm -rf "$WORK_ROOT"
 mkdir -p "$WORK_ROOT" "$(dirname "$OUTPUT_APPIMAGE")"
 
 PAYLOAD_SRC=""
