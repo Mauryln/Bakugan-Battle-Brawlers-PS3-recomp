@@ -261,6 +261,29 @@ No prometer 30 FPS ni mejoras de carga sin A/B con imagen y comportamiento idén
   0.6 y salida 1080p por defecto. Arena con aniso 16: **28,95 FPS** (p95 41,1)
   frente a 28,65 sin aniso; sin regresión. Los mips ya se suben completos.
 
+### Cadena de salida, AA y color (2026-12-03)
+
+- El antialiasing de salida es morfológico propio. La cobertura de un escalón de
+  un píxel pasó de 0,25 a 0,5 texel (el blend aplica `peso * texel`) y el
+  detector combina luma y medio delta de croma, así que los contornos de color
+  sin cambio de brillo también se detectan. `SMAA_LEGACY=1` en el HLSL reproduce
+  el comportamiento anterior para comparar.
+- Con FSR activo el AA corre **después** de EASU y RCAS, sobre píxeles de salida
+  (1920x1080 o el tamaño real de la ventana). `PS3_AA_POST=0` recupera el AA a
+  720p antes de EASU; `PS3_AA=off` sigue igual.
+- `Grade` (`off`/`vivid`/`anime`) y `LodBias` (`0`/`-0.25`/`-0.5`/`-1`) se
+  guardan en `player.ini` y se exponen en el launcher como `PS3_GRADE` y
+  `PS3_LOD_BIAS`. El grading se aplica una sola vez, en el draw final; los pases
+  intermedios de RCAS y del blend 720p lo desactivan. `off` no altera los píxeles.
+- Supersampling de superficies de escena (fase C): **probado y descartado**. El
+  renderer activo de este título es `rsx_d3d12_backend.c`; `rsx_live_draw.c`
+  —el que tiene el escalado `aa_sx/aa_sy` y el box-downsample por superficie— es
+  opt-in (`RSX_LIVE_DRAW`) y no se usa aquí. La sonda C0 en `rsx_live_draw.c` no
+  emitió ninguna fila en la ruta `battle4p`, mientras el log mostraba
+  `[PERF] ... draws 1769` del backend. Escalar allí las superficies exigiría
+  multiplicar el render interno y todos los RT de postproceso del backend, un
+  cambio distinto y sin la cobertura de la sonda; se deja fuera.
+
 
 ## 8. Diagnóstico y validación para agentes
 

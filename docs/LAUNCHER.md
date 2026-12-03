@@ -16,7 +16,8 @@ Windows: no abre consola. La barra de título del juego muestra sólo
 El instalador está documentado en [INSTALLER.md](INSTALLER.md).
 
 - Izquierda: salida 720p/1080p/1440p/2160p/automática/monitor (1080p sin bordes
-  predeterminado en el monitor principal para nuevas instalaciones); anisotropía 1–16×. Los selectores
+  predeterminado en el monitor principal para nuevas instalaciones); anisotropía 1–16×,
+  sesgo LOD (0 a -1) y color (Original/Vivo/Anime). Los selectores
   de FSR y nitidez se eliminaron de la interfaz (FSR1 y nitidez RCAS 0.6 funcionan automáticamente al superar 720p).
   El límite de FPS es fijo a 30 con pacing uniforme y no se expone en la interfaz.
 - Derecha: idioma, mando concreto, sensibilidad de giroscopio/Sixaxis,
