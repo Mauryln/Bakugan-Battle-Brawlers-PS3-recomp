@@ -1,7 +1,7 @@
 Bakugan: Battle Brawlers (BLES00758) - Port nativo para Windows x64
 ====================================================================
 
-Versión 1.5.1 - Windows x64
+Versión 1.5.1.1 - Windows x64
 
 QUÉ ES
 ------
@@ -82,6 +82,8 @@ ESTADO Y LÍMITES
   envía el log indicado arriba.
 - Probado con DualShock 4, Nintendo Switch Pro Controller y teclado/ratón;
   otros mandos compatibles con SDL3 o XInput siguen el mismo puente multipuerto.
+- Los trofeos se guardan en `%LOCALAPPDATA%\BakuganRecomp\trophies\NPWR00874.json`
+  y se sincronizan con RecompLauncher.
 - El sistema de guardado funciona, pero quedan casos límite por validar.
 - No hay actualizador automático.
 

@@ -5,7 +5,7 @@
 <p><strong>El lanzamiento original de PlayStation 3 (<code>BLES00758</code>), recompilado estáticamente a un ejecutable nativo de Windows x64 — ejecución 100 % nativa sin emuladores.</strong></p>
 
 <p>
-<a href="https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/latest"><img src="https://img.shields.io/badge/release-v1.5.1-blue.svg?style=flat-square" alt="Lanzamiento: v1.5.1"></a>
+<a href="https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/latest"><img src="https://img.shields.io/badge/release-v1.5.1.1-blue.svg?style=flat-square" alt="Lanzamiento: v1.5.1.1"></a>
 <img src="https://img.shields.io/badge/plataforma-Windows%20x64-0078D6?style=flat-square" alt="Plataforma: Windows x64">
 <img src="https://img.shields.io/badge/gr%C3%A1ficos-Direct3D%2012-107C10?style=flat-square" alt="Gráficos: Direct3D 12">
 <img src="https://img.shields.io/badge/t%C3%ADtulo-BLES00758%20(Europa)-c0392b?style=flat-square" alt="Título: BLES00758 (Europa)">
@@ -56,12 +56,21 @@ El juego es **completamente jugable de principio a fin**: modo historia, tutoria
 
 ## Novedades y Correcciones (v1.5.1)
 
-[Notas de la v1.5.1](docs/RELEASE_1.5.1.md) · [v1.4.0](docs/RELEASE_1.4.0.md) · [v1.3.6](docs/RELEASE_1.3.6.md) · [v1.3.5](docs/RELEASE_1.3.5.md) · [v1.3.0](docs/RELEASE_1.3.0.md)
+[Notas de la v1.5.1](docs/RELEASE_1.5.1.md) · [Notas del hotfix v1.5.1.1](docs/RELEASE_1.5.1.1.md) · [v1.4.0](docs/RELEASE_1.4.0.md) · [v1.3.6](docs/RELEASE_1.3.6.md) · [v1.3.5](docs/RELEASE_1.3.5.md) · [v1.3.0](docs/RELEASE_1.3.0.md)
 
 Esta versión reúne todo lo preparado para la 1.5.0 (que no llegó a publicarse) y el hotfix de mandos.
 
+#### Hotfix v1.5.1.1
+
+- **Recomp Store y protección de partidas.** Añadido el ajuste de teclado y ratón como control en `recomplauncher.json`, retirado el interruptor de *Hidden Bakugan* (siempre activo en runtime para evitar corrupción de partidas) y habilitado el soporte de trofeos/logros (`NPWR00874.json`).
+- **Controles de teclado y launcher.** Corregido el orden de `1` (anterior/izquierda) y `2` (siguiente/derecha) junto con sus texturas de prompts, bloqueado el remapeo de teclado cuando el modo PC está desactivado, y añadida migración única (`keymap_version = 2`) para limpiar configuraciones previas sin perder el resto de ajustes.
+- **Minijuego de agitar (Shake Battle).** Corregido el fallo de `R3` y añadido agitado 3D (incluyendo eje Z para nivel 3) al mover la palanca derecha o el ratón, manteniendo intactos el giroscopio real y la dirección suave del Bakugan.
+- **Overlay de partidas guardadas.** Mejoras visuales de cabecera, tarjetas multi-slot/idioma, botones centrados y barra de ayuda.
+
+#### v1.5.1
+
 - **Teclado y ratón nativos.** Activa **Usar teclado y ratón como control** en `BakuganLauncher.exe` para tener el esquema completo de PC. La ruta de puntero del modo Wii del propio juego controla a J1 en menús, avisos y minijuegos, y el cursor de Windows vuelve fuera del área de juego.
-- **Bakugan restaurados.** Manion, Ravenoid, Warius y Terrorclaw Ventus vuelven a la tienda con sus modelos, animaciones, audio y precios balanceados. Las partidas existentes siguen funcionando y el set completo se puede desactivar para jugar con la tienda original de PS3.
+- **Bakugan restaurados.** Manion, Ravenoid, Warius y Terrorclaw Ventus vuelven a la tienda con sus modelos, animaciones, audio y precios balanceados. Las partidas existentes siguen funcionando y las filas restauradas quedan siempre activas.
 - **Render de batalla en DirectX 12.** El dibujo indexado real con staging compacto recorta el tráfico de vértices e índices ~79 % en batallas de cuatro jugadores, los búferes reservados al arrancar eliminan el crecimiento a mitad de combate, y la biblioteca PSO persistente junto con la presentación asíncrona reducen los tirones por compilación y por VSync.
 - **Iconos de botones dinámicos.** El modo Auto sigue al dispositivo del jugador que recibe el aviso: J1/J2 en cartas de inicio, cartas de habilidades, pantalla de preparación y duelos de sincronización.
 - **Hotfix de mandos.** El Sixaxis y la vibración de SDL3 vuelven a funcionar; los mandos compatibles vibran con el nivel que pide el juego.
@@ -83,7 +92,7 @@ No es un remapeo de teclas a botones. El port reutiliza la ruta de puntero del m
 | `Espacio` | R2 (mantener para cargar, soltar para disparar) |
 | `Enter` / `Backspace` | Start / Select |
 | `Q` / `E` | Cuadrado / Triángulo |
-| `1` / `2` / `3` | R1 / L1 / L2 |
+| `1` / `2` / `3` | L1 (anterior) / R1 (siguiente) / L2 |
 | Rueda del ratón | L3 |
 
 El mapa editable sigue disponible con **PcControls** desactivado. Consulta [Controles de PC y gestión del cursor](docs/PC_CONTROLS.md).
@@ -99,14 +108,14 @@ La versión retail de PS3 incluye los datos completos de Manion, Ravenoid, Wariu
 | **Warius** | Pyrus, Aquos, Darkus | 5.000 P |
 | **Terrorclaw** | Ventus | 12.000 P |
 
-Conservan modelos, animaciones y audio; las variantes de elemento reutilizan el modelo de la especie con texturas recoloreadas. Las partidas de versiones anteriores funcionan tal cual. Desactiva **Bakugan ocultos** en el launcher o pon `[Player] unlock_hidden_bakugan=off` en `player.ini` para jugar con la tienda original de PS3.
+Conservan modelos, animaciones y audio; las variantes de elemento reutilizan el modelo de la especie con texturas recoloreadas. Las partidas de versiones anteriores funcionan tal cual. Las filas restauradas quedan siempre activas y ya no tocan los datos de guardado.
 
-| Manion Subterra | Ravenoid Ventus | Warius Pyrus |
-| --- | --- | --- |
-| ![Manion Subterra](docs/images/v1.5.1/shop-manion-subterra.webp) | ![Ravenoid Ventus](docs/images/v1.5.1/shop-ravenoid-ventus.webp) | ![Warius Pyrus](docs/images/v1.5.1/shop-warius-pyrus.webp) |
+| Manion Subterra | Ravenoid Ventus | Warius Pyrus | Terrorclaw Ventus |
+| --- | --- | --- | --- |
+| ![Manion Subterra](docs/images/v1.5.1/shop-manion-subterra.webp) | ![Ravenoid Ventus](docs/images/v1.5.1/shop-ravenoid-ventus.webp) | ![Warius Pyrus](docs/images/v1.5.1/shop-warius-pyrus.webp) | ![Terrorclaw Ventus](docs/images/v1.5.1/shop-terrorclaw-ventus.webp) |
 
 <details>
-<summary>Más variantes de la tienda y Terrorclaw Ventus</summary>
+<summary>Ver todas las variantes de atributos / View all attribute variants</summary>
 
 | Manion Aquos | Manion Darkus | Manion Haos |
 | --- | --- | --- |
@@ -116,9 +125,9 @@ Conservan modelos, animaciones y audio; las variantes de elemento reutilizan el 
 | --- | --- | --- |
 | ![Manion Ventus](docs/images/v1.5.1/shop-manion-ventus.webp) | ![Ravenoid Haos](docs/images/v1.5.1/shop-ravenoid-haos.webp) | ![Ravenoid Pyrus](docs/images/v1.5.1/shop-ravenoid-pyrus.webp) |
 
-| Warius Aquos | Warius Darkus | Terrorclaw Ventus |
-| --- | --- | --- |
-| ![Warius Aquos](docs/images/v1.5.1/shop-warius-aquos.webp) | ![Warius Darkus](docs/images/v1.5.1/shop-warius-darkus.webp) | ![Terrorclaw Ventus](docs/images/v1.5.1/shop-terrorclaw-ventus.webp) |
+| Warius Aquos | Warius Darkus |
+| --- | --- |
+| ![Warius Aquos](docs/images/v1.5.1/shop-warius-aquos.webp) | ![Warius Darkus](docs/images/v1.5.1/shop-warius-darkus.webp) |
 
 </details>
 
@@ -182,19 +191,19 @@ Medido con el banco de batalla 4P (`diagnostics/battle4p-bench`, misma ruta grab
 - **Endurecimiento del instalador.** El desinstalador rechaza rutas e hijos que resuelven a través de reparse points o junctions antes de borrar nada.
 - **Documentación.** Ambos README incluyen 17 capturas WebP de la tienda restaurada y los avisos dinámicos.
 
-### Verificación de la v1.5.1 en VirusTotal
+### Verificación de la v1.5.1.1 en VirusTotal
 
 Los cinco artefactos de la release no presentan detecciones.
 
 | Archivo | SHA-256 | VirusTotal |
 | --- | --- | --- |
-| `BakuganRecomp.exe` | `d0c7382a539e28c126fdca7016c51b9604dde2aa7f63f04a8a67dd8d6833adf2` | [0/68](https://www.virustotal.com/gui/file/d0c7382a539e28c126fdca7016c51b9604dde2aa7f63f04a8a67dd8d6833adf2) |
-| `BakuganLauncher.exe` | `b822d0d10b1022a302950b73ced82ea6da48027022eb54b8692af942c65e3d7b` | [0/69](https://www.virustotal.com/gui/file/b822d0d10b1022a302950b73ced82ea6da48027022eb54b8692af942c65e3d7b) |
+| `BakuganRecomp.exe` | `0b8d381733cf2acb6220bf7123e90453ddf65f244d7a7e5d6d3f8ff80be0889e` | [0/68](https://www.virustotal.com/gui/file/0b8d381733cf2acb6220bf7123e90453ddf65f244d7a7e5d6d3f8ff80be0889e) |
+| `BakuganLauncher.exe` | `5ed37776a723ef8710d6e885f2c3caadff251f90edd130a6757d9be6be085611` | [0/69](https://www.virustotal.com/gui/file/5ed37776a723ef8710d6e885f2c3caadff251f90edd130a6757d9be6be085611) |
 | `BakuganSetup.exe` | `0eb26040d071fa02a764eac31762fbb1343e5424b50010f927275da1c6bdfc9b` | [0/69](https://www.virustotal.com/gui/file/0eb26040d071fa02a764eac31762fbb1343e5424b50010f927275da1c6bdfc9b) |
 | `Uninstall.exe` | `d55960377cdd7f57ee6187f6c30ebb503ea1d4412b705e23d82812072d0070a0` | [0/69](https://www.virustotal.com/gui/file/d55960377cdd7f57ee6187f6c30ebb503ea1d4412b705e23d82812072d0070a0) |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.1-win64.zip` | `258f7c2f28f864649b4eee5cc0f5fb7094174541f2d9a723a96ea518618bef4b` | [0/67](https://www.virustotal.com/gui/file/258f7c2f28f864649b4eee5cc0f5fb7094174541f2d9a723a96ea518618bef4b) |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.1.1-win64.zip` | `1be8387531fa7bba8143ed42c68f8a0a2374ae43c3670b5bfe122162f7ae8321` | [0/67](https://www.virustotal.com/gui/file/1be8387531fa7bba8143ed42c68f8a0a2374ae43c3670b5bfe122162f7ae8321) |
 
-Las siguientes capacidades vienen de versiones anteriores y siguen activas en la v1.5.1.
+Las siguientes capacidades vienen de versiones anteriores y siguen activas en la v1.5.1.1.
 
 ### Rendimiento D3D12 y Gráficos
 - **AMD FSR 3.1 Frame Generation (Optical Flow)**: Interpolación de 30 FPS nativos hasta ~60 FPS presentados en arenas compatibles con **separación de HUD (`hudless`)**, manteniendo menús, cartas e interfaz nítidos y sin artefactos.
@@ -213,7 +222,7 @@ Las siguientes capacidades vienen de versiones anteriores y siguen activas en la
 
 ### Sixaxis, Launcher e Instalador
 - **Sixaxis y Controles Analógicos Refinados**: Emulación Sixaxis suavizada con **filtro EMA independiente de FPS**, zona muerta radial 2D, soporte calibrado para mandos con giroscopio real sin doble inclinación, **modo Híbrido** (corrige con el stick derecho incluso inclinando el mando), perfil **Estándar** por defecto y respuesta progresiva del stick izquierdo en diagonales.
-- **Nuevo Launcher Oscuro Estilo Pyrus**: Interfaz bilingüe renovada (`BakuganLauncher.exe`) con mapa interactivo del mando (`assets/launcher/Control.png`), vibración SDL3 y selector de iconos de botones (`assets/button_prompts/`), el interruptor **Bakugan ocultos**, la opción de **teclado y ratón** nativos, persistencia fiel de `player.ini`, gestión inteligente de visibilidad/captura del cursor y diálogo de confirmación de salida con **`Esc`** (solo en el launcher).
+- **Nuevo Launcher Oscuro Estilo Pyrus**: Interfaz bilingüe renovada (`BakuganLauncher.exe`) con mapa interactivo del mando (`assets/launcher/Control.png`), vibración SDL3 y selector de iconos de botones (`assets/button_prompts/`), la opción de **teclado y ratón** nativos, persistencia fiel de `player.ini`, gestión inteligente de visibilidad/captura del cursor y diálogo de confirmación de salida con **`Esc`** (solo en el launcher).
 - **Runtime Autocontenido e Instalador**: `BakuganRecomp.exe` usa el runtime dinámico de MSVC (`/MD`) con las DLLs oficiales **firmadas por Microsoft** incluidas (sin necesidad de instalar VC++ Redistributable aparte); `BakuganLauncher.exe` se compila con runtime estático (`/MT`) y no tiene dependencia de VC++. AMD FidelityFX FSR 3.1 va en DLLs dedicadas. `BakuganSetup.exe` usa APIs nativas Win32 (`virtdisk.dll` / `IShellLinkW`), admite imágenes `.iso` y carpetas `PS3_GAME`, extrae SELF nativamente en C# mediante `SelfExtract` (con cero binarios de emuladores ni en el instalador ni en la carpeta final y respaldo silencioso `--eboot` por CLI) y protege partidas y `player.ini`.
 
 ---
@@ -249,21 +258,21 @@ Debes proporcionar tu propia copia legal del disco europeo en formato **archivo 
 ## Instalación y Cómo Jugar
 
 ### Instalación Nueva
-1. Descarga el paquete completo de la versión **`Bakugan-Battle-Brawlers-Recomp-1.5.1-win64.zip`** desde la sección de [Último Lanzamiento](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/latest).
+1. Descarga el paquete completo de la versión **`Bakugan-Battle-Brawlers-Recomp-1.5.1.1-win64.zip`** desde la sección de [Último Lanzamiento](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/latest).
 2. Descomprime completamente el archivo ZIP en la carpeta que prefieras (mantén `payload` junto a `BakuganSetup.exe`).
 3. Ejecuta **`BakuganSetup.exe`** desde la carpeta descomprimida.
 4. Selecciona tu **archivo ISO europeo (`BLES00758`)** o carpeta **`PS3_GAME`** extraída (mediante **ISO...** o **Carpeta...**).
 5. Elige la carpeta de destino y accesos directos (Escritorio / Menú Inicio), y pulsa en **Instalar / Actualizar**. `BakuganSetup.exe` copia los datos del juego y extrae `EBOOT.elf` nativamente con `SelfExtract` (sin binarios de emulador).
 6. Abre el juego desde el acceso directo o ejecutando **`BakuganLauncher.exe`**, configura gráficos y controles, y pulsa **Jugar**.
 
-### Actualizar desde una Versión Anterior (v1.2.0 – v1.4.0)
+### Actualizar desde una Versión Anterior (v1.2.0 - v1.5.1)
 1. Cierra el juego y `BakuganLauncher.exe`.
 2. Descomprime el ZIP y ejecuta **`BakuganSetup.exe`**.
 3. Selecciona la carpeta donde ya lo tienes instalado y **deja el campo de ISO/carpeta en blanco**. El instalador actualizará los binarios y recursos del launcher reutilizando los datos del juego y conservando tus partidas guardadas y `player.ini`.
 
 ### Linux (AppImage) — aplazada
 
-El AppImage de Linux **no forma parte de la v1.5.1**. Se publicará en una release posterior mientras se resuelven los problemas de empaquetado pendientes. Esta release es para Windows x64; las instrucciones de Linux de versiones anteriores quedan solo como referencia.
+El AppImage de Linux **no forma parte de la v1.5.1.1**. Se publicará en una release posterior mientras se resuelven los problemas de empaquetado pendientes. Esta release es para Windows x64; las instrucciones de Linux de versiones anteriores quedan solo como referencia.
 
 ---
 
@@ -284,14 +293,14 @@ El puente de entrada admite hasta **7 puertos simultáneos** combinando Teclado,
 | **Cruz (✕)** | `X` *(o Clic Izquierdo del Ratón)* | Confirmar / Saltar / Acción principal |
 | **Círculo (○)** | `C` | Cancelar / Retroceder |
 | **Cuadrado (□)** | `Z` | Ataque / Carta de habilidad |
-| **Triángulo (△)** | `S` | Especial / Carta de inicio |
+| **Triángulo (△)** | `T` | Especial / Carta de inicio |
 | **Cruceta y Stick Izquierdo** | Teclas de flecha (`↑`, `↓`, `←`, `→`) | Navegación / Movimiento / Puntería |
 | **Stick Derecho** | `I` (arriba), `J` (izquierda), `K` (abajo), `L` (derecha) | Cámara / Inclinación Sixaxis |
 | **Impulso Sixaxis** | `F` | Impulso de lanzamiento Sixaxis |
 | **Start** | `P` | Menú de pausa / opciones |
 | **Select** | `Tab` | Estado / Mapa / Detalles |
-| **L1 / R1** | `Q` / `E` | Cambiar cartas / Zoom de cámara |
-| **L2 / R2** | `1` / `2` | Acciones secundarias / Vista previa |
+| **L1 / R1** | `1` / `2` | Cambiar cartas / Zoom de cámara |
+| **L2 / R2** | `Q` / `E` | Acciones secundarias / Vista previa |
 | **L3 / R3** | `3` / `R` | Pulsación de sticks |
 | **Conducción Sixaxis** | **Movimiento del Ratón** / Stick Derecho / Giroscopio | Guiar la esfera Bakugan en la arena |
 | **Cambio de Pantalla** | `F11` | Alternar al instante Ventana ↔ Sin bordes |

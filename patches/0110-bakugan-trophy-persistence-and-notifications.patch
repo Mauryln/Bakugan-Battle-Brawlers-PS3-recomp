@@ -1,0 +1,537 @@
+diff --git a/libs/network/sceNpTrophy.c b/libs/network/sceNpTrophy.c
+index d956e6d..ffba19c 100644
+--- a/libs/network/sceNpTrophy.c
++++ b/libs/network/sceNpTrophy.c
+@@ -11,6 +11,7 @@
+ #include "sceNpTrophy.h"
+ #include "../system/cellSysutil.h"
+ #include "ps3emu/guest_call.h"
++#include <errno.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -25,9 +26,12 @@
+ #ifdef _WIN32
+ #include <direct.h>
+ #include <io.h>
++#include <windows.h>
+ #define mkdir_p(path) _mkdir(path)
+ #define PATH_SEP '\\'
+ #else
++#include <fcntl.h>
++#include <sys/file.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
+ #define mkdir_p(path) mkdir(path, 0755)
+@@ -39,8 +43,22 @@
+  * -----------------------------------------------------------------------*/
+ 
+ static int s_trophy_initialized = 0;
+-static char s_storage_path[512] = "gamedata/trophies";
++enum { TROPHY_PATH_SIZE = 1200 };
++static char s_storage_path[TROPHY_PATH_SIZE - 32] = "gamedata/trophies";
+ static int  s_storage_path_set = 0;
++static const char* s_configured_comm_id;
++static const u8* s_configured_grades;
++static u32 s_configured_count;
++static ps3_trophy_unlock_fn s_on_unlock;
++
++void ps3_trophy_configure_set(const char* comm_id, const u8* grades, u32 count,
++                             ps3_trophy_unlock_fn on_unlock)
++{
++    s_configured_comm_id = comm_id;
++    s_configured_grades = grades;
++    s_configured_count = count <= SCE_NP_TROPHY_MAX_NUM_TROPHIES ? count : 0;
++    s_on_unlock = on_unlock;
++}
+ 
+ /* $PS3_GAMEDATA_ROOT (see cellSaveData.c) moves the default next to the saves;
+  * an explicit sceNpTrophySetStoragePath still wins. */
+@@ -62,6 +80,7 @@ typedef struct {
+     u8                       unlocked[SCE_NP_TROPHY_MAX_NUM_TROPHIES];
+     u64                      unlock_time[SCE_NP_TROPHY_MAX_NUM_TROPHIES];
+     u32                      total_trophies;
++    const u8*                grades;
+ } TrophyContext;
+ 
+ typedef struct {
+@@ -78,7 +97,7 @@ static TrophyHandle  s_handles[SCE_NP_TROPHY_MAX_HANDLES + 1];
+ 
+ static void trophy_ensure_dir(void)
+ {
+-    char tmp[512];
++    char tmp[sizeof(s_storage_path)];
+     char* p;
+ 
+     trophy_adopt_gamedata_root();
+@@ -100,24 +119,64 @@ static void trophy_get_filepath(const SceNpCommunicationId* commId,
+                                  char* buf, size_t bufsize)
+ {
+     trophy_adopt_gamedata_root();
+-    snprintf(buf, bufsize, "%s/%s.json", s_storage_path, commId->data);
++    snprintf(buf, bufsize, "%s/%.*s.json", s_storage_path,
++             SCE_NP_COMMUNICATION_ID_MAX_LENGTH, commId->data);
+ }
+ 
+-static void trophy_save(TrophyContext* ctx)
++/* Lock a separate file because the JSON itself is replaced on each unlock. */
++#ifdef _WIN32
++typedef HANDLE TrophyFileLock;
++#define TROPHY_LOCK_INVALID INVALID_HANDLE_VALUE
++#else
++typedef int TrophyFileLock;
++#define TROPHY_LOCK_INVALID (-1)
++#endif
++
++static TrophyFileLock trophy_lock_file(const char* filepath)
+ {
+-    char filepath[1024];
+-    FILE* fp;
+-    int first = 1;
++    char path[TROPHY_PATH_SIZE];
++    snprintf(path, sizeof(path), "%s.lock", filepath);
++#ifdef _WIN32
++    HANDLE file = CreateFileA(path, GENERIC_READ | GENERIC_WRITE,
++                              FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
++                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
++    if (file == INVALID_HANDLE_VALUE)
++        return file;
++    OVERLAPPED lock = {0};
++    if (LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &lock))
++        return file;
++    CloseHandle(file);
++#else
++    int file = open(path, O_CREAT | O_RDWR, 0600);
++    if (file < 0)
++        return file;
++    if (flock(file, LOCK_EX) == 0)
++        return file;
++    close(file);
++#endif
++    return TROPHY_LOCK_INVALID;
++}
+ 
+-    trophy_ensure_dir();
+-    trophy_get_filepath(&ctx->commId, filepath, sizeof(filepath));
++static void trophy_unlock_file(TrophyFileLock file)
++{
++#ifdef _WIN32
++    OVERLAPPED lock = {0};
++    UnlockFileEx(file, 0, 1, 0, &lock);
++    CloseHandle(file);
++#else
++    close(file);
++#endif
++}
+ 
+-    fp = fopen(filepath, "w");
+-    if (!fp) {
+-        printf("[sceNpTrophy] WARNING: Could not save trophies to %s\n",
+-               filepath);
+-        return;
+-    }
++static int trophy_save(const TrophyContext* ctx, const char* filepath)
++{
++    char temp[TROPHY_PATH_SIZE];
++    int first = 1;
++
++    snprintf(temp, sizeof(temp), "%s.tmp", filepath);
++    FILE* fp = fopen(temp, "wb");
++    if (!fp)
++        return 0;
+ 
+     fprintf(fp, "{\n  \"trophies\": [");
+     for (u32 i = 0; i < ctx->total_trophies; i++) {
+@@ -129,20 +188,31 @@ static void trophy_save(TrophyContext* ctx)
+         }
+     }
+     fprintf(fp, "\n  ]\n}\n");
+-    fclose(fp);
++    int written = !ferror(fp) && fflush(fp) == 0;
++#ifdef _WIN32
++    if (written) written = _commit(_fileno(fp)) == 0;
++#else
++    if (written) written = fsync(fileno(fp)) == 0;
++#endif
++    if (fclose(fp) != 0)
++        written = 0;
++#ifdef _WIN32
++    if (written && MoveFileExA(temp, filepath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
++#else
++    if (written && rename(temp, filepath) == 0)
++#endif
++        return 1;
++    remove(temp);
++    return 0;
+ }
+ 
+-static void trophy_load(TrophyContext* ctx)
++static int trophy_load(TrophyContext* ctx, const char* filepath)
+ {
+-    char filepath[1024];
+-    FILE* fp;
+     char line[256];
+ 
+-    trophy_get_filepath(&ctx->commId, filepath, sizeof(filepath));
+-
+-    fp = fopen(filepath, "r");
++    FILE* fp = fopen(filepath, "r");
+     if (!fp)
+-        return; /* no saved data, all locked */
++        return errno == ENOENT; /* no saved data, all locked */
+ 
+     /*
+      * Simple JSON parser -- look for "id": N and "timestamp": T patterns.
+@@ -166,9 +236,9 @@ static void trophy_load(TrophyContext* ctx)
+             }
+         }
+     }
++    const int ok = !ferror(fp);
+     fclose(fp);
+-
+-    printf("[sceNpTrophy] Loaded trophy data from %s\n", filepath);
++    return ok;
+ }
+ 
+ static u32 trophy_count_unlocked(TrophyContext* ctx)
+@@ -215,12 +285,6 @@ s32 sceNpTrophyTerm(void)
+     if (!s_trophy_initialized)
+         return SCE_NP_TROPHY_ERROR_NOT_INITIALIZED;
+ 
+-    /* Save all registered contexts */
+-    for (int i = 1; i <= SCE_NP_TROPHY_MAX_CONTEXTS; i++) {
+-        if (s_contexts[i].in_use && s_contexts[i].registered)
+-            trophy_save(&s_contexts[i]);
+-    }
+-
+     memset(s_contexts, 0, sizeof(s_contexts));
+     memset(s_handles, 0, sizeof(s_handles));
+     s_trophy_initialized = 0;
+@@ -240,6 +304,11 @@ s32 sceNpTrophyCreateContext(SceNpTrophyContext* context,
+     if (!context || !commId)
+         return SCE_NP_TROPHY_ERROR_INVALID_ARGUMENT;
+     const SceNpCommunicationId* commId_h = GUEST_PTR(commId, const SceNpCommunicationId*);
++    for (size_t i = 0; i < sizeof(commId_h->data); ++i) {
++        const char c = commId_h->data[i];
++        if ((c < 'A' || c > 'Z') && (c < '0' || c > '9'))
++            return SCE_NP_TROPHY_ERROR_INVALID_ARGUMENT;
++    }
+ 
+     for (s32 i = 1; i <= SCE_NP_TROPHY_MAX_CONTEXTS; i++) {
+         if (!s_contexts[i].in_use) {
+@@ -247,9 +316,14 @@ s32 sceNpTrophyCreateContext(SceNpTrophyContext* context,
+             s_contexts[i].in_use = 1;
+             s_contexts[i].commId = *commId_h;
+             s_contexts[i].total_trophies = SCE_NP_TROPHY_MAX_NUM_TROPHIES;
++            if (s_configured_count && s_configured_comm_id && s_configured_grades &&
++                strncmp(commId_h->data, s_configured_comm_id, sizeof(commId_h->data)) == 0) {
++                s_contexts[i].grades = s_configured_grades;
++                s_contexts[i].total_trophies = s_configured_count;
++            }
+             vm_write32(GUEST_EA(context), (u32)i);
+-            printf("[sceNpTrophy] CreateContext(commId=\"%s\") -> ctx=%d\n",
+-                   commId_h->data, i);
++            printf("[sceNpTrophy] CreateContext(commId=\"%.*s\") -> ctx=%d\n",
++                   SCE_NP_COMMUNICATION_ID_MAX_LENGTH, commId_h->data, i);
+             return CELL_OK;
+         }
+     }
+@@ -266,9 +340,6 @@ s32 sceNpTrophyDestroyContext(SceNpTrophyContext context)
+         !s_contexts[context].in_use)
+         return SCE_NP_TROPHY_ERROR_INVALID_CONTEXT;
+ 
+-    if (s_contexts[context].registered)
+-        trophy_save(&s_contexts[context]);
+-
+     s_contexts[context].in_use = 0;
+     printf("[sceNpTrophy] DestroyContext(ctx=%d)\n", context);
+     return CELL_OK;
+@@ -334,8 +405,12 @@ s32 sceNpTrophyRegisterContext(SceNpTrophyContext context,
+     if (!g_ps3_guest_caller) return SCE_NP_TROPHY_ERROR_UNKNOWN;
+ 
+     /* Load any previously saved trophy data */
+-    trophy_load(&s_contexts[context]);
+-    s_contexts[context].registered = 1;
++    TrophyContext* ctx = &s_contexts[context];
++    char filepath[TROPHY_PATH_SIZE];
++    trophy_get_filepath(&ctx->commId, filepath, sizeof(filepath));
++    if (!trophy_load(ctx, filepath))
++        fprintf(stderr, "[sceNpTrophy] Could not read %s\n", filepath);
++    ctx->registered = 1;
+ 
+     printf("[sceNpTrophy] RegisterContext(ctx=%d, handle=%d, statusCb=0x%08X, "
+            "arg=0x%08X) -> loaded saved data\n", context, handle, statusCb, arg);
+@@ -355,6 +430,9 @@ s32 sceNpTrophyRegisterContext(SceNpTrophyContext context,
+         s_contexts[context].registered = 0;
+         return SCE_NP_TROPHY_ERROR_OUT_OF_MEMORY;
+     }
++    if (ctx->grades && s_on_unlock)
++        for (u32 i = 0; i < ctx->total_trophies; ++i)
++            if (ctx->unlocked[i]) s_on_unlock(i, 1);
+ 
+     return CELL_OK;
+ }
+@@ -407,13 +485,23 @@ s32 sceNpTrophyGetGameInfo(SceNpTrophyContext context,
+     details = GUEST_PTR(details, SceNpTrophyGameDetails*);
+     data = GUEST_PTR(data, SceNpTrophyGameData*);
+ 
++    const TrophyContext* ctx = &s_contexts[context];
++    u32 totals[5] = {0, 1, 2, 8, 21};
++    u32 unlocked[5] = {0};
++    if (ctx->grades)
++        memset(totals, 0, sizeof(totals));
++    for (u32 i = 0; i < ctx->total_trophies; ++i) {
++        u8 grade = ctx->grades ? ctx->grades[i] : SCE_NP_TROPHY_GRADE_BRONZE;
++        if (ctx->grades) ++totals[grade];
++        if (ctx->unlocked[i]) ++unlocked[grade];
++    }
+     if (details) {
+         memset(details, 0, sizeof(SceNpTrophyGameDetails));
+-        details->numTrophies = 32; /* default trophy set */
+-        details->numPlatinum = 1;
+-        details->numGold     = 2;
+-        details->numSilver   = 8;
+-        details->numBronze   = 21;
++        details->numTrophies = ps3_bswap32(ctx->grades ? ctx->total_trophies : 32);
++        details->numPlatinum = ps3_bswap32(totals[SCE_NP_TROPHY_GRADE_PLATINUM]);
++        details->numGold     = ps3_bswap32(totals[SCE_NP_TROPHY_GRADE_GOLD]);
++        details->numSilver   = ps3_bswap32(totals[SCE_NP_TROPHY_GRADE_SILVER]);
++        details->numBronze   = ps3_bswap32(totals[SCE_NP_TROPHY_GRADE_BRONZE]);
+         strncpy(details->title, "PS3 Game",
+                 SCE_NP_TROPHY_GAME_TITLE_MAX_SIZE - 1);
+         strncpy(details->description, "Trophy set",
+@@ -422,13 +510,11 @@ s32 sceNpTrophyGetGameInfo(SceNpTrophyContext context,
+ 
+     if (data) {
+         memset(data, 0, sizeof(SceNpTrophyGameData));
+-        data->unlockedTrophies = trophy_count_unlocked(&s_contexts[context]);
+-        /* Count by grade would require per-trophy grade data;
+-         * return conservative estimates */
+-        data->unlockedPlatinum = 0;
+-        data->unlockedGold     = 0;
+-        data->unlockedSilver   = 0;
+-        data->unlockedBronze   = data->unlockedTrophies;
++        data->unlockedTrophies = ps3_bswap32(trophy_count_unlocked(ctx));
++        data->unlockedPlatinum = ps3_bswap32(unlocked[SCE_NP_TROPHY_GRADE_PLATINUM]);
++        data->unlockedGold     = ps3_bswap32(unlocked[SCE_NP_TROPHY_GRADE_GOLD]);
++        data->unlockedSilver   = ps3_bswap32(unlocked[SCE_NP_TROPHY_GRADE_SILVER]);
++        data->unlockedBronze   = ps3_bswap32(unlocked[SCE_NP_TROPHY_GRADE_BRONZE]);
+     }
+ 
+     printf("[sceNpTrophy] GetGameInfo(ctx=%d)\n", context);
+@@ -460,8 +546,9 @@ s32 sceNpTrophyGetTrophyInfo(SceNpTrophyContext context,
+ 
+     if (details) {
+         memset(details, 0, sizeof(SceNpTrophyDetails));
+-        details->trophyId = (u32)trophyId;
+-        details->trophyGrade = SCE_NP_TROPHY_GRADE_BRONZE;
++        details->trophyId = ps3_bswap32((u32)trophyId);
++        const u8* grades = s_contexts[context].grades;
++        details->trophyGrade = ps3_bswap32(grades ? grades[trophyId] : SCE_NP_TROPHY_GRADE_BRONZE);
+         snprintf(details->name, SCE_NP_TROPHY_NAME_MAX_SIZE,
+                  "Trophy %d", trophyId);
+         snprintf(details->description, SCE_NP_TROPHY_DESC_MAX_SIZE,
+@@ -471,9 +558,11 @@ s32 sceNpTrophyGetTrophyInfo(SceNpTrophyContext context,
+ 
+     if (data) {
+         memset(data, 0, sizeof(SceNpTrophyData));
+-        data->trophyId = (u32)trophyId;
++        data->trophyId = ps3_bswap32((u32)trophyId);
+         data->unlocked = s_contexts[context].unlocked[trophyId];
+-        data->timestamp = s_contexts[context].unlock_time[trophyId];
++        const u64 unix_seconds = s_contexts[context].unlock_time[trophyId];
++        if (data->unlocked && unix_seconds)
++            data->timestamp = ps3_bswap64(62135596800000000ULL + unix_seconds * 1000000ULL);
+     }
+ 
+     return CELL_OK;
+@@ -484,8 +573,6 @@ s32 sceNpTrophyUnlockTrophy(SceNpTrophyContext context,
+                             SceNpTrophyId trophyId,
+                             SceNpTrophyId* platinumId)
+ {
+-    (void)handle;
+-
+     if (!s_trophy_initialized)
+         return SCE_NP_TROPHY_ERROR_NOT_INITIALIZED;
+ 
+@@ -493,36 +580,70 @@ s32 sceNpTrophyUnlockTrophy(SceNpTrophyContext context,
+         !s_contexts[context].in_use)
+         return SCE_NP_TROPHY_ERROR_INVALID_CONTEXT;
+ 
+-    if (!s_contexts[context].registered)
++    if (handle <= 0 || handle > SCE_NP_TROPHY_MAX_HANDLES || !s_handles[handle].in_use)
++        return SCE_NP_TROPHY_ERROR_INVALID_HANDLE;
++
++    TrophyContext* ctx = &s_contexts[context];
++    if (!ctx->registered)
+         return SCE_NP_TROPHY_ERROR_CONTEXT_NOT_REGISTERED;
+ 
+-    if (trophyId < 0 || (u32)trophyId >= s_contexts[context].total_trophies)
++    if (trophyId < 0 || (u32)trophyId >= ctx->total_trophies)
+         return SCE_NP_TROPHY_ERROR_INVALID_ARGUMENT;
+ 
+-    if (s_contexts[context].unlocked[trophyId])
+-        return SCE_NP_TROPHY_ERROR_ALREADY_UNLOCKED;
+-
+-    /* Unlock the trophy */
+-    s_contexts[context].unlocked[trophyId] = 1;
+-    s_contexts[context].unlock_time[trophyId] = (u64)time(NULL);
++    if (ctx->grades && ctx->grades[trophyId] == SCE_NP_TROPHY_GRADE_PLATINUM)
++        return SCE_NP_TROPHY_ERROR_PLATINUM_CANNOT_UNLOCK;
+ 
+-    printf("************************************************************\n");
+-    printf("*  TROPHY UNLOCKED!  Trophy #%d                            \n",
+-           trophyId);
+-    printf("*  Context: %d  CommId: %s                                 \n",
+-           context, s_contexts[context].commId.data);
+-    printf("************************************************************\n");
+-
+-    /* Save immediately */
+-    trophy_save(&s_contexts[context]);
+-
+-    /* Check if all non-platinum trophies are unlocked -> platinum */
+-    if (platinumId) {
+-        vm_write32((u32)(uintptr_t)platinumId, (u32)SCE_NP_TROPHY_INVALID_TROPHY_ID);
+-        /* Simplified: don't auto-award platinum without grade info */
++    trophy_ensure_dir();
++    char filepath[TROPHY_PATH_SIZE];
++    trophy_get_filepath(&ctx->commId, filepath, sizeof(filepath));
++    TrophyFileLock lock = trophy_lock_file(filepath);
++    if (lock == TROPHY_LOCK_INVALID)
++        return SCE_NP_TROPHY_ERROR_PROCESSING;
++
++    /* Merge trophies committed by another context or another instance. */
++    TrophyContext next = *ctx;
++    s32 result = SCE_NP_TROPHY_ERROR_PROCESSING;
++    s32 platinum = SCE_NP_TROPHY_INVALID_TROPHY_ID;
++    if (trophy_load(&next, filepath)) {
++        if (next.unlocked[trophyId]) {
++            *ctx = next;
++            result = SCE_NP_TROPHY_ERROR_ALREADY_UNLOCKED;
++        } else {
++            const time_t now = time(NULL);
++            next.unlocked[trophyId] = 1;
++            next.unlock_time[trophyId] = now < 0 ? 0 : (u64)now;
++            // Configured sets have a single platinum requiring every other trophy.
++            if (next.grades && trophy_count_unlocked(&next) == next.total_trophies - 1) {
++                for (u32 i = 0; i < next.total_trophies; ++i) {
++                    if (next.grades[i] == SCE_NP_TROPHY_GRADE_PLATINUM && !next.unlocked[i]) {
++                        platinum = (s32)i;
++                        next.unlocked[i] = 1;
++                        next.unlock_time[i] = next.unlock_time[trophyId];
++                        break;
++                    }
++                }
++            }
++            if (trophy_save(&next, filepath)) {
++                *ctx = next;
++                result = CELL_OK;
++            }
++        }
+     }
+-
+-    return CELL_OK;
++    trophy_unlock_file(lock);
++
++    if (result == CELL_OK) {
++        if (platinumId)
++            vm_write32(GUEST_EA(platinumId), (u32)platinum);
++        printf("[sceNpTrophy] Unlocked trophy %d (context %d)\n", trophyId, context);
++        if (ctx->grades && s_on_unlock) {
++            s_on_unlock((u32)trophyId, 0);
++            if (platinum != SCE_NP_TROPHY_INVALID_TROPHY_ID)
++                s_on_unlock((u32)platinum, 0);
++        }
++    } else if (result != SCE_NP_TROPHY_ERROR_ALREADY_UNLOCKED) {
++        fprintf(stderr, "[sceNpTrophy] Could not save trophies to %s\n", filepath);
++    }
++    return result;
+ }
+ 
+ s32 sceNpTrophyGetTrophyUnlockState(SceNpTrophyContext context,
+diff --git a/libs/network/sceNpTrophy.h b/libs/network/sceNpTrophy.h
+index 48faefd..d901d45 100644
+--- a/libs/network/sceNpTrophy.h
++++ b/libs/network/sceNpTrophy.h
+@@ -27,8 +27,8 @@ extern "C" {
+ #define SCE_NP_TROPHY_ERROR_CONTEXT_NOT_REGISTERED  0x80551607
+ #define SCE_NP_TROPHY_ERROR_ALREADY_EXISTS          0x80551608
+ #define SCE_NP_TROPHY_ERROR_NOT_FOUND               0x80551609
+-#define SCE_NP_TROPHY_ERROR_ALREADY_UNLOCKED        0x8055160A
+-#define SCE_NP_TROPHY_ERROR_PLATINUM_CANNOT_UNLOCK  0x8055160B
++#define SCE_NP_TROPHY_ERROR_ALREADY_UNLOCKED        0x80022915
++#define SCE_NP_TROPHY_ERROR_PLATINUM_CANNOT_UNLOCK  0x80022914
+ #define SCE_NP_TROPHY_ERROR_CONTEXT_ALREADY_REG     0x8055160C
+ #define SCE_NP_TROPHY_ERROR_INSUFFICIENT_SPACE      0x8055160D
+ #define SCE_NP_TROPHY_ERROR_PROCESSING              0x8055160E
+@@ -44,7 +44,7 @@ extern "C" {
+ 
+ #define SCE_NP_TROPHY_MAX_NUM_TROPHIES      128
+ #define SCE_NP_TROPHY_NAME_MAX_SIZE         128
+-#define SCE_NP_TROPHY_DESC_MAX_SIZE         256
++#define SCE_NP_TROPHY_DESC_MAX_SIZE         1024
+ #define SCE_NP_TROPHY_GAME_TITLE_MAX_SIZE   128
+ #define SCE_NP_TROPHY_GAME_DESC_MAX_SIZE    1024
+ 
+@@ -89,6 +89,7 @@ typedef struct SceNpTrophyGameDetails {
+     u32  numBronze;
+     char title[SCE_NP_TROPHY_GAME_TITLE_MAX_SIZE];
+     char description[SCE_NP_TROPHY_GAME_DESC_MAX_SIZE];
++    u8   reserved[4];
+ } SceNpTrophyGameDetails;
+ 
+ typedef struct SceNpTrophyGameData {
+@@ -169,6 +170,11 @@ s32 sceNpTrophyGetGameProgress(SceNpTrophyContext context,
+ /* Set the trophy storage directory (defaults to "gamedata/trophies") */
+ void sceNpTrophySetStoragePath(const char* path);
+ 
++/* Host-only, before guest startup. The grade table lives for the whole run. */
++typedef void (*ps3_trophy_unlock_fn)(u32 id, int earlier);
++void ps3_trophy_configure_set(const char* comm_id, const u8* grades, u32 count,
++                             ps3_trophy_unlock_fn on_unlock);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/libs/system/cellSaveData.c b/libs/system/cellSaveData.c
+--- a/libs/system/cellSaveData.c
++++ b/libs/system/cellSaveData.c
+@@ -19,6 +19,13 @@
+ 
+ /* Defined in ppu_loader.cpp; see the note in cellFs.c. */
+ extern void ps3_guest_stamp(uint32_t ea, uint32_t n);
++
++static void (*s_on_savedata_read)(void);
++
++void ps3_savedata_set_read_callback(void (*on_read)(void))
++{
++    s_on_savedata_read = on_read;
++}
+ 
+ /* glibc's <sys/stat.h> exposes st_atime/st_mtime/st_ctime as macros (st_atim.tv_sec
+  * etc.) that collide with the identically named members of CellSaveData*Stat; undef
+@@ -998,8 +1005,10 @@
+         /* The save payload lands in guest memory behind the runtime's back.
+          * Stamp its pages so a loaded save invalidates cached vertex runs and
+          * NV3089 resolve aliases that pointed at the recycled buffers. */
+-        if (!failed && got)
++        if (!failed && got) {
+             ps3_guest_stamp((uint32_t)(uintptr_t)set->fileBuf, (uint32_t)got);
++            if (s_on_savedata_read) s_on_savedata_read();
++        }
+         return failed ? CELL_SAVEDATA_ERROR_ACCESS_ERROR : (s32)got;
+     }
+ 
+diff --git a/libs/system/cellSaveData.h b/libs/system/cellSaveData.h
+--- a/libs/system/cellSaveData.h
++++ b/libs/system/cellSaveData.h
+@@ -294,6 +294,9 @@
+  * -----------------------------------------------------------------------*/
+ 
+ /* pre-3.00 entry points; forwarders to the "2" forms with userdata = NULL. */
++/* Host notification after a nonempty save file read, before guest execution resumes. */
++void ps3_savedata_set_read_callback(void (*on_read)(void));
++
+ s32 cellSaveDataListSave(u32 version, CellSaveDataSetList* setList,
+                          CellSaveDataSetBuf* setBuf, CellSaveDataListCallback funcList,
+                          CellSaveDataStatCallback funcStat,

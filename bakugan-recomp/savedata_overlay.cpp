@@ -6,7 +6,7 @@
  * no such process, so cellSaveData exposes a chooser hook and this module
  * stands in for the applet -- without opening another window. The list is
  * rendered with GDI+ into a premultiplied BGRA canvas (so it can use the
- * game's own PIC1/ICON0 art and real fonts), uploaded to a D3D12 texture and
+ * save's ICON0 art and real fonts), uploaded to a D3D12 texture and
  * drawn over the finished frame by the render thread.
  *
  * The chooser runs on the guest thread and blocks in WaitForSingleObject while
@@ -35,8 +35,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <iterator>
 #include <memory>
 #include <string>
+#include <string_view>
 
 #include "cellSaveData.h"
 #include "rsx_d3d12_backend.h"
@@ -52,7 +54,11 @@ namespace {
 
 constexpr int   kMaxSlots      = 32;
 constexpr int   kRowsVisible   = 4;
+constexpr float kBaseWidth     = 1280.0f;
 constexpr float kBaseHeight    = 720.0f;
+constexpr int   kHitConfirm    = -1;
+constexpr int   kHitCancel     = -2;
+constexpr int   kHitNone       = -3;
 
 /* ---------------------------------------------------------------------------
  * Shared state
@@ -72,6 +78,17 @@ struct OverlayCanvas {
     bool dirty = false;
 };
 
+struct SlotLocale {
+    const wchar_t* time_label;
+    const wchar_t* code;
+    const wchar_t* name;
+};
+
+struct SlotSummary {
+    std::wstring name, play_time, label, date;
+    const SlotLocale* locale = nullptr;
+};
+
 struct OverlayState {
     CRITICAL_SECTION lock;
     HANDLE done;
@@ -81,14 +98,16 @@ struct OverlayState {
     int is_save;
     int count;
     int sel;
+    int hovered_button = kHitNone;
     int dirty;              /* canvas must be redrawn */
-    int icons_dirty;        /* reload slot icons for this session */
+    int previews_dirty;     /* reload slot art and metadata for this session */
     int pad_primed;
     int result;             /* 1 = picked, 0 = cancelled */
     HWND hwnd;
     HCURSOR prev_cursor;
     char out_dir[CELL_SAVEDATA_DIRNAME_SIZE];
     CellSaveDataSlotInfo slots[kMaxSlots];
+    SlotSummary summaries[kMaxSlots];
 
     /* D3D12 */
     ID3D12Device* device;
@@ -102,7 +121,6 @@ struct OverlayState {
     /* GDI+ */
     ULONG_PTR gdiplus_token;
     int gdiplus_ready;
-    Image* backdrop;
     Image* disc_icon;
     Image* icons[kMaxSlots];
     bakugan::SavedataGdiCache gdi_cache;
@@ -151,6 +169,84 @@ std::wstring format_size(u32 kb)
     return buf;
 }
 
+std::wstring_view trim(std::wstring_view text)
+{
+    constexpr std::wstring_view spaces = L" \t\r\n";
+    const size_t first = text.find_first_not_of(spaces);
+    if (first == text.npos) return {};
+    return text.substr(first, text.find_last_not_of(spaces) - first + 1);
+}
+
+bool same_label(std::wstring_view text, const wchar_t* label)
+{
+    return !text.empty() &&
+           CompareStringOrdinal(text.data(), static_cast<int>(text.size()), label, -1, TRUE) == CSTR_EQUAL;
+}
+
+bool is_play_time(std::wstring_view text)
+{
+    const size_t colon = text.find(L':');
+    if (colon == 0 || colon == text.npos || text.size() - colon != 6 || text[colon + 3] != L':')
+        return false;
+    const auto digits = [](std::wstring_view field) {
+        return std::all_of(field.begin(), field.end(), [](wchar_t c) { return c >= L'0' && c <= L'9'; });
+    };
+    return digits(text.substr(0, colon)) && digits(text.substr(colon + 1, 2)) &&
+           digits(text.substr(colon + 4)) && text[colon + 1] < L'6' && text[colon + 4] < L'6';
+}
+
+SlotSummary summarize_slot(const CellSaveDataSlotInfo& slot, int index)
+{
+    // The title writes localized name and time fields in the SFO detail.
+    // Use its time label to identify the save's language, independent of the current UI.
+    static constexpr SlotLocale locales[] = {
+        {L"Play Time",      L"EN", L"English"},
+        {L"Spielzeit",      L"DE", L"Deutsch"},
+        {L"Temps de jeu",   L"FR", L"Français"},
+        {L"Tiempo de juego", L"ES", L"Español"},
+        {L"Tempo di gioco", L"IT", L"Italiano"},
+        {L"Gespeeld",      L"NL", L"Nederlands"},
+        {L"Speltid",       L"SV", L"Svenska"},
+    };
+    static constexpr const wchar_t* name_labels[] = {L"Name", L"Nom", L"Nombre", L"Nome", L"Naam", L"Namn"};
+
+    SlotSummary summary;
+    const std::wstring dir = utf8(slot.dirName);
+    const size_t dash = dir.rfind(L'-');
+    std::wstring number = std::to_wstring(index + 1);
+    if (dash != dir.npos && dash + 1 < dir.size() &&
+        dir.find_first_not_of(L"0123456789", dash + 1) == dir.npos)
+        number = dir.substr(dash + 1);
+    if (number.size() < 2) number.insert(0, 1, L'0');
+    summary.label = L"Save Slot " + number;
+    summary.date = format_date(slot.mtime);
+
+    const std::wstring detail = utf8(slot.detail);
+    std::wstring_view rest(detail);
+    while (!rest.empty()) {
+        const size_t eol = rest.find(L'\n');
+        const std::wstring_view line = rest.substr(0, eol);
+        rest.remove_prefix(eol == rest.npos ? rest.size() : eol + 1);
+        const size_t sep = line.find(L':');
+        if (sep == line.npos) continue;
+        const auto label = trim(line.substr(0, sep));
+        const auto value = trim(line.substr(sep + 1));
+        if (summary.name.empty() &&
+            std::any_of(std::begin(name_labels), std::end(name_labels),
+                        [&](const wchar_t* name) { return same_label(label, name); }))
+            summary.name = value;
+        if (summary.locale || !is_play_time(value)) continue;
+        for (const auto& locale : locales) {
+            if (same_label(label, locale.time_label)) {
+                summary.locale = &locale;
+                summary.play_time = value;
+                break;
+            }
+        }
+    }
+    return summary;
+}
+
 Color rgba(int a, int r, int gr, int b) { return Color(a, r, gr, b); }
 
 struct Layout {
@@ -158,24 +254,27 @@ struct Layout {
     float px, py, pw, ph;
     float lx, ly, lw, row_h;
     float preview_x, preview_y, preview_w, preview_h;
-    float ok_x, ok_y, ok_w, ok_h;
-    float cancel_x, cancel_y, cancel_w, cancel_h;
+    RectF confirm, cancel;
     int start;
+
+    RectF row(int index) const {
+        return RectF(lx, ly + index * row_h, lw, row_h - 10 * scale);
+    }
 };
 
 Layout make_layout(UINT width, UINT height, int count, int sel)
 {
-    const float s = height > 0 ? static_cast<float>(height) / kBaseHeight : 1.0f;
+    const float s = std::min(width / kBaseWidth, height / kBaseHeight);
     Layout l{};
     l.scale = s;
-    l.px = 80 * s;  l.py = 40 * s;  l.pw = 1120 * s; l.ph = 640 * s;
-    l.lx = l.px + 32 * s; l.ly = l.py + 170 * s; l.lw = 640 * s; l.row_h = 100 * s;
-    l.preview_x = l.px + 700 * s; l.preview_y = l.py + 170 * s;
-    l.preview_w = 388 * s; l.preview_h = 400 * s;
-    l.ok_x = l.px + 800 * s; l.ok_y = l.py + l.ph - 66 * s;
-    l.ok_w = 140 * s; l.ok_h = 44 * s;
-    l.cancel_x = l.px + 954 * s; l.cancel_y = l.ok_y;
-    l.cancel_w = 140 * s; l.cancel_h = l.ok_h;
+    l.pw = 1120 * s; l.ph = 640 * s;
+    l.px = (width - l.pw) * 0.5f; l.py = (height - l.ph) * 0.5f;
+    l.lx = l.px + 32 * s; l.ly = l.py + 134 * s; l.lw = 630 * s; l.row_h = 106 * s;
+    l.preview_x = l.px + 700 * s; l.preview_y = l.ly;
+    l.preview_w = 388 * s; l.preview_h = l.row(kRowsVisible - 1).GetBottom() - l.ly;
+    const float button_y = l.py + l.ph - 68 * s;
+    l.confirm = RectF(l.px + 790 * s, button_y, 140 * s, 44 * s);
+    l.cancel = RectF(l.preview_x + l.preview_w - 140 * s, button_y, 140 * s, 44 * s);
 
     int start = 0;
     if (sel >= kRowsVisible) start = sel - kRowsVisible + 1;
@@ -201,8 +300,8 @@ void draw_text(Graphics& gr, const std::wstring& text, const RectF& box, float p
     gr.DrawString(text.c_str(), static_cast<INT>(text.size()), font, box, fmt, brush);
 }
 
-void draw_button(Graphics& gr, const RectF& r, const wchar_t* label, Color fill,
-                 Color text, float px)
+void draw_capsule(Graphics& gr, const RectF& r, const wchar_t* label, Color fill, Color edge,
+                  Color text, float px, float stroke, const StringFormat& centered)
 {
     GraphicsPath path;
     float d = r.Height * 0.35f;
@@ -212,177 +311,224 @@ void draw_button(Graphics& gr, const RectF& r, const wchar_t* label, Color fill,
     path.AddArc(r.X, r.GetBottom() - d, d, d, 90, 90);
     path.CloseFigure();
     gr.FillPath(g.gdi_cache.get_brush(fill), &path);
-    Pen edge(Color(200, 255, 235, 170), 1.5f);
-    gr.DrawPath(&edge, &path);
-    draw_text(gr, label, r, px, true, text, StringAlignmentCenter);
+    Pen outline(edge, stroke);
+    gr.DrawPath(&outline, &path);
+    gr.DrawString(label, -1, g.gdi_cache.get_font(px, true), r, &centered,
+                  g.gdi_cache.get_brush(text));
 }
 
-void draw_icon(Graphics& gr, Image* img, const RectF& box, bool border)
+void draw_cover(Graphics& gr, Image* img, const RectF& box, float scale)
 {
-    if (border) {
-        gr.FillRectangle(g.gdi_cache.get_brush(rgba(255, 4, 8, 18)), box);
-    }
+    gr.FillRectangle(g.gdi_cache.get_brush(rgba(255, 8, 10, 16)), box);
     if (img && img->GetLastStatus() == Ok) {
-        /* Keep the 16:9 art centered without distorting it. */
+        /* Preserve the aspect ratio of the slot or disc artwork. */
         float iw = static_cast<float>(img->GetWidth());
         float ih = static_cast<float>(img->GetHeight());
-        float scale = std::min(box.Width / iw, box.Height / ih);
-        float w = iw * scale, h = ih * scale;
+        float fit = std::min(box.Width / iw, box.Height / ih);
+        float w = iw * fit, h = ih * fit;
         RectF dst(box.X + (box.Width - w) * 0.5f, box.Y + (box.Height - h) * 0.5f, w, h);
         gr.DrawImage(img, dst);
     } else {
-        draw_text(gr, L"BAKUGAN", box, box.Height * 0.16f, true,
+        draw_text(gr, L"BAKUGAN", RectF(box.X, box.Y + box.Height * 0.43f, box.Width, box.Height * 0.57f),
+                  24 * scale, true,
                   rgba(255, 214, 178, 74), StringAlignmentCenter);
     }
-    if (border) {
-        Pen pen(rgba(255, 214, 178, 74), 2.0f);
-        gr.DrawRectangle(&pen, box);
-    }
+    Pen pen(rgba(130, 214, 178, 74), scale);
+    gr.DrawRectangle(&pen, box);
+}
+
+void draw_heading(Graphics& gr, const std::wstring& text, const RectF& box, float px)
+{
+    RectF measured;
+    const StringFormat* fmt = g.gdi_cache.get_format(StringAlignmentNear, false);
+    gr.MeasureString(text.c_str(), -1, g.gdi_cache.get_font(px, true), PointF(0, 0), fmt, &measured);
+    if (measured.Width > box.Width)
+        px *= 0.96f * box.Width / measured.Width;
+    gr.DrawString(text.c_str(), -1, g.gdi_cache.get_font(px, true), PointF(box.X, box.Y), fmt,
+                  g.gdi_cache.get_brush(rgba(255, 251, 243, 231)));
+}
+
+void draw_picker_footer(Graphics& gr, const Layout& l)
+{
+    const float s = l.scale;
+    StringFormat centered(g.gdi_cache.get_format(StringAlignmentCenter, false));
+    centered.SetLineAlignment(StringAlignmentCenter);
+
+    float x = l.lx;
+    const float y = l.confirm.Y + 10 * s;
+    const auto badge = [&](const wchar_t* key, float width) {
+        draw_capsule(gr, RectF(x, y, width * s, 24 * s), key, rgba(255, 36, 36, 43),
+                     rgba(160, 133, 124, 112), rgba(255, 248, 237, 215), 14 * s, s, centered);
+        x += (width + 5) * s;
+    };
+    const auto hint = [&](const wchar_t* label, float width) {
+        draw_text(gr, label, RectF(x + 2 * s, y + 2 * s, width * s, 22 * s), 15 * s, false,
+                  rgba(255, 203, 198, 195));
+        x += (width + 20) * s;
+    };
+    badge(L"\u2191 \u2193", 46);
+    const bool pc = g.prompt_style == RSX_BUTTON_PROMPTS_KEYBOARD_MOUSE;
+    const bool xbox = g.prompt_style == RSX_BUTTON_PROMPTS_XBOX;
+    const bool nintendo = g.prompt_style == RSX_BUTTON_PROMPTS_NINTENDO;
+    badge(pc ? L"Wheel" : L"D-Pad", 57);
+    hint(L"Select", 49);
+    if (!pc)
+        badge(xbox ? L"A" : nintendo ? L"B" : L"\u00D7", 26);
+    badge(L"Enter", 53);
+    if (pc) badge(L"Space", 57);
+    hint(L"Confirm", 62);
+    if (!pc)
+        badge(xbox ? L"B" : nintendo ? L"A" : L"\u25CB", 26);
+    badge(L"Esc", 42);
+    hint(L"Cancel", 52);
+
+    const int hover = __atomic_load_n(&g.hovered_button, __ATOMIC_RELAXED);
+    const int focus = hover == kHitNone ? (g.count ? kHitConfirm : kHitCancel) : hover;
+    const Color gold = rgba(255, 226, 187, 105);
+    const Color quiet_edge = rgba(185, 123, 113, 111);
+    const Color action_text = rgba(255, 255, 244, 225);
+    draw_capsule(gr, l.confirm, g.is_save ? L"SAVE" : L"LOAD",
+                 g.count ? rgba(255, 115, 33, 47) : rgba(255, 44, 38, 43),
+                 focus == kHitConfirm ? gold : quiet_edge,
+                 g.count ? action_text : rgba(255, 162, 151, 153),
+                 18 * s, (focus == kHitConfirm ? 1.6f : 1.0f) * s, centered);
+    draw_capsule(gr, l.cancel, L"CANCEL", rgba(255, 38, 38, 48),
+                 focus == kHitCancel ? gold : quiet_edge, action_text,
+                 18 * s, (focus == kHitCancel ? 1.6f : 1.0f) * s, centered);
+}
+
+void draw_slot_preview(Graphics& gr, const Layout& l, const CellSaveDataSlotInfo& slot,
+                       const SlotSummary& summary, Image* cover)
+{
+    const float s = l.scale;
+    const RectF panel(l.preview_x, l.preview_y, l.preview_w, l.preview_h);
+    gr.FillRectangle(g.gdi_cache.get_brush(rgba(255, 18, 20, 29)), panel);
+    Pen edge(rgba(140, 154, 131, 84), s);
+    gr.DrawRectangle(&edge, panel);
+    draw_cover(gr, cover, RectF(panel.X + 14 * s, panel.Y + 14 * s, panel.Width - 28 * s, 174 * s), s);
+
+    const float left = panel.X + 18 * s, width = panel.Width - 36 * s;
+    const Color muted = rgba(255, 180, 174, 175);
+    const Color value = rgba(255, 242, 237, 234);
+    if (!summary.name.empty())
+        draw_text(gr, L"Name", RectF(left, panel.Y + 201 * s, width, 20 * s), 15 * s, false, muted);
+    draw_heading(gr, summary.name.empty() ? summary.label : summary.name,
+                 RectF(left, panel.Y + 220 * s, width, 48 * s), 30 * s);
+
+    const auto field = [&](const wchar_t* name, const std::wstring& text, float row) {
+        const float y = panel.Y + row * s;
+        draw_text(gr, name, RectF(left, y, 100 * s, 24 * s), 16 * s, false, muted);
+        draw_text(gr, text, RectF(left + 110 * s, y, width - 110 * s, 24 * s), 17 * s, true, value);
+    };
+    field(L"Play Time", summary.play_time.empty() ? L"\u2014" : summary.play_time, 276);
+    if (summary.locale) field(L"Language", summary.locale->name, 305);
+
+    Pen divider(rgba(155, 101, 86, 76), s);
+    gr.DrawLine(&divider, left, panel.Y + 347 * s, left + width, panel.Y + 347 * s);
+    draw_text(gr, utf8(slot.dirName), RectF(left, panel.Y + 357 * s, width, 21 * s), 14 * s, false, muted);
+    draw_text(gr, summary.date + L"  \u00B7  " + format_size(slot.sizeKB),
+              RectF(left, panel.Y + 379 * s, width, 21 * s), 14 * s, false, muted);
 }
 
 void render_picker(OverlayCanvas& canvas)
 {
-    const UINT width = canvas.width, height = canvas.height;
     Graphics gr(canvas.bitmap.get());
     gr.SetSmoothingMode(SmoothingModeAntiAlias);
     gr.SetInterpolationMode(InterpolationModeHighQualityBicubic);
     gr.SetPixelOffsetMode(PixelOffsetModeHighQuality);
     gr.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
 
-    const Layout l = make_layout(width, height, g.count, g.sel);
+    const int selected_slot = __atomic_load_n(&g.sel, __ATOMIC_RELAXED);
+    const Layout l = make_layout(canvas.width, canvas.height, g.count, selected_slot);
     const float s = l.scale;
+    const Color gold = rgba(255, 218, 179, 96);
+    const Color title = rgba(255, 251, 243, 231);
+    const Color muted = rgba(255, 197, 189, 186);
 
-    /* The game's own key art, then a dim layer so text stays readable. */
-    if (g.backdrop && g.backdrop->GetLastStatus() == Ok) {
-        gr.DrawImage(g.backdrop, RectF(0, 0, static_cast<float>(width),
-                                       static_cast<float>(height)));
-        gr.FillRectangle(g.gdi_cache.get_brush(rgba(168, 2, 6, 16)),
-                         0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height));
-    } else {
-        gr.FillRectangle(g.gdi_cache.get_brush(rgba(255, 3, 8, 20)),
-                         0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height));
+    gr.Clear(rgba(255, 10, 11, 17));
+    const RectF frame(l.px, l.py, l.pw, l.ph);
+    LinearGradientBrush panel(frame, rgba(255, 29, 24, 32), rgba(255, 19, 21, 30), LinearGradientModeVertical);
+    gr.FillRectangle(&panel, frame);
+    Pen outline(rgba(180, 130, 103, 65), s);
+    gr.DrawRectangle(&outline, frame);
+    Pen corner(gold, 1.6f * s);
+    for (float x : {frame.X, frame.GetRight()}) {
+        const float dx = x == frame.X ? 22 * s : -22 * s;
+        for (float y : {frame.Y, frame.GetBottom()}) {
+            const float dy = y == frame.Y ? 22 * s : -22 * s;
+            const PointF points[] = {PointF(x, y + dy), PointF(x, y), PointF(x + dx, y)};
+            gr.DrawLines(&corner, points, 3);
+        }
     }
 
-    /* Panel and its double frame. */
-    gr.FillRectangle(g.gdi_cache.get_brush(rgba(228, 6, 12, 26)), l.px, l.py, l.pw, l.ph);
-    Pen gold(rgba(255, 214, 178, 74), 3 * s);
-    gr.DrawRectangle(&gold, l.px, l.py, l.pw, l.ph);
-    Pen inner(rgba(90, 255, 245, 220), 1 * s);
-    gr.DrawRectangle(&inner, l.px + 7 * s, l.py + 7 * s, l.pw - 14 * s, l.ph - 14 * s);
-
-    const float accent = 18 * s;
-    SolidBrush* red = g.gdi_cache.get_brush(rgba(255, 176, 32, 32));
-    gr.FillRectangle(red, l.px, l.py, accent, accent);
-    gr.FillRectangle(red, l.px + l.pw - accent, l.py, accent, accent);
-    gr.FillRectangle(red, l.px, l.py + l.ph - accent, accent, accent);
-    gr.FillRectangle(red, l.px + l.pw - accent, l.py + l.ph - accent, accent, accent);
-
-    /* Header: the disc's save icon doubles as the game mark. */
-    draw_icon(gr, g.disc_icon, RectF(l.px + 28 * s, l.py + 26 * s, 160 * s, 90 * s), true);
     draw_text(gr, g.is_save ? L"SAVE DATA" : L"LOAD DATA",
-              RectF(l.px + 210 * s, l.py + 22 * s, 700 * s, 52 * s), 38 * s, true,
-              rgba(255, 232, 196, 86));
+              RectF(l.lx, l.py + 21 * s, 650 * s, 55 * s), 38 * s, true, title);
     draw_text(gr, L"Bakugan: Battle Brawlers",
-              RectF(l.px + 212 * s, l.py + 74 * s, 600 * s, 30 * s), 20 * s, false,
-              rgba(255, 235, 240, 255));
-    Pen rule(rgba(160, 214, 178, 74), 1.5f * s);
-    gr.DrawLine(&rule, l.px + 28 * s, l.py + 138 * s,
-                l.px + l.pw - 28 * s, l.py + 138 * s);
+              RectF(l.lx, l.py + 71 * s, 630 * s, 28 * s), 19 * s, false, muted);
+    wchar_t counter[24]{};
+    swprintf(counter, std::size(counter), L"%02d / %02d", g.count ? selected_slot + 1 : 0, g.count);
+    StringFormat right(g.gdi_cache.get_format(StringAlignmentNear, false));
+    right.SetAlignment(StringAlignmentFar);
+    gr.DrawString(counter, -1, g.gdi_cache.get_font(19 * s, true),
+                  RectF(l.preview_x, l.py + 52 * s, l.preview_w, 30 * s), &right,
+                  g.gdi_cache.get_brush(gold));
+
+    Pen rule(rgba(138, 159, 124, 76), s);
+    gr.DrawLine(&rule, l.lx, l.py + 111 * s, l.preview_x + l.preview_w, l.py + 111 * s);
 
     if (g.count == 0) {
         draw_text(gr, L"No save data.",
-                  RectF(l.lx, l.ly + 120 * s, l.lw, 60 * s), 26 * s, true,
-                  rgba(255, 240, 240, 240));
+                  RectF(l.lx, l.ly + 120 * s, l.lw, 60 * s), 26 * s, true, title);
     }
 
-    for (int row = 0; row < kRowsVisible; row++) {
+    StringFormat badge_format(g.gdi_cache.get_format(StringAlignmentCenter, false));
+    badge_format.SetLineAlignment(StringAlignmentCenter);
+    for (int row = 0; row < kRowsVisible && l.start + row < g.count; ++row) {
         const int idx = l.start + row;
-        if (idx >= g.count) break;
-        const CellSaveDataSlotInfo& slot = g.slots[idx];
-        const bool selected = idx == g.sel;
-        RectF box(l.lx, l.ly + row * l.row_h, l.lw, l.row_h - 10 * s);
-
-        SolidBrush* fill = g.gdi_cache.get_brush(
-            selected ? rgba(230, 122, 20, 26) : rgba(170, 8, 16, 32));
-        gr.FillRectangle(fill, box);
-        if (selected) {
-            gr.FillRectangle(g.gdi_cache.get_brush(rgba(255, 214, 178, 74)),
-                             box.X, box.Y, 5 * s, box.Height);
-            Pen sel_pen(rgba(255, 214, 178, 74), 2 * s);
-            gr.DrawRectangle(&sel_pen, box);
+        const SlotSummary& summary = g.summaries[idx];
+        const RectF box = l.row(row);
+        if (idx == selected_slot) {
+            LinearGradientBrush selected(box, rgba(255, 91, 29, 47), rgba(255, 51, 24, 36),
+                                         LinearGradientModeHorizontal);
+            gr.FillRectangle(&selected, box);
+            Pen border(gold, 1.5f * s);
+            gr.DrawRectangle(&border, box);
+        } else {
+            gr.FillRectangle(g.gdi_cache.get_brush(rgba(255, 29, 31, 42)), box);
         }
 
-        Image* icon = (idx < kMaxSlots) ? g.icons[idx] : nullptr;
-        draw_icon(gr, icon ? icon : g.disc_icon,
-                  RectF(box.X + 12 * s, box.Y + 10 * s, 132 * s, 74 * s), true);
-
-        const std::wstring line1 = utf8(slot.subTitle[0] ? slot.subTitle : slot.title);
-        draw_text(gr, line1.empty() ? utf8(slot.dirName) : line1,
-                  RectF(box.X + 162 * s, box.Y + 8 * s, box.Width - 176 * s, 30 * s),
-                  22 * s, true, rgba(255, 245, 245, 245));
-        draw_text(gr, utf8(slot.dirName),
-                  RectF(box.X + 162 * s, box.Y + 38 * s, box.Width - 176 * s, 22 * s),
-                  16 * s, false, rgba(230, 196, 208, 224));
-        const std::wstring meta = format_date(slot.mtime) + L"   -   " + format_size(slot.sizeKB);
-        draw_text(gr, meta,
-                  RectF(box.X + 162 * s, box.Y + 61 * s, box.Width - 176 * s, 20 * s),
-                  15 * s, false, rgba(220, 168, 184, 200));
+        const bool has_locale = summary.locale != nullptr;
+        const float left = box.X + 19 * s;
+        draw_text(gr, summary.name.empty() ? summary.label : summary.name,
+                  RectF(left, box.Y + 13 * s, box.Width - (has_locale ? 100 : 38) * s, 35 * s),
+                  25 * s, true, title);
+        std::wstring meta;
+        if (!summary.name.empty()) meta = summary.label + L"  \u00B7  ";
+        if (!summary.play_time.empty()) meta += summary.play_time + L"  \u00B7  ";
+        meta += summary.date;
+        draw_text(gr, meta, RectF(left, box.Y + 52 * s, box.Width - 38 * s, 24 * s), 16 * s, false, muted);
+        if (has_locale) {
+            draw_capsule(gr, RectF(box.GetRight() - 61 * s, box.Y + 15 * s, 42 * s, 25 * s),
+                         summary.locale->code, rgba(255, 43, 39, 45), rgba(145, 158, 131, 89),
+                         rgba(255, 233, 211, 167), 14 * s, s, badge_format);
+        }
     }
 
-    if (l.start > 0)
-        draw_text(gr, L"\u25B2", RectF(l.lx + l.lw - 24 * s, l.ly - 22 * s, 20 * s, 18 * s),
-                  15 * s, true, rgba(255, 214, 178, 74), StringAlignmentCenter);
-    if (l.start + kRowsVisible < g.count)
-        draw_text(gr, L"\u25BC",
-                  RectF(l.lx + l.lw - 24 * s, l.ly + kRowsVisible * l.row_h + 2 * s, 20 * s, 18 * s),
-                  15 * s, true, rgba(255, 214, 178, 74), StringAlignmentCenter);
-
-    /* Preview of the selected slot. */
-    if (g.count > 0 && g.sel >= 0 && g.sel < g.count) {
-        const CellSaveDataSlotInfo& slot = g.slots[g.sel];
-        RectF preview(l.preview_x, l.preview_y, l.preview_w, l.preview_h);
-        gr.FillRectangle(g.gdi_cache.get_brush(rgba(200, 4, 9, 20)), preview);
-        Pen pp(rgba(120, 214, 178, 74), 1.5f * s);
-        gr.DrawRectangle(&pp, preview);
-        draw_icon(gr, g.icons[g.sel] ? g.icons[g.sel] : g.disc_icon,
-                  RectF(preview.X + 12 * s, preview.Y + 12 * s,
-                        preview.Width - 24 * s, 207 * s), true);
-        const std::wstring title = utf8(slot.subTitle[0] ? slot.subTitle : slot.title);
-        draw_text(gr, title, RectF(preview.X + 14 * s, preview.Y + 232 * s,
-                                   preview.Width - 28 * s, 28 * s),
-                  20 * s, true, rgba(255, 232, 196, 86), StringAlignmentNear, true);
-        draw_text(gr, utf8(slot.detail),
-                  RectF(preview.X + 14 * s, preview.Y + 264 * s,
-                        preview.Width - 28 * s, 70 * s),
-                  15 * s, false, rgba(235, 230, 235, 240), StringAlignmentNear, true);
-        draw_text(gr, utf8(slot.dirName),
-                  RectF(preview.X + 14 * s, preview.Y + 338 * s,
-                        preview.Width - 28 * s, 20 * s),
-                  14 * s, false, rgba(220, 168, 184, 200));
-        draw_text(gr, format_date(slot.mtime) + L"   -   " + format_size(slot.sizeKB),
-                  RectF(preview.X + 14 * s, preview.Y + 360 * s,
-                        preview.Width - 28 * s, 20 * s),
-                  14 * s, false, rgba(220, 168, 184, 200));
+    if (g.count > kRowsVisible) {
+        const float x = l.lx + l.lw + 12 * s, y = l.ly + 3 * s;
+        const float track = l.preview_h - 6 * s;
+        const float thumb = std::max(22 * s, track * kRowsVisible / g.count);
+        const float offset = (track - thumb) * l.start / (g.count - kRowsVisible);
+        gr.FillRectangle(g.gdi_cache.get_brush(rgba(120, 116, 111, 117)), x, y, 4 * s, track);
+        gr.FillRectangle(g.gdi_cache.get_brush(rgba(208, 223, 182, 98)), x, y + offset, 4 * s, thumb);
     }
 
-    const wchar_t* legend = L"\u2191\u2193 / D-Pad Select     [\u2715] / Enter Confirm     [\u25CB] / Esc Cancel";
-    if (g.prompt_style == RSX_BUTTON_PROMPTS_XBOX) {
-        legend = L"\u2191\u2193 / D-Pad Select     [A] / Enter Confirm     [B] / Esc Cancel";
-    } else if (g.prompt_style == RSX_BUTTON_PROMPTS_NINTENDO) {
-        legend = L"\u2191\u2193 / D-Pad Select     [B] / Enter Confirm     [A] / Esc Cancel";
-    } else if (g.prompt_style == RSX_BUTTON_PROMPTS_KEYBOARD_MOUSE) {
-        legend = L"\u2191\u2193 / Mouse Wheel Select     Enter / Space Confirm     Esc Cancel";
+    if (selected_slot >= 0 && selected_slot < g.count) {
+        Image* cover = g.icons[selected_slot];
+        draw_slot_preview(gr, l, g.slots[selected_slot], g.summaries[selected_slot],
+                          cover ? cover : g.disc_icon);
     }
-    draw_text(gr, legend,
-              RectF(l.px + 28 * s, l.py + l.ph - 50 * s, 680 * s, 24 * s),
-              16 * s, false, rgba(210, 210, 220, 230));
-    draw_button(gr, RectF(l.ok_x, l.ok_y, l.ok_w, l.ok_h),
-                g.is_save ? L"SAVE" : L"LOAD",
-                rgba(255, 150, 28, 30), rgba(255, 255, 240, 220), 18 * s);
-    draw_button(gr, RectF(l.cancel_x, l.cancel_y, l.cancel_w, l.cancel_h),
-                L"CANCEL", rgba(255, 46, 56, 66),
-                rgba(255, 255, 240, 220), 18 * s);
-
+    draw_picker_footer(gr, l);
 }
 
 bool upload_canvas(OverlayCanvas& canvas)
@@ -660,17 +806,7 @@ int overlay_initialize(void*, void* device, void*, u32, u32, u32, u32)
     std::wstring base = g.vfs_root;
     if (base.empty() && vfs && *vfs) base = utf8(vfs);
     if (g.picker_enabled && !base.empty()) {
-        std::wstring path = base + L"\\PS3_GAME\\PIC1.PNG";
-        g.backdrop = Image::FromFile(path.c_str());
-        if (!g.backdrop || g.backdrop->GetLastStatus() != Ok) {
-            if (g.backdrop) { delete g.backdrop; g.backdrop = nullptr; }
-            path = base + L"\\PIC1.PNG";
-            g.backdrop = Image::FromFile(path.c_str());
-            if (g.backdrop && g.backdrop->GetLastStatus() != Ok) {
-                delete g.backdrop; g.backdrop = nullptr;
-            }
-        }
-        path = base + L"\\PS3_GAME\\ICON0.PNG";
+        std::wstring path = base + L"\\PS3_GAME\\ICON0.PNG";
         g.disc_icon = Image::FromFile(path.c_str());
         if (!g.disc_icon || g.disc_icon->GetLastStatus() != Ok) {
             if (g.disc_icon) { delete g.disc_icon; g.disc_icon = nullptr; }
@@ -687,12 +823,13 @@ int overlay_initialize(void*, void* device, void*, u32, u32, u32, u32)
     return 0;
 }
 
-void load_icons(void)
+void load_slot_previews(void)
 {
     for (int i = 0; i < kMaxSlots; i++) {
         if (g.icons[i]) { delete g.icons[i]; g.icons[i] = nullptr; }
     }
     for (int i = 0; i < g.count && i < kMaxSlots; i++) {
+        g.summaries[i] = summarize_slot(g.slots[i], i);
         std::wstring path = utf8(g.slots[i].path) + L"\\ICON0.PNG";
         Image* img = Image::FromFile(path.c_str());
         if (img && img->GetLastStatus() == Ok) g.icons[i] = img;
@@ -703,8 +840,9 @@ void load_icons(void)
 void accept_choice(void)
 {
     EnterCriticalSection(&g.lock);
-    if (g.result == 0 && g.sel >= 0 && g.sel < g.count) {
-        snprintf(g.out_dir, sizeof g.out_dir, "%s", g.slots[g.sel].dirName);
+    const int sel = __atomic_load_n(&g.sel, __ATOMIC_RELAXED);
+    if (g.result == 0 && sel >= 0 && sel < g.count) {
+        snprintf(g.out_dir, sizeof g.out_dir, "%s", g.slots[sel].dirName);
         g.result = 1;
         SetEvent(g.done);
     }
@@ -721,16 +859,17 @@ void cancel_choice(void)
     LeaveCriticalSection(&g.lock);
 }
 
+void select_slot(int slot)
+{
+    if (__atomic_exchange_n(&g.sel, slot, __ATOMIC_RELAXED) != slot)
+        __atomic_store_n(&g.dirty, 1, __ATOMIC_RELAXED);
+}
+
 void move_selection(int delta)
 {
     if (g.count <= 0) return;
-    int next = g.sel + delta;
-    if (next < 0) next = 0;
-    if (next >= g.count) next = g.count - 1;
-    if (next != g.sel) {
-        g.sel = next;
-        g.dirty = 1;
-    }
+    const int sel = __atomic_load_n(&g.sel, __ATOMIC_RELAXED);
+    select_slot(std::clamp(sel + delta, 0, g.count - 1));
 }
 
 HWND overlay_window(void)
@@ -755,10 +894,24 @@ HWND overlay_window(void)
     return nullptr;
 }
 
+int hit_canvas(const Layout& l, int count, float x, float y)
+{
+    const auto inside = [&](const RectF& r) {
+        return x >= r.X && x < r.GetRight() && y >= r.Y && y < r.GetBottom();
+    };
+    if (count > 0 && inside(l.confirm)) return kHitConfirm;
+    if (inside(l.cancel)) return kHitCancel;
+    for (int row = 0; row < kRowsVisible && l.start + row < count; ++row) {
+        if (inside(l.row(row))) return l.start + row;
+    }
+    return kHitNone;
+}
+
 int hit_test(int x, int y)
 {
-    if (!g.picker_bounds.width || !g.picker_bounds.height) return -3;
-    const Layout l = make_layout(g.picker_bounds.width, g.picker_bounds.height, g.count, g.sel);
+    if (!g.picker_bounds.width || !g.picker_bounds.height) return kHitNone;
+    const int sel = __atomic_load_n(&g.sel, __ATOMIC_RELAXED);
+    const Layout l = make_layout(g.picker_bounds.width, g.picker_bounds.height, g.count, sel);
     float fx = static_cast<float>(x), fy = static_cast<float>(y);
     RECT client{};
     if (HWND hwnd = overlay_window(); hwnd && GetClientRect(hwnd, &client) &&
@@ -768,23 +921,26 @@ int hit_test(int x, int y)
     }
     fx -= static_cast<float>(g.picker_bounds.x);
     fy -= static_cast<float>(g.picker_bounds.y);
-    auto inside = [](const RectF& r, float px, float py) {
-        return px >= r.X && px < r.GetRight() && py >= r.Y && py < r.GetBottom();
-    };
-    if (g.count > 0 && inside(RectF(l.ok_x, l.ok_y, l.ok_w, l.ok_h), fx, fy)) return -1;
-    if (inside(RectF(l.cancel_x, l.cancel_y, l.cancel_w, l.cancel_h), fx, fy)) return -2;
-    for (int row = 0; row < kRowsVisible; row++) {
-        const int idx = l.start + row;
-        if (idx >= g.count) break;
-        if (inside(RectF(l.lx, l.ly + row * l.row_h, l.lw, l.row_h - 10 * l.scale), fx, fy))
-            return idx;
+    return hit_canvas(l, g.count, fx, fy);
+}
+
+void update_button_hover(int hit)
+{
+    const int button = (hit == kHitConfirm || hit == kHitCancel) ? hit : kHitNone;
+    if (__atomic_exchange_n(&g.hovered_button, button, __ATOMIC_RELAXED) == button)
+        return;
+    __atomic_store_n(&g.dirty, 1, __ATOMIC_RELAXED);
+    if (button != kHitNone) {
+        if (HWND hwnd = overlay_window()) {
+            TRACKMOUSEEVENT tracking{sizeof tracking, TME_LEAVE, hwnd, 0};
+            TrackMouseEvent(&tracking);
+        }
     }
-    return -3;
 }
 
 int overlay_input(void*, unsigned msg, unsigned long long wp, long long lp)
 {
-    const bool active = __atomic_load_n(&g.active, __ATOMIC_RELAXED) != 0;
+    const bool active = __atomic_load_n(&g.active, __ATOMIC_ACQUIRE) != 0;
     const bool blocked = __atomic_load_n(&g.input_blocked, __ATOMIC_RELAXED) != 0;
     if (!active) {
         if (blocked && ((msg >= WM_KEYFIRST && msg <= WM_KEYLAST) ||
@@ -801,8 +957,8 @@ int overlay_input(void*, unsigned msg, unsigned long long wp, long long lp)
         case VK_DOWN:  move_selection(1);  return 1;
         case VK_PRIOR: move_selection(-kRowsVisible); return 1;
         case VK_NEXT:  move_selection(kRowsVisible);  return 1;
-        case VK_HOME:  g.sel = 0; g.dirty = 1; return 1;
-        case VK_END:   g.sel = g.count ? g.count - 1 : 0; g.dirty = 1; return 1;
+        case VK_HOME:  select_slot(0); return 1;
+        case VK_END:   select_slot(g.count ? g.count - 1 : 0); return 1;
         case VK_RETURN:
         case VK_SPACE: accept_choice(); return 1;
         case VK_ESCAPE: cancel_choice(); return 1;
@@ -810,14 +966,19 @@ int overlay_input(void*, unsigned msg, unsigned long long wp, long long lp)
         return 1;   /* modal: the game must not see the menu keys */
     case WM_MOUSEMOVE: {
         int hit = hit_test(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-        if (hit >= 0 && hit != g.sel) { g.sel = hit; g.dirty = 1; }
+        update_button_hover(hit);
+        if (hit >= 0) select_slot(hit);
         return 1;
     }
+    case WM_MOUSELEAVE:
+    case WM_KILLFOCUS:
+        update_button_hover(kHitNone);
+        return 0;
     case WM_LBUTTONDOWN: {
         int hit = hit_test(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-        if (hit == -1) accept_choice();
-        else if (hit == -2) cancel_choice();
-        else if (hit >= 0) { g.sel = hit; g.dirty = 1; }
+        if (hit == kHitConfirm) accept_choice();
+        else if (hit == kHitCancel) cancel_choice();
+        else if (hit >= 0) select_slot(hit);
         return 1;
     }
     case WM_LBUTTONDBLCLK:
@@ -925,7 +1086,7 @@ int overlay_record(void*, void* command_list, void* target, u32, const rsx_d3d12
 {
     static int was_active = 0;
     if (!g.ready) return 0;
-    const int active = __atomic_load_n(&g.active, __ATOMIC_RELAXED);
+    const int active = __atomic_load_n(&g.active, __ATOMIC_ACQUIRE);
     if (active && !was_active) {
         g.prev_cursor = SetCursor(LoadCursor(nullptr, IDC_ARROW));
     } else if (!active && was_active) {
@@ -955,20 +1116,21 @@ int overlay_record(void*, void* command_list, void* target, u32, const rsx_d3d12
         const int prompt_style = rsx_d3d12_backend_get_button_prompts();
         if (prompt_style != g.prompt_style) {
             g.prompt_style = prompt_style;
-            g.dirty = 1;
+            __atomic_store_n(&g.dirty, 1, __ATOMIC_RELAXED);
         }
-        if (g.icons_dirty) {
-            load_icons();
-            g.icons_dirty = 0;
+        if (g.previews_dirty) {
+            load_slot_previews();
+            g.previews_dirty = 0;
         }
         g.picker_bounds = content;
         g.output_width = frame->output_width;
         g.output_height = frame->output_height;
         const bool size_changed = g.picker.width != content.width || g.picker.height != content.height;
         if (create_canvas_upload(g.picker, content.width, content.height, PICKER_SRV)) {
-            if (g.dirty || size_changed) {
+            if (__atomic_exchange_n(&g.dirty, 0, __ATOMIC_RELAXED) || size_changed) {
                 render_picker(g.picker);
-                g.dirty = !upload_canvas(g.picker);
+                if (!upload_canvas(g.picker))
+                    __atomic_store_n(&g.dirty, 1, __ATOMIC_RELAXED);
             }
             draw_canvas(list, g.picker, PICKER_SRV, content, rtv);
         }
@@ -999,7 +1161,6 @@ void overlay_shutdown(void*)
         if (g.icons[i]) { delete g.icons[i]; g.icons[i] = nullptr; }
     }
     if (g.disc_icon) { delete g.disc_icon; g.disc_icon = nullptr; }
-    if (g.backdrop) { delete g.backdrop; g.backdrop = nullptr; }
     g.picker = {};
     g.diagnostics = {};
     if (g.srv_heap) { g.srv_heap->Release(); g.srv_heap = nullptr; }
@@ -1045,18 +1206,19 @@ int pick_slot(int is_save, const CellSaveDataSlotInfo* slots, int count, int foc
 
     EnterCriticalSection(&g.lock);
     __atomic_store_n(&g.input_blocked, 1, __ATOMIC_RELAXED);
-    __atomic_store_n(&g.active, 1, __ATOMIC_RELAXED);
     g.is_save = is_save;
     g.count = count < kMaxSlots ? count : kMaxSlots;
     if (g.count < 0) g.count = 0;
     for (int i = 0; i < g.count; i++) g.slots[i] = slots[i];
-    g.sel = (focus >= 0 && focus < g.count) ? focus : 0;
+    __atomic_store_n(&g.sel, (focus >= 0 && focus < g.count) ? focus : 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g.hovered_button, kHitNone, __ATOMIC_RELAXED);
     g.result = 0;
     g.prompt_style = rsx_d3d12_backend_get_button_prompts();
-    g.dirty = 1;
-    g.icons_dirty = 1;
+    __atomic_store_n(&g.dirty, 1, __ATOMIC_RELAXED);
+    g.previews_dirty = 1;
     g.pad_primed = 0;
     ResetEvent(g.done);
+    __atomic_store_n(&g.active, 1, __ATOMIC_RELEASE);
     LeaveCriticalSection(&g.lock);
 
     WaitForSingleObject(g.done, INFINITE);

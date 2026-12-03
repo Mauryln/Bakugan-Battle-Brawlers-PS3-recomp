@@ -6,6 +6,9 @@
 
 namespace player {
 constexpr int ACTION_COUNT = 25;
+constexpr int KEYMAP_VERSION = 2;
+constexpr int KEY_PREVIOUS = '1';
+constexpr int KEY_NEXT = '2';
 enum Action {
     SELECT,
     L3,
@@ -57,11 +60,11 @@ struct Config {
     SixaxisProfile sixaxis_profile = SixaxisProfile::Standard;
     std::string device_guid, device_serial;
     std::array<Binding, ACTION_COUNT> keyboard{}, gamepad{};
+    int keymap_version = KEYMAP_VERSION;
     bool mouse_look = true, mouse_left_cross = true;
     /* Native PC control scheme: per-phase keyboard/mouse routing plus the Wii
      * pointer. Off restores the pre-scheme pad-only behaviour. */
     bool pc_controls = false;
-    bool unlock_hidden_bakugan = true;
 };
 void apply_sixaxis_profile(Config &config, SixaxisProfile profile);
 const wchar_t *action_name(int action, bool english = false);
@@ -74,7 +77,6 @@ std::wstring binding_name(Binding binding, bool english = false);
 std::wstring binding_text(Binding binding);
 bool parse_binding(const std::wstring &text, Binding &binding);
 std::wstring resolve_frame_gen(const Config &config);
-bool resolve_unlock_hidden_bakugan(const Config &config);
 std::wstring normalize_button_prompts(const std::wstring &value, const std::wstring &fallback = L"auto");
 std::wstring resolve_button_prompts(const Config &config);
 ButtonPromptStyle resolve_prompt_style(const std::wstring &setting, ButtonPromptStyle detected);

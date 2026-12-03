@@ -47,7 +47,6 @@
       "new": {
         "Player/Version": "1",
         "Player/Language": "auto",
-        "Player/unlock_hidden_bakugan": "on",
         "Graphics/Output": "1080p",
         "Graphics/display_mode": "borderless",
         "Graphics/FSR": "auto",
@@ -55,6 +54,8 @@
         "Graphics/AAMode": "smaa",
         "Graphics/Sharpness": "0.6",
         "Graphics/Anisotropy": "16",
+        "Keyboard/keymap_version": "2",
+        "Input/PcControls": "0",
         "Input/Motion": "0",
         "Input/SixaxisProfile": "1",
         "Input/button_prompts": "auto"
@@ -63,6 +64,7 @@
   ],
   "saves": [
     "{data}/dev_hdd0/home/00000001/savedata",
+    "{data}/trophies/NPWR00874.json",
     "{data}/player.ini"
   ],
   "folders": {
@@ -92,17 +94,6 @@
     "2": "This build requires a 64-bit CPU with AVX2 and SSE4.1 support, or could not find the prepared game data."
   },
   "settings": [
-    {
-      "id": "unlock_hidden_bakugan",
-      "label": "Hidden Bakugan",
-      "group": "Game",
-      "help": "Enable restored Bakugan in the in-game shop.",
-      "choices": [
-        { "label": "On", "set": { "Player/unlock_hidden_bakugan": "on" } },
-        { "label": "Off", "set": { "Player/unlock_hidden_bakugan": "off" } }
-      ],
-      "defaults": { "Player/unlock_hidden_bakugan": "on" }
-    },
     {
       "id": "output",
       "label": "Output resolution",
@@ -206,6 +197,17 @@
         { "label": "Svenska", "set": { "Player/Language": "sv" } }
       ],
       "defaults": { "Player/Language": "auto" }
+    },
+    {
+      "id": "pc_controls",
+      "label": "Use keyboard and mouse as a controller",
+      "group": "Controls",
+      "help": "Enable the native mouse pointer and the keyboard layout for each phase of the game.",
+      "choices": [
+        { "label": "Off", "set": { "Input/PcControls": "0" } },
+        { "label": "On", "set": { "Input/PcControls": "1" } }
+      ],
+      "defaults": { "Input/PcControls": "0" }
     },
     {
       "id": "button_prompts",

@@ -370,8 +370,8 @@ void apply_pc_scheme(GameInputContext context, const PcRawInput &in, PcSchemeOut
     if (in.backspace) raise(out.values, SELECT);
     if (in.q) raise(out.values, SQUARE);
     if (in.e) raise(out.values, TRIANGLE);
-    if (in.key1) raise(out.values, R1);
-    if (in.key2) raise(out.values, L1);
+    if (in.key1) raise(out.values, L1);
+    if (in.key2) raise(out.values, R1);
     if (in.key3) raise(out.values, L2);
     if (in.shake_throw && context != GameInputContext::PowerBattle &&
         (context == GameInputContext::PowerAndThrow || out.values[R2] > 0.25f)) {

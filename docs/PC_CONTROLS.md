@@ -47,7 +47,7 @@ romper menús, selección de Bakugan ni minijuegos:
 | `Backspace` | `Select` |
 | `Q` | `Square` (Cuadrado) |
 | `E` | `Triangle` (Triángulo) |
-| `1` / `2` / `3` | `R1` / `L1` / `L2` |
+| `1` / `2` / `3` | `L1` (anterior) / `R1` (siguiente) / `L2` |
 | Mover ratón | Puntero J1; en combate (`Aiming`, `PowerAndThrow`, `Rolling`, `PowerBattle`, `SyncBattle`) también alimenta el stick izquierdo y Sixaxis |
 | Agitar ratón | Sacudida Sixaxis (lanzamiento de Bakugan tras cargar con `R2` y minijuego de potencia) |
 
@@ -70,7 +70,14 @@ duelo, los avisos de cada lado corresponden a su participante.
 La guía compartida de la parte inferior muestra ambos iconos en el orden
 de los retratos si usan dispositivos distintos.
 El estilo de teclado y ratón corresponde al mapa nativo de PC, que se
-activa con **Usar teclado y ratón como control**.
+activa con **Usar teclado y ratón como control** en el launcher o con
+**Use keyboard and mouse as a controller** en RecompLauncher. En el launcher,
+activa esa opción para editar el mapa de teclado. El mapa editable se
+conserva y se usa al desactivar el esquema nativo.
+
+La primera carga de un `player.ini` antiguo restablece el mapa editable y
+guarda `keymap_version=2` en `[Keyboard]`. En ese mapa las flechas controlan
+el D-pad, WASD controla el stick izquierdo y T corresponde a Triángulo.
 
 En el launcher, elige **Iconos de botones → Teclado y ratón**. Los avisos
 2D usan los atlas del esquema PC, incluida la tecla Espacio para R2 y el

@@ -15,40 +15,40 @@ def main():
         contents = (
             "[Player]\nVersion=1\nLanguage=es\n{player_cfg}[Graphics]\n"
             "Output=1080p\nFSR=fsr1\nAAMode=smaa\nSharpness=0.8\nAnisotropy=8\n"
-            "Window=windowed\n{graphics}[Input]\n{input_cfg}[Keyboard]\n14=key:66\n")
-        for player_cfg, graphics, input_cfg, overrides, expected_frame_gen, expected_prompts, expected_unlock in (
-            ("", "", "", {}, "off", "auto", "on"),
-            ("unlock_hidden_bakugan=off\n", "", "", {}, "off", "auto", "off"),
-            ("unlock_hidden_bakugan=off\n", "", "", {"PS3_UNLOCK_HIDDEN_BAKUGAN": "on"}, "off", "auto", "on"),
-            ("unlock_hidden_bakugan=on\n", "", "", {"PS3_UNLOCK_HIDDEN_BAKUGAN": "0"}, "off", "auto", "off"),
-            ("unlock_hidden_bakugan=invalid\n", "", "", {}, "off", "auto", "on"),
-            ("", "FPS=60\n", "", {}, "off", "auto", "on"),
-            ("", "FPS=120\nframe_gen=fsr3\n", "", {}, "fsr3", "auto", "on"),
-            ("", "FPS=60\n", "", {"PS3_FPS_CAP": "90"}, "off", "auto", "on"),
-            ("", "FPS=invalid\n", "", {}, "off", "auto", "on"),
-            ("", "frame_gen=fsr3\ndisplay_mode=fullscreen\n", "", {}, "fsr3", "auto", "on"),
-            ("", "display_mode=borderless\n", "", {"PS3_WINDOW_MODE": "windowed"}, "off", "auto", "on"),
+            "Window=windowed\n{graphics}[Input]\n{input_cfg}[Keyboard]\nkeymap_version=2\n14=key:66\n")
+        for player_cfg, graphics, input_cfg, overrides, expected_frame_gen, expected_prompts in (
+            ("", "", "", {}, "off", "auto"),
+            ("unlock_hidden_bakugan=off\n", "", "", {}, "off", "auto"),
+            ("unlock_hidden_bakugan=off\n", "", "", {"PS3_UNLOCK_HIDDEN_BAKUGAN": "on"}, "off", "auto"),
+            ("unlock_hidden_bakugan=on\n", "", "", {"PS3_UNLOCK_HIDDEN_BAKUGAN": "0"}, "off", "auto"),
+            ("unlock_hidden_bakugan=invalid\n", "", "", {}, "off", "auto"),
+            ("", "FPS=60\n", "", {}, "off", "auto"),
+            ("", "FPS=120\nframe_gen=fsr3\n", "", {}, "fsr3", "auto"),
+            ("", "FPS=60\n", "", {"PS3_FPS_CAP": "90"}, "off", "auto"),
+            ("", "FPS=invalid\n", "", {}, "off", "auto"),
+            ("", "frame_gen=fsr3\ndisplay_mode=fullscreen\n", "", {}, "fsr3", "auto"),
+            ("", "display_mode=borderless\n", "", {"PS3_WINDOW_MODE": "windowed"}, "off", "auto"),
             ("", "frame_gen=fsr3\n", "", {"PS3_FRAME_GEN": "off", "PS3_OUTPUT": "720p", "PS3_FSR": "0",
                                           "PS3_AA": "off", "PS3_FSR_SHARPNESS": "0.25", "PS3_ANISO": "4",
-                                          "PS3_LANG": "de"}, "off", "auto", "on"),
-            ("", "frame_gen=off\n", "", {"PS3_FRAME_GEN": "fsr3"}, "fsr3", "auto", "on"),
-            ("", "frame_gen=fsr3\n", "", {"PS3_FRAME_GEN": "invalid"}, "fsr3", "auto", "on"),
-            ("", "frame_gen=invalid\n", "", {"PS3_FRAME_GEN": "invalid"}, "off", "auto", "on"),
-            ("", "", "button_prompts=auto\n", {}, "off", "auto", "on"),
-            ("", "", "button_prompts=playstation\n", {}, "off", "playstation", "on"),
-            ("", "", "button_prompts=xbox\n", {}, "off", "xbox", "on"),
-            ("", "", "button_prompts=nintendo\n", {}, "off", "nintendo", "on"),
-            ("", "", "button_prompts=keyboard_mouse\n", {}, "off", "keyboard_mouse", "on"),
-            ("", "", "button_prompts=invalid\n", {}, "off", "auto", "on"),
-            ("", "", "button_prompts=xbox\n", {"PS3_BUTTON_PROMPTS": "Nintendo"}, "off", "nintendo", "on"),
-            ("", "", "button_prompts=xbox\n", {"PS3_BUTTON_PROMPTS": "playstation"}, "off", "playstation", "on"),
-            ("", "", "button_prompts=xbox\n", {"PS3_BUTTON_PROMPTS": "invalid"}, "off", "xbox", "on"),
+                                          "PS3_LANG": "de"}, "off", "auto"),
+            ("", "frame_gen=off\n", "", {"PS3_FRAME_GEN": "fsr3"}, "fsr3", "auto"),
+            ("", "frame_gen=fsr3\n", "", {"PS3_FRAME_GEN": "invalid"}, "fsr3", "auto"),
+            ("", "frame_gen=invalid\n", "", {"PS3_FRAME_GEN": "invalid"}, "off", "auto"),
+            ("", "", "button_prompts=auto\n", {}, "off", "auto"),
+            ("", "", "button_prompts=playstation\n", {}, "off", "playstation"),
+            ("", "", "button_prompts=xbox\n", {}, "off", "xbox"),
+            ("", "", "button_prompts=nintendo\n", {}, "off", "nintendo"),
+            ("", "", "button_prompts=keyboard_mouse\n", {}, "off", "keyboard_mouse"),
+            ("", "", "button_prompts=invalid\n", {}, "off", "auto"),
+            ("", "", "button_prompts=xbox\n", {"PS3_BUTTON_PROMPTS": "Nintendo"}, "off", "nintendo"),
+            ("", "", "button_prompts=xbox\n", {"PS3_BUTTON_PROMPTS": "playstation"}, "off", "playstation"),
+            ("", "", "button_prompts=xbox\n", {"PS3_BUTTON_PROMPTS": "invalid"}, "off", "xbox"),
         ):
             config.write_text(contents.format(player_cfg=player_cfg, graphics=graphics, input_cfg=input_cfg), encoding="ascii")
             report_path = work / "boot.txt"
             report_path.unlink(missing_ok=True)
             env = {k: v for k, v in os.environ.items()
-                   if not k.startswith(("PS3_", "BAKUGAN_", "PAD_"))}
+                   if not k.startswith(("PS3_", "BAKUGAN_", "PAD_", "RECOMPLAUNCHER_", "RL_SESSION"))}
             env.update(LOCALAPPDATA=str(work), PS3_GAMEDATA_ROOT=str(work / "gamedata"),
                        PS3_VERBOSE="0", BAKUGAN_BOOT_REPORT=str(report_path))
             env.update(overrides)
@@ -64,7 +64,7 @@ def main():
             expected.update(overrides)
             expected["PS3_FRAME_GEN"] = expected_frame_gen
             expected["PS3_BUTTON_PROMPTS"] = expected_prompts
-            expected["PS3_UNLOCK_HIDDEN_BAKUGAN"] = expected_unlock
+            expected["PS3_UNLOCK_HIDDEN_BAKUGAN"] = "on"
             for key, value in expected.items():
                 assert report[key] == value, f"{key}: expected {value}, got {report[key]}"
             expected_sharp = float(overrides.get("PS3_FSR_SHARPNESS", "0.8"))
@@ -73,7 +73,19 @@ def main():
             for effect in ("fsr3", "opticalflow", "frameinterpolation"):
                 assert int(report[f"ffx_{effect}_version"]) > 0
             assert int(report["ffx_dx12_scratch_bytes"]) > 0
-    print("PASS: player.ini graphics, environment precedence, and FidelityFX linkage")
+
+        config.write_text(contents.format(player_cfg="", graphics="", input_cfg="")
+                          .replace("keymap_version=2\n", ""), encoding="ascii")
+        report_path.unlink()
+        env.pop("PS3_BUTTON_PROMPTS", None)
+        result = subprocess.run([str(exe), str(work / "missing.elf")],
+                                env=env, cwd=work, capture_output=True, timeout=20)
+        assert result.returncode != 0
+        migrated = config.read_text(encoding="ascii")
+        assert "keymap_version=2\n" in migrated and "14=key:88\n" in migrated
+        assert "10=key:49\n" in migrated and "11=key:50\n" in migrated
+        assert "PS3_PLAYER_CONFIG=<unset>" in report_path.read_text()
+    print("PASS: player.ini graphics, keyboard migration, environment precedence, and FidelityFX linkage")
 
 
 if __name__ == "__main__":

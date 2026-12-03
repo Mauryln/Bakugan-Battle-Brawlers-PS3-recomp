@@ -44,10 +44,10 @@ enum {
     ID_FRAME_GEN,
     ID_BUTTON_PROMPTS,
     ID_BUTTON_PROMPTS_STATUS,
-    ID_PC_CONTROLS,
-    ID_HIDDEN_BAKUGAN
+    ID_PC_CONTROLS
 };
 constexpr UINT WM_APP_REBUILD = WM_APP + 1;
+constexpr int MAP_CONTROLLER = 0, MAP_KEYBOARD = 1;
 constexpr int WIDTH = 1000, HEIGHT = 800;
 constexpr int CANVAS_WIDTH = 628, CANVAS_HEIGHT = 364;
 struct Control {
@@ -82,6 +82,8 @@ std::wstring localized(const std::wstring &error) {
         return L"Could not create the settings folder";
     if (error == L"No se pudo crear player.ini")
         return L"Could not create player.ini";
+    if (error == L"No se pudo migrar el mapeo de teclado")
+        return L"Could not migrate the keyboard mapping";
     if (error == L"No se pudieron escribir todos los ajustes")
         return L"Could not write all settings";
     return error;
@@ -202,6 +204,21 @@ void update_bindings() {
         InvalidateRect(gamepad_canvas, nullptr, FALSE);
 }
 
+bool editing_keyboard() {
+    return config.pc_controls && selected(ID_MAP_MODE) == MAP_KEYBOARD;
+}
+
+void sync_mapping_modes() {
+    const int selection = selected(ID_MAP_MODE);
+    HWND box = GetDlgItem(window, ID_MAP_MODE);
+    SendMessageW(box, CB_RESETCONTENT, 0, 0);
+    SendMessageW(box, CB_ADDSTRING, 0, (LPARAM)S(L"Mando", L"Controller"));
+    if (config.pc_controls)
+        SendMessageW(box, CB_ADDSTRING, 0, (LPARAM)S(L"Teclado y ratón", L"Keyboard and mouse"));
+    choose(ID_MAP_MODE, config.pc_controls && selection != MAP_CONTROLLER ? MAP_KEYBOARD : MAP_CONTROLLER);
+    update_bindings();
+}
+
 void read_device() {
     int i = selected(ID_DEVICE);
     if (i == 0) {
@@ -299,7 +316,6 @@ void read_controls() {
     config.mouse_look = checked(ID_MOUSE_LOOK);
     config.mouse_left_cross = checked(ID_MOUSE_CROSS);
     config.pc_controls = checked(ID_PC_CONTROLS);
-    config.unlock_hidden_bakugan = checked(ID_HIDDEN_BAKUGAN);
     read_device();
 }
 
@@ -338,8 +354,7 @@ void fill_controls() {
     check(ID_MOUSE_LOOK, config.mouse_look);
     check(ID_MOUSE_CROSS, config.mouse_left_cross);
     check(ID_PC_CONTROLS, config.pc_controls);
-    check(ID_HIDDEN_BAKUGAN, config.unlock_hidden_bakugan);
-    update_bindings();
+    sync_mapping_modes();
     refresh_devices(true);
 }
 
@@ -500,7 +515,7 @@ void launch() {
 
 void finish_capture(Binding binding, bool cancel = false) {
     if (!cancel && capture >= 0 && capture < ACTION_COUNT) {
-        auto &map = selected(ID_MAP_MODE) == 1 ? config.gamepad : config.keyboard;
+        auto &map = editing_keyboard() ? config.keyboard : config.gamepad;
         map[capture] = binding;
     }
     capture = -1;
@@ -522,7 +537,7 @@ void poll_capture() {
     }
     Device *device = pads.selected(config);
     SDL_Gamepad *pad = device ? device->handle : nullptr;
-    bool gamepad = selected(ID_MAP_MODE) == 1, held = false;
+    bool gamepad = !editing_keyboard(), held = false;
     for (int key = 1; key < 256; ++key)
         if (GetKeyState(key) & 0x8000)
             held = true;
@@ -582,7 +597,14 @@ void poll_capture() {
 }
 
 bool capture_message(const MSG &msg) {
-    if (capture < 0 || !capture_armed || selected(ID_MAP_MODE) == 1)
+    if (capture < 0)
+        return false;
+    // A click on a settings control must reach that control even during capture.
+    if (msg.message == WM_LBUTTONDOWN && msg.hwnd != window && msg.hwnd != gamepad_canvas) {
+        finish_capture({}, true);
+        return false;
+    }
+    if (!capture_armed || !editing_keyboard())
         return false;
     if (msg.message == WM_KEYDOWN) {
         if (msg.wParam == VK_ESCAPE)
@@ -703,6 +725,8 @@ const wchar_t *prompt_button_label(const ButtonHotspot &b, ButtonPromptStyle sty
         default: break;
         }
     } else if (style == ButtonPromptStyle::KeyboardMouse) {
+        static constexpr wchar_t previous_key[] = {player::KEY_PREVIOUS, L'\0'};
+        static constexpr wchar_t next_key[] = {player::KEY_NEXT, L'\0'};
         switch (b.action) {
         case player::SELECT:       return L"Bksp";
         case player::START:        return L"Enter";
@@ -714,8 +738,8 @@ const wchar_t *prompt_button_label(const ButtonHotspot &b, ButtonPromptStyle sty
         case player::LEFT:         return L"A";
         case player::L2:           return L"3";
         case player::R2:           return L"Space";
-        case player::L1:           return L"2";
-        case player::R1:           return L"1";
+        case player::L1:           return previous_key;
+        case player::R1:           return next_key;
         case player::TRIANGLE:     return L"E";
         case player::CIRCLE:       return L"RMB";
         case player::CROSS:        return L"LMB";
@@ -745,11 +769,7 @@ ConflictResult check_conflict(int action, bool is_gamepad) {
         // 1. R3 (stick click) and MOTION_THROW (Sixaxis gesture impulse) share the same button on gamepad
         if (is_gamepad && ((action == R3 && i == MOTION_THROW) || (action == MOTION_THROW && i == R3)))
             continue;
-        // 2. Keyboard directional keys: DPAD and Left Stick intentionally share arrow keys
-        if (!is_gamepad && ((action >= UP && action <= LEFT && i >= L_UP && i <= L_LEFT) ||
-                            (action >= L_UP && action <= L_LEFT && i >= UP && i <= LEFT)))
-            continue;
-        // 3. Right stick directions feed Sixaxis ball tilt directly without conflict
+        // 2. Right stick directions feed Sixaxis ball tilt directly without conflict
         if (action >= R_UP && action <= R_LEFT && (i == MOTION_THROW || i == R3))
             continue;
         if ((action == MOTION_THROW || action == R3) && i >= R_UP && i <= R_LEFT)
@@ -804,7 +824,7 @@ void draw_gamepad(Gdiplus::Graphics &g, int width, int height) {
                     UnitPixel, &edges);
     }
 
-    bool is_gamepad = selected(ID_MAP_MODE) == 1;
+    const bool is_gamepad = !editing_keyboard();
     const auto &bindings = is_gamepad ? config.gamepad : config.keyboard;
     const ButtonPromptStyle prompt_style = active_prompt_style();
 
@@ -923,7 +943,7 @@ void draw_gamepad(Gdiplus::Graphics &g, int width, int height) {
     g.DrawString(title.c_str(), -1, &head_font, PointF(24.f, 290.f), &gold_txt);
 
     std::wstring b_text = binding_name(bindings[cur_act], ui_english);
-    const wchar_t *binding_caption = !is_gamepad && config.pc_controls
+    const wchar_t *binding_caption = !is_gamepad
         ? S(L"Mapa editable (PcControls=0): [ ", L"Editable map (PcControls=0): [ ")
         : S(L"Asignación actual: [ ", L"Current binding: [ ");
     std::wstring bind_label = binding_caption + b_text + L" ]";
@@ -1095,8 +1115,7 @@ void create_controls() {
           {S(L"Automático", L"Auto"), L"PlayStation", L"Xbox", L"Nintendo",
            prompt_style_display_name(ButtonPromptStyle::KeyboardMouse)});
     label(S(L"Mapeo a editar", L"Mapping to edit"), 646, 237, 103);
-    combo(ID_MAP_MODE, 751, 233, 217,
-          {S(L"Teclado y ratón", L"Keyboard and mouse"), S(L"Mando", L"Controller")});
+    combo(ID_MAP_MODE, 751, 233, 217, {});
 
     label(S(L"Sensibilidad Sixaxis", L"Sixaxis sensitivity"), 348, 265, 143);
     slider(ID_GYRO_SENS, 344, 282, 147, 10, 500, 100);
@@ -1104,9 +1123,6 @@ void create_controls() {
     slider(ID_DEADZONE, 503, 282, 147, 2, 50, 15);
     label(S(L"Suavizado Sixaxis", L"Sixaxis smoothing"), 666, 265, 143);
     slider(ID_SIXAXIS_SMOOTH, 662, 282, 147, 0, 100, 45);
-    add(L"BUTTON", S(L"Bakugan ocultos", L"Hidden Bakugan"), ID_HIDDEN_BAKUGAN,
-        825, 277, 143, 24, BS_AUTOCHECKBOX | WS_TABSTOP);
-
     add(L"STATIC", L"", ID_BUTTON_PROMPTS_STATUS, 348, 314, 390, 20);
     add(L"BUTTON", S(L"Restaurar mapeo", L"Reset mapping"), ID_DEFAULTS, 751, 311, 217, 25, WS_TABSTOP);
 
@@ -1210,9 +1226,11 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_COMMAND: {
         int id = LOWORD(wp);
-        if (id == ID_MAP_MODE && HIWORD(wp) == CBN_SELCHANGE)
+        if (id == ID_MAP_MODE && HIWORD(wp) == CBN_SELCHANGE) {
+            if (capture >= 0)
+                finish_capture({}, true);
             update_bindings();
-        else if (id == ID_SIXAXIS_PROFILE && HIWORD(wp) == CBN_SELCHANGE) {
+        } else if (id == ID_SIXAXIS_PROFILE && HIWORD(wp) == CBN_SELCHANGE) {
             int p = std::clamp(selected(ID_SIXAXIS_PROFILE), 0, 3);
             if (p < (int)SixaxisProfile::Custom) {
                 apply_sixaxis_profile(config, (SixaxisProfile)p);
@@ -1232,19 +1250,21 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             update_prompt_style_label();
             update_bindings();
         } else if (id == ID_PC_CONTROLS && HIWORD(wp) == BN_CLICKED) {
+            if (capture >= 0)
+                finish_capture({}, true);
             config.pc_controls = checked(ID_PC_CONTROLS);
+            sync_mapping_modes();
             last_prompt_style = active_prompt_style();
             update_prompt_style_label();
-            update_bindings();
         } else if (id == ID_UI_LANG && HIWORD(wp) == CBN_SELCHANGE) {
             read_controls();
             PostMessageW(window, WM_APP_REBUILD, 0, 0);
         } else if (id == ID_DEFAULTS) {
             auto d = defaults();
-            if (selected(ID_MAP_MODE) == 1)
-                config.gamepad = d.gamepad;
-            else
+            if (editing_keyboard())
                 config.keyboard = d.keyboard;
+            else
+                config.gamepad = d.gamepad;
             update_bindings();
             message(S(L"Mapeo predeterminado restaurado. Guarda para conservarlo.",
                       L"Default mapping restored. Save to preserve it."));

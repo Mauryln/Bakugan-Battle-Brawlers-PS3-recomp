@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.23)
 project(BakuganRecomp
-    VERSION 1.5.1
+    VERSION 1.5.1.1
     LANGUAGES C CXX
     DESCRIPTION "Bakugan: Battle Brawlers (BLES00758) native port - ps3recomp"
 )
@@ -339,6 +339,29 @@ set_target_properties(${PROJECT_NAME} PROPERTIES LINKER_LANGUAGE CXX)
 # anything a POSIX linker can find; the D3D12 backend's own imports come in
 # through the #pragma comment(lib) in libs/video/rsx_d3d12_backend.c.
 if(WIN32)
+    if(POLICY CMP0135)
+        cmake_policy(SET CMP0135 NEW)
+    endif()
+    include(FetchContent)
+    FetchContent_Declare(recomp_achievements
+        URL https://codeload.github.com/elripalda/RecompAchievements/tar.gz/ba51afdb16f59bd6bb3a7171a39c9b7ef2ae96f6
+        URL_HASH SHA256=bd41354c79eddff9b3aaae96958799b4709735a59e9cde07be0dbeb8cc067cc4
+        SOURCE_SUBDIR sdk)
+    FetchContent_MakeAvailable(recomp_achievements)
+    # Only the bridge includes the SDK. Keep the lifted compile commands stable.
+    set_source_files_properties(trophy_integration.cpp PROPERTIES
+        INCLUDE_DIRECTORIES "${recomp_achievements_SOURCE_DIR}/sdk/include;${PS3RECOMP_DIR}/libs/network"
+        COMPILE_DEFINITIONS "BAKUGAN_VERSION=\"${PROJECT_VERSION}\"")
+    target_sources(${PROJECT_NAME} PRIVATE trophy_integration.cpp)
+    add_dependencies(${PROJECT_NAME} rl_achievements)
+    target_link_libraries(${PROJECT_NAME} PRIVATE "$<TARGET_LINKER_FILE:rl_achievements>")
+    install(FILES "${recomp_achievements_SOURCE_DIR}/LICENSE"
+        DESTINATION bin/licenses RENAME RecompAchievements.txt)
+    install(FILES "${recomp_achievements_SOURCE_DIR}/sdk/third_party/cjson/LICENSE"
+        DESTINATION bin/licenses RENAME cJSON.txt)
+    install(FILES "${recomp_achievements_SOURCE_DIR}/sdk/third_party/rcheevos/LICENSE"
+        DESTINATION bin/licenses RENAME rcheevos.txt)
+
     add_subdirectory(third_party/FidelityFX)
     target_link_libraries(${PROJECT_NAME} PRIVATE bakugan_fidelityfx)
     target_sources(${PROJECT_NAME} PRIVATE video_decoder.cpp movie_audio.cpp movie_video.cpp sail_video.cpp output_upscale.cpp)
@@ -434,6 +457,13 @@ if(WIN32)
         ../tools/tests/player_pad_provider_test.cpp "${PS3RECOMP_DIR}/libs/input/cellPad.c")
     target_include_directories(PlayerPadProviderTest PRIVATE "${PS3RECOMP_DIR}" "${PS3RECOMP_DIR}/include")
     target_link_libraries(PlayerPadProviderTest PRIVATE user32 Xinput9_1_0)
+    add_executable(PlayerTrophyTest EXCLUDE_FROM_ALL
+        ../tools/tests/player_trophy_test.cpp trophy_integration.cpp
+        "${PS3RECOMP_DIR}/libs/network/sceNpTrophy.c"
+        "${PS3RECOMP_DIR}/libs/system/cellSysutil.c")
+    target_include_directories(PlayerTrophyTest PRIVATE "${PS3RECOMP_DIR}/include"
+        "${PS3RECOMP_DIR}/libs/network" "${PS3RECOMP_DIR}/libs/system")
+    target_link_libraries(PlayerTrophyTest PRIVATE rl_achievements)
 endif()
 
 # ---------------------------------------------------------------------------

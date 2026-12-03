@@ -1226,7 +1226,6 @@ int main(int argc, char** argv)
      * then loses its HUD and cinematics. The launcher already exports 0, but a
      * direct shortcut or a stale environment must not be able to change that.
      * PS3_VERBOSE=1 still opts in explicitly. */
-    bool unlock_hidden_bakugan = true;
     {
         player::Config cfg;
         std::wstring cfg_error;
@@ -1264,8 +1263,6 @@ int main(int argc, char** argv)
             initial_prompt_fallback = player::ButtonPromptStyle::Xbox;
         rsx_d3d12_backend_set_button_prompts(static_cast<int>(
             player::resolve_prompt_style(resolved_prompts, initial_prompt_fallback)));
-        unlock_hidden_bakugan = player::resolve_unlock_hidden_bakugan(cfg);
-        _wputenv_s(L"PS3_UNLOCK_HIDDEN_BAKUGAN", unlock_hidden_bakugan ? L"on" : L"off");
     }
     if (!getenv("PS3_VERBOSE")) _putenv_s("PS3_VERBOSE", "0");
     /* The same applies to the renderer's diagnostic switches: every one of
@@ -1291,12 +1288,6 @@ int main(int argc, char** argv)
      * thing. POSIX timers are already fine-grained. */
     timeBeginPeriod(1);
     setvbuf(stdout, NULL, _IONBF, 0);   /* unbuffered: do not lose prints on a kill */
-#else
-    bool unlock_hidden_bakugan = true;
-    if (const char* e = getenv("PS3_UNLOCK_HIDDEN_BAKUGAN")) {
-        if (!strcmp(e, "0") || !strcmp(e, "off") || !strcmp(e, "OFF") || !strcmp(e, "false"))
-            unlock_hidden_bakugan = false;
-    }
 #endif
 
     printf("=== ps3recomp game runner ===\n");
@@ -1307,11 +1298,12 @@ int main(int argc, char** argv)
                 "PS3_PLAYER_CONFIG", "PS3_INTERNAL", "PS3_OUTPUT", "PS3_FSR", "PS3_AA", "PS3_FSR_SHARPNESS",
                 PS3_ENV_FRAME_GEN, "PS3_FPS_CAP", "PS3_TICK_HZ", "PS3_WINDOW_MODE",
                 "PS3_WINDOW_MONITOR", "PS3_LANG", "PS3_ANISO",
-                "PS3_LOD_BIAS", "PS3_BUTTON_PROMPTS", "PS3_UNLOCK_HIDDEN_BAKUGAN",
+                "PS3_LOD_BIAS", "PS3_BUTTON_PROMPTS",
                 "SPU_INTERP_UNLIFTED", "RSX_ACCUM_FRAME", "GCM_FULL_FRAMES",
                 "RSX_PACK_WORKERS", "PAD_REPLAY", "PAD_CLOCK", "PS3_SAVEDATA_CHOICE"};
             for (const char* key : keys)
                 fprintf(file, "%s=%s\n", key, getenv(key) ? getenv(key) : "<unset>");
+            fprintf(file, "PS3_UNLOCK_HIDDEN_BAKUGAN=on\n");
             bakugan::write_fidelityfx_boot_report(file);
             fprintf(file, "stdio_types=%lu,%lu,%lu priority=%lu\n",
                 GetFileType(GetStdHandle(STD_INPUT_HANDLE)),
@@ -1356,24 +1348,20 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    bool store_patched = false;
-    if (unlock_hidden_bakugan) {
-        const size_t patch_vm_size = ppu_vm_size ? static_cast<size_t>(ppu_vm_size)
-                                                 : static_cast<size_t>(VM_SIZE);
-        store_patched = bakugan::apply_hidden_bakugan_store_patch(vm_base, patch_vm_size);
-        if (store_patched)
-            printf("[store] hidden Bakugan store patch applied (Manion WA/EA/LI/DA/WI, Ravenoid, Warius, Terrorclaw WI)\n");
-        else
-            fprintf(stderr, "[store] hidden Bakugan store patch skipped (ELF signature mismatch)\n");
-    }
+    // Saves can refer to restored shop entries even if an old INI disabled them.
+    const size_t patch_vm_size = ppu_vm_size ? static_cast<size_t>(ppu_vm_size)
+                                             : static_cast<size_t>(VM_SIZE);
+    const bool store_patched = bakugan::apply_hidden_bakugan_store_patch(vm_base, patch_vm_size);
+    if (store_patched)
+        printf("[store] hidden Bakugan store patch applied (Manion WA/EA/LI/DA/WI, Ravenoid, Warius, Terrorclaw WI)\n");
+    else
+        fprintf(stderr, "[store] hidden Bakugan store patch skipped (ELF signature mismatch)\n");
 
     derive_vfs_root(resolved_elf.c_str());
     printf("[boot] VFS root: %s\n", ppu_vfs_root);
     if (bakugan::is_naga_mod_enabled()) {
         extern bool bakugan_install_naga_d00_overlay(const char* vfs_root);
         if (bakugan_install_naga_d00_overlay(ppu_vfs_root)) {
-            const size_t patch_vm_size = ppu_vm_size ? static_cast<size_t>(ppu_vm_size)
-                                                     : static_cast<size_t>(VM_SIZE);
             if (bakugan::apply_naga_store_patch(vm_base, patch_vm_size))
                 printf("[naga] store/stats patch applied (sp=66 Darkus, slot 38, 500 BP, 470G)\n");
             else
@@ -1383,7 +1371,7 @@ int main(int argc, char** argv)
     prepare_savedata_root();
 
     /* Real title id (BLES00758) and title name, from the game's own PARAM.SFO.
-     * cellGame/cellSaveData/sceNpTrophy build their /dev_hdd0/game/<id> paths
+     * cellGame/cellSaveData build their /dev_hdd0/game/<id> paths
      * from it; without this call the runtime keeps its BLES00000 placeholder. */
     {
         static const char* const kSfoLayouts[] = {
@@ -1423,6 +1411,8 @@ int main(int argc, char** argv)
     ppu_fs_register();       /* cellFs over the game directory */
     lv2_init_syscalls();     /* the lv2 syscall table */
 #ifdef _WIN32
+    extern void bakugan_install_trophies();
+    bakugan_install_trophies();
     extern void bakugan_install_video();
     bakugan_install_video();
     /* The firmware's save-data applet does not exist here; the in-game

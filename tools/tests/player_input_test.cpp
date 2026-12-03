@@ -64,6 +64,7 @@ int main() {
     c.motion = MotionMode::RightStick;
     std::wstring error;
     CHECK(save(c, path.wstring(), &error));
+    CHECK(GetPrivateProfileIntW(L"Keyboard", L"keymap_version", 0, path.c_str()) == KEYMAP_VERSION);
     wchar_t fps[16];
     CHECK(GetPrivateProfileStringW(L"Graphics", L"FPS", L"", fps, 16, path.c_str()) &&
           std::wstring(fps) == L"30");
@@ -96,6 +97,58 @@ int main() {
     CHECK(loaded.sharpness == 0.6f && loaded.output == L"720p" && loaded.aa_mode == L"smaa");
     CHECK(loaded.frame_gen == L"off");
     CHECK(loaded.keyboard[CROSS].code == 'X');
+
+    // Migrate only the legacy keyboard section and keep later customizations.
+    const auto legacy_keys_path = std::filesystem::temp_directory_path() / L"bakugan-legacy-keymap-test.ini";
+    std::filesystem::remove(legacy_keys_path);
+    const Config default_keys = defaults();
+    const auto previous = std::to_wstring(L1);
+    const auto next = std::to_wstring(R1);
+    const auto cross = std::to_wstring(CROSS);
+    for (const wchar_t *version : {static_cast<const wchar_t *>(nullptr), L"1"}) {
+        std::filesystem::remove(legacy_keys_path);
+        {
+            std::ofstream ini(legacy_keys_path);
+            ini << "[Player]\nLanguage=es\n"
+                   "[Graphics]\nOutput=1440p\nWindow=fullscreen\nFSR=fsr1\n"
+                   "[Input]\nPcControls=1\nSixaxisProfile=0\nDeadzone=0.200\n"
+                   "[User]\nExtra=keep\n"
+                   "[Gamepad]\n14=button:" << SDL_GAMEPAD_BUTTON_WEST << "\n";
+        }
+        if (version)
+            CHECK(WritePrivateProfileStringW(L"Keyboard", L"keymap_version", version, legacy_keys_path.c_str()));
+        CHECK(WritePrivateProfileStringW(L"Keyboard", previous.c_str(), L"key:50", legacy_keys_path.c_str()));
+        CHECK(WritePrivateProfileStringW(L"Keyboard", next.c_str(), L"key:49", legacy_keys_path.c_str()));
+        CHECK(WritePrivateProfileStringW(L"Keyboard", cross.c_str(), L"key:49", legacy_keys_path.c_str()));
+        Config migrated;
+        CHECK(load(migrated, legacy_keys_path.wstring(), &error));
+        CHECK(migrated.keymap_version == KEYMAP_VERSION);
+        CHECK(GetPrivateProfileIntW(L"Keyboard", L"keymap_version", 0, legacy_keys_path.c_str()) == KEYMAP_VERSION);
+        std::array<bool, 256> assigned{};
+        for (int i = 0; i < ACTION_COUNT; ++i) {
+            const Binding binding = migrated.keyboard[i];
+            CHECK(binding.kind == default_keys.keyboard[i].kind && binding.code == default_keys.keyboard[i].code);
+            CHECK(binding.kind == BindingKind::Key && binding.code >= 0 && binding.code < 256);
+            CHECK(!assigned.at(binding.code));
+            assigned.at(binding.code) = true;
+        }
+        CHECK(migrated.keyboard[L1].code == '1' && migrated.keyboard[R1].code == '2');
+        wchar_t value[16];
+        CHECK(GetPrivateProfileStringW(L"Keyboard", cross.c_str(), L"", value, 16, legacy_keys_path.c_str()) &&
+              std::wstring(value) == L"key:88");
+        CHECK(migrated.gamepad[CROSS].code == SDL_GAMEPAD_BUTTON_WEST);
+        CHECK(migrated.language == L"es" && migrated.output == L"1440p" &&
+              migrated.display_mode == L"fullscreen" && migrated.fsr == L"fsr1");
+        CHECK(migrated.pc_controls && migrated.sixaxis_profile == SixaxisProfile::Smooth &&
+              std::abs(migrated.deadzone - 0.20f) < 0.001f);
+        CHECK(GetPrivateProfileStringW(L"Input", L"Deadzone", L"", value, 16, legacy_keys_path.c_str()) &&
+              std::wstring(value) == L"0.200");
+        CHECK(GetPrivateProfileStringW(L"User", L"Extra", L"", value, 16, legacy_keys_path.c_str()) &&
+              std::wstring(value) == L"keep");
+        CHECK(WritePrivateProfileStringW(L"Keyboard", cross.c_str(), L"key:66", legacy_keys_path.c_str()));
+        CHECK(load(migrated, legacy_keys_path.wstring(), &error) && migrated.keyboard[CROSS].code == 'B');
+    }
+    std::filesystem::remove(legacy_keys_path);
 
     // Aliases for aa_mode, fsr_sharpness, and anisotropic in player.ini
     auto alias_path = std::filesystem::temp_directory_path() / L"bakugan-gfx-alias-test.ini";
@@ -346,6 +399,8 @@ int main() {
     Config smooth_cfg = defaults();
     smooth_cfg.pc_controls = true;
     CHECK(has_input_overrides(smooth_cfg));
+    smooth_cfg.keyboard[CROSS] = {BindingKind::Key, '1'};
+    smooth_cfg.keyboard[L1] = {BindingKind::Key, 'B'};
     apply_sixaxis_profile(smooth_cfg, SixaxisProfile::Smooth);
     CHECK(smooth_cfg.sixaxis_profile == SixaxisProfile::Smooth);
     CHECK(save(smooth_cfg, path.wstring(), &error));
@@ -355,6 +410,10 @@ int main() {
     CHECK(reloaded.pc_controls);
     CHECK(std::abs(reloaded.sixaxis_curve - 0.80f) < 0.001f);
     CHECK(std::abs(reloaded.sixaxis_smoothing - 0.75f) < 0.001f);
+    CHECK(reloaded.keyboard[CROSS].code == '1' && reloaded.keyboard[L1].code == 'B');
+    reloaded.pc_controls = false;
+    CHECK(save(reloaded, path.wstring(), &error) && load(reloaded, path.wstring(), &error));
+    CHECK(!reloaded.pc_controls && reloaded.keyboard[CROSS].code == '1' && reloaded.keyboard[L1].code == 'B');
 
     // Fall back to Standard for missing settings while preserving explicit profile and tuning keys.
     auto legacy_path = std::filesystem::temp_directory_path() / L"bakugan-legacy-test.ini";
@@ -1182,6 +1241,20 @@ int main() {
         CHECK(out.values[R1] > 0.25f && out.values[L1] > 0.25f && out.values[L2] > 0.25f);
         CHECK(out.use_pointer && !out.look_with_mouse);
 
+        out = {};
+        raw = {};
+        raw.key1 = true;
+        apply_pc_scheme(GameInputContext::ArenaCardSelect, raw, out);
+        CHECK(out.values[L1] == 1.0f && out.values[R1] == 0.0f);
+        out = {};
+        raw = {};
+        raw.key2 = true;
+        apply_pc_scheme(GameInputContext::ArenaCardSelect, raw, out);
+        CHECK(out.values[R1] == 1.0f && out.values[L1] == 0.0f);
+        const Config default_keys = defaults();
+        CHECK(default_keys.keyboard[L1].code == '1' && default_keys.keyboard[R1].code == '2');
+        CHECK(default_keys.keyboard[L2].code != '1' && default_keys.keyboard[R2].code != '2');
+
         /* Shake Battle takes mouse motion through the XYZ synthesizer. */
         out = {};
         raw = {};
@@ -1569,51 +1642,8 @@ int main() {
               (*single_human)[1] == Style::KeyboardMouse);
     }
 
-    /* --- unlock_hidden_bakugan config + store patch tests ----------------- */
+    /* --- Hidden Bakugan store patch tests ----------------- */
     {
-        Config uc = defaults();
-        CHECK(uc.unlock_hidden_bakugan);
-        uc.unlock_hidden_bakugan = false;
-        CHECK(!has_input_overrides(uc));
-
-        auto unlock_ini = std::filesystem::temp_directory_path() / L"bakugan-unlock-hidden-test.ini";
-        std::filesystem::remove(unlock_ini);
-        std::wstring uerr;
-        CHECK(save(uc, unlock_ini.wstring(), &uerr));
-        wchar_t ini_val[16];
-        CHECK(GetPrivateProfileStringW(L"Player", L"unlock_hidden_bakugan", L"", ini_val, 16, unlock_ini.c_str()) &&
-              std::wstring(ini_val) == L"off");
-        Config uloaded;
-        CHECK(load(uloaded, unlock_ini.wstring(), &uerr) && !uloaded.unlock_hidden_bakugan);
-
-        CHECK(WritePrivateProfileStringW(L"Player", L"unlock_hidden_bakugan", L"0", unlock_ini.c_str()));
-        CHECK(load(uloaded, unlock_ini.wstring(), &uerr) && !uloaded.unlock_hidden_bakugan);
-        CHECK(WritePrivateProfileStringW(L"Player", L"unlock_hidden_bakugan", L"bogus", unlock_ini.c_str()));
-        CHECK(load(uloaded, unlock_ini.wstring(), &uerr) && uloaded.unlock_hidden_bakugan);
-
-        uloaded.unlock_hidden_bakugan = false;
-        SetEnvironmentVariableW(L"PS3_UNLOCK_HIDDEN_BAKUGAN", nullptr);
-        CHECK(!resolve_unlock_hidden_bakugan(uloaded));
-        SetEnvironmentVariableW(L"PS3_UNLOCK_HIDDEN_BAKUGAN", L"on");
-        CHECK(resolve_unlock_hidden_bakugan(uloaded));
-        SetEnvironmentVariableW(L"PS3_UNLOCK_HIDDEN_BAKUGAN", L"0");
-        CHECK(!resolve_unlock_hidden_bakugan(uloaded));
-        SetEnvironmentVariableW(L"PS3_UNLOCK_HIDDEN_BAKUGAN", L"invalid");
-        CHECK(!resolve_unlock_hidden_bakugan(uloaded));
-        SetEnvironmentVariableW(L"PS3_UNLOCK_HIDDEN_BAKUGAN", nullptr);
-
-        wchar_t env_val[32];
-        apply_environment(uloaded, unlock_ini.wstring());
-        CHECK(GetEnvironmentVariableW(L"PS3_UNLOCK_HIDDEN_BAKUGAN", env_val, 32) &&
-              std::wstring(env_val) == L"off");
-        uloaded.unlock_hidden_bakugan = true;
-        apply_environment(uloaded, unlock_ini.wstring());
-        CHECK(GetEnvironmentVariableW(L"PS3_UNLOCK_HIDDEN_BAKUGAN", env_val, 32) &&
-              std::wstring(env_val) == L"on");
-
-        SetEnvironmentVariableW(L"PS3_UNLOCK_HIDDEN_BAKUGAN", nullptr);
-        std::filesystem::remove(unlock_ini);
-
         auto write_bytes = [](std::vector<uint8_t> &buf, uint32_t va, std::initializer_list<uint8_t> bytes) {
             std::copy(bytes.begin(), bytes.end(), buf.begin() + va);
         };

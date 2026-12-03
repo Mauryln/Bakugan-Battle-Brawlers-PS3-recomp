@@ -67,8 +67,8 @@ const wchar_t *action_name(int a, bool english) {
 Config defaults() {
     Config c;
     const int keys[ACTION_COUNT] = {
-        VK_TAB, '3', 'R', 'P', VK_UP, VK_RIGHT, VK_DOWN, VK_LEFT, '1', '2', 'Q', 'E', 'S',
-        'C',    'X', 'Z', 'F',       VK_UP, VK_RIGHT, VK_DOWN, VK_LEFT, 'I', 'L', 'K', 'J'};
+        VK_TAB, '3', 'R', 'P', VK_UP, VK_RIGHT, VK_DOWN, VK_LEFT, 'Q', 'E', KEY_PREVIOUS, KEY_NEXT, 'T',
+        'C',    'X', 'Z', 'F', 'W', 'D', 'S', 'A', 'I', 'L', 'K', 'J'};
     const int buttons[17] = {SDL_GAMEPAD_BUTTON_BACK,
                              SDL_GAMEPAD_BUTTON_LEFT_STICK,
                              SDL_GAMEPAD_BUTTON_RIGHT_STICK,
@@ -183,15 +183,6 @@ static std::wstring choose(const std::wstring &s, std::initializer_list<const wc
             return s;
     return fallback;
 }
-static bool hidden_bakugan_enabled(std::wstring value, bool fallback) {
-    for (auto &ch : value)
-        ch = static_cast<wchar_t>(towlower(ch));
-    if (value == L"off" || value == L"0" || value == L"false")
-        return false;
-    if (value == L"on" || value == L"1" || value == L"true")
-        return true;
-    return fallback;
-}
 std::wstring binding_text(Binding b) {
     static const wchar_t *prefix[] = {L"none", L"key", L"mouse", L"button", L"axis+", L"axis-"};
     return std::wstring(prefix[(int)b.kind]) + L":" + std::to_wstring(b.code);
@@ -220,6 +211,17 @@ bool parse_binding(const std::wstring &s, Binding &out) {
         }
     return false;
 }
+static bool write_keyboard_map(const Config &c, const std::wstring &path) {
+    // Commit the bindings and their version together, leaving other INI sections alone.
+    std::wstring section = L"keymap_version=" + std::to_wstring(c.keymap_version);
+    section.push_back(L'\0');
+    for (int i = 0; i < ACTION_COUNT; ++i) {
+        section += std::to_wstring(i) + L"=" + binding_text(c.keyboard[i]);
+        section.push_back(L'\0');
+    }
+    return WritePrivateProfileSectionW(L"Keyboard", section.c_str(), path.c_str()) != FALSE;
+}
+
 bool load(Config &c, const std::wstring &path, std::wstring *error) {
     c = defaults();
     if (path.empty() || !std::filesystem::exists(path))
@@ -257,8 +259,6 @@ bool load(Config &c, const std::wstring &path, std::wstring *error) {
                         {L"auto", L"en", L"fr", L"es", L"de", L"it", L"nl", L"sv"}, c.language);
     c.ui_language = choose(get(L"Player", L"LauncherLanguage", c.ui_language, path),
                            {L"auto", L"en", L"es"}, c.ui_language);
-    c.unlock_hidden_bakugan = hidden_bakugan_enabled(
-        get(L"Player", L"unlock_hidden_bakugan", L"on", path), true);
     std::wstring sharp_raw = lower_ws(first_set(L"Sharpness", L"fsr_sharpness", L"0.6"));
     if (sharp_raw == L"low")
         c.sharpness = 1.2f;
@@ -306,14 +306,22 @@ bool load(Config &c, const std::wstring &path, std::wstring *error) {
     auto serial = get(L"Input", L"Serial", L"", path);
     c.device_guid.assign(guid.begin(), guid.end());
     c.device_serial.assign(serial.begin(), serial.end());
+    const auto keyboard_version = get(L"Keyboard", L"keymap_version", L"0", path);
+    wchar_t *version_end = nullptr;
+    const int version = wcstol(keyboard_version.c_str(), &version_end, 10);
+    const bool migrate_keyboard = *version_end != L'\0' || version < KEYMAP_VERSION;
+    if (!migrate_keyboard)
+        c.keymap_version = version;
     for (int i = 0; i < ACTION_COUNT; ++i) {
         auto key = std::to_wstring(i);
         Binding b;
-        if (parse_binding(get(L"Keyboard", key.c_str(), binding_text(c.keyboard[i]), path), b))
+        if (!migrate_keyboard && parse_binding(get(L"Keyboard", key.c_str(), binding_text(c.keyboard[i]), path), b))
             c.keyboard[i] = b;
         if (parse_binding(get(L"Gamepad", key.c_str(), binding_text(c.gamepad[i]), path), b))
             c.gamepad[i] = b;
     }
+    if (migrate_keyboard && !write_keyboard_map(c, path) && error)
+        *error = L"No se pudo migrar el mapeo de teclado";
     return true;
 }
 bool save(const Config &c, const std::wstring &path, std::wstring *error) {
@@ -351,7 +359,6 @@ bool save(const Config &c, const std::wstring &path, std::wstring *error) {
     put(L"Player", L"Version", L"1");
     put(L"Player", L"Language", c.language);
     put(L"Player", L"LauncherLanguage", c.ui_language);
-    put(L"Player", L"unlock_hidden_bakugan", c.unlock_hidden_bakugan ? L"on" : L"off");
     put(L"Graphics", L"Output", c.output);
     put(L"Graphics", L"FPS", L"" PS3_DEFAULT_FPS_CAP);
     put(L"Graphics", L"display_mode", c.display_mode);
@@ -379,9 +386,10 @@ bool save(const Config &c, const std::wstring &path, std::wstring *error) {
     put(L"Input", L"button_prompts", normalize_button_prompts(c.button_prompts, L"auto"));
     for (int i = 0; i < ACTION_COUNT; ++i) {
         auto k = std::to_wstring(i);
-        put(L"Keyboard", k.c_str(), binding_text(c.keyboard[i]));
         put(L"Gamepad", k.c_str(), binding_text(c.gamepad[i]));
     }
+    if (!write_keyboard_map(c, path))
+        ok = false;
     if (!ok && error)
         *error = L"No se pudieron escribir todos los ajustes";
     return ok;
@@ -421,14 +429,6 @@ std::wstring resolve_frame_gen(const Config &c) {
     if (size > 0 && size < std::size(value))
         return choose(value, {bakugan::FRAME_GEN_OFF, bakugan::FRAME_GEN_FSR3}, c.frame_gen);
     return c.frame_gen;
-}
-
-bool resolve_unlock_hidden_bakugan(const Config &c) {
-    wchar_t value[32];
-    const DWORD size = GetEnvironmentVariableW(L"PS3_UNLOCK_HIDDEN_BAKUGAN", value, (DWORD)std::size(value));
-    if (size > 0 && size < std::size(value))
-        return hidden_bakugan_enabled(value, c.unlock_hidden_bakugan);
-    return c.unlock_hidden_bakugan;
 }
 
 std::wstring normalize_button_prompts(const std::wstring &value, const std::wstring &fallback) {
@@ -501,7 +501,6 @@ void apply_environment(const Config &c, const std::wstring &path) {
     env(L"PS3_WINDOW_MODE", c.display_mode);
     env(L"PS3_WINDOW_MONITOR", L"primary");
     env(L"PS3_LANG", c.language == L"auto" ? L"" : c.language);
-    env(L"PS3_UNLOCK_HIDDEN_BAKUGAN", c.unlock_hidden_bakugan ? L"on" : L"off");
     env(L"PS3_VERBOSE", L"0");
     const wchar_t *probes[] = {L"PAD_RECORD",    L"PAD_REPLAY",      L"PAD_FILE",
                                L"PAD_AUTOPRESS", L"PAD_SCRIPT",      L"PAD_STICK",

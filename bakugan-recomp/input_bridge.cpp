@@ -432,8 +432,8 @@ ps3_host_pad_report sample_keyboard(bool foreground, HWND hwnd, MouseCapture &ca
             raw.shift = (GetAsyncKeyState(VK_LSHIFT) & 0x8000) != 0;
             raw.q = (GetAsyncKeyState('Q') & 0x8000) != 0;
             raw.e = (GetAsyncKeyState('E') & 0x8000) != 0;
-            raw.key1 = (GetAsyncKeyState('1') & 0x8000) != 0;
-            raw.key2 = (GetAsyncKeyState('2') & 0x8000) != 0;
+            raw.key1 = (GetAsyncKeyState(player::KEY_PREVIOUS) & 0x8000) != 0;
+            raw.key2 = (GetAsyncKeyState(player::KEY_NEXT) & 0x8000) != 0;
             raw.key3 = (GetAsyncKeyState('3') & 0x8000) != 0;
             raw.up = ((GetAsyncKeyState(VK_UP) | GetAsyncKeyState('W')) & 0x8000) != 0;
             raw.down = ((GetAsyncKeyState(VK_DOWN) | GetAsyncKeyState('S')) & 0x8000) != 0;

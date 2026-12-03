@@ -23,6 +23,7 @@ A partir de esta integración, los desarrollos de **Bakugan: Battle Brawlers —
    - Cuando `RECOMPLAUNCHER_DATA` está definida (o se pasa `--data <ruta>`), todo lo que escribe el juego debe quedar dentro de `{data}`:
      - Configuración: `{data}/player.ini` (en UTF-8 sin BOM UTF-16LE para que el editor INI de RecompLauncher pueda leerlo y modificarlo).
      - Partidas guardadas: `{data}/dev_hdd0/home/00000001/savedata`.
+     - Trofeos PS3: `{data}/trophies/NPWR00874.json`.
      - Caché de shaders: `{data}/cache/shadercache` (excluida automáticamente de backups y cloud saves).
      - Datos preparados del disco: `{data}/game/PS3_GAME/...`.
      - Logs: `{data}/`.
@@ -49,3 +50,25 @@ A partir de esta integración, los desarrollos de **Bakugan: Battle Brawlers —
 2. Compilar el port (`BakuganRecomp.exe`, `BakuganLauncher.exe`) y el instalador (`installer/build.ps1`).
 3. Ejecutar `PlayerInputTest.exe`, `tools/tests/installer_upgrade_test.cs`, `python -m compileall -q tools` y `python tools/test_repository_contract.py`.
 4. Probar el paquete descomprimido en RecompLauncher mediante **Settings → Developers → Developer tools → Add a build** comprobando que no haya errores (rojo) ni advertencias (amarillo) y que el juego arranque y guarde correctamente tanto dentro como fuera de RecompLauncher.
+
+## Trofeos de PS3
+
+El juego guarda el progreso en `trophies/NPWR00874.json` bajo la misma raíz de
+datos que las partidas. Cada desbloqueo se guarda en el momento. RecompLauncher
+recibe el ID por el canal local `RL_SESSION`. Los trofeos que ya constaban en
+el JSON se envían como anteriores a la sesión.
+
+La lista pública de logros se configura en **Developer Hub → PC recomps →
+Achievements**. El manifiesto declara el JSON de progreso en `saves` para
+incluirlo en los respaldos. Genera la lista de catálogo desde tu propio disco
+BLES00758 desde la raíz del repo.
+
+```powershell
+python tools/build_recomp_trophies.py game/PS3_GAME/TROPDIR/NPWR00874_00/TROPHY.TRP diagnostics/recomp-achievements.json
+```
+
+El JSON de catálogo contiene 56 logros. RecompLauncher calcula **Mastered**
+al completar la lista, y el juego registra el platino en su progreso local.
+Verifica la lista en el Developer Hub antes de publicar. Para comprobar el
+canal sin iniciar el juego, compila `PlayerTrophyTest` y ejecuta
+`python tools/test_player_trophies.py`.
