@@ -284,6 +284,37 @@ No prometer 30 FPS ni mejoras de carga sin A/B con imagen y comportamiento idén
   multiplicar el render interno y todos los RT de postproceso del backend, un
   cambio distinto y sin la cobertura de la sonda; se deja fuera.
 
+### Fase D: GPU ociosa, vídeo y deband (2026-12-03)
+
+- **D1 (cinemáticas)**: `video_present` sube el frame al tamaño nativo
+  (`B8G8R8A8_UNORM`, `memcpy` por fila) y lo escala con un triángulo a pantalla
+  completa y sampler lineal sobre `render_targets[fi]`; el clear del target
+  sustituye al `memset` del buffer de salida. `PS3_VIDEO_CPU=1` conserva el
+  bucle antiguo para A/B. Medido con `PERF=1` en la misma ruta: el bloque de
+  vídeo pasó de **0,439 s a 0,096 s** acumulados en 20 ventanas (~4,6×), y el
+  frame de cine capturado es **idéntico píxel a píxel** al de la ruta CPU para
+  los vídeos 1280x720 incluidos. El letterbox 4:3 usa el viewport ya existente;
+  los assets locales son 16:9, así que ese caso queda sin material de prueba.
+  El cambio vive en `rsx_d3d12_backend.c` y se exporta como
+  `patches/0114-d3d12-video-present-gpu.patch`.
+- **D2 (deband)**: `apply_dither` añade ruido interleaved de ±0,5 LSB después
+  del grading, solo en el draw final (`copy_main`, `smaa_blend_main`,
+  `rcas_main`); los pases intermedios lo desactivan junto con el grading.
+  `PS3_DEBAND=0` lo apaga y reproduce el color anterior sin tocar vecinos.
+- **D3 (texturas 2x)**: no implementado. Sin `textures/tex_ss.txt` no escala
+  nada por diseño, y generar la lista exige un volcado
+  (`BAKUGAN_DUMP_UI_TEX=1`), revisión visual y un presupuesto de VRAM; además
+  solo aplica a formatos sin comprimir. Para el arte DXT la vía sigue siendo el
+  pack offline con BC7, no el runtime.
+- **D4 (HUD 2x)**: bloqueado por C'. En el frame de batalla muestreado hay 54
+  draws con `rt_off == 0` (36 a 1280x720 y 18 a 1024x1024) y **ninguno** de área
+  pequeña; el HUD no se dibuja directamente al backbuffer con un viewport
+  diminuto, pero tampoco existe un frame 2x sobre el que heredarlo.
+- **D5 (vértices en GPU)**: los contadores descartan la idea por volumen:
+  ~20,0 MB de `compact_vb` y ~54,1 MB de constantes VP por cuadro con ~1715
+  draws. Subir esos rangos antes de decodificar costaría más que el `vfetch`
+  actual con `RSX_PACK_WORKERS=2`; no se toca.
+
 
 ## 8. Diagnóstico y validación para agentes
 
@@ -299,6 +330,8 @@ No prometer 30 FPS ni mejoras de carga sin A/B con imagen y comportamiento idén
 | `VPCHK=1` | Comparación de vértices contra referencia lenta |
 | `VBFULL=1`, `VTX_POS`, `VP_ATTRS`, `RSX_VTXDBG` | Diagnóstico puntual de vértices |
 | `RSX_CAP`, `CELLMARK_DUMP` | Capturas de targets/cuadros |
+| `PS3_DEBAND=0` | Desactiva el dither de la pasada final; `1` (default) lo activa |
+| `PS3_VIDEO_CPU=1` | Fuerza el escalado de vídeo por CPU para comparar con el draw de GPU (D1) |
 | `D3D12_DBG=1`, `D3D12_GPU_VALIDATION=1` | Validación D3D12/GPU, si está instalada |
 
 Secuencia de aceptación antes de medir rendimiento:
