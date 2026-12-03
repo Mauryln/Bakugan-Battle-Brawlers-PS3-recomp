@@ -110,12 +110,12 @@ La versión retail de PS3 incluye los datos completos de Manion, Ravenoid, Wariu
 
 Conservan modelos, animaciones y audio; las variantes de elemento reutilizan el modelo de la especie con texturas recoloreadas. Las partidas de versiones anteriores funcionan tal cual. Las filas restauradas quedan siempre activas y ya no tocan los datos de guardado.
 
-| Manion Subterra | Ravenoid Ventus | Warius Pyrus | Terrorclaw Ventus |
-| --- | --- | --- | --- |
-| ![Manion Subterra](docs/images/v1.5.1/shop-manion-subterra.webp) | ![Ravenoid Ventus](docs/images/v1.5.1/shop-ravenoid-ventus.webp) | ![Warius Pyrus](docs/images/v1.5.1/shop-warius-pyrus.webp) | ![Terrorclaw Ventus](docs/images/v1.5.1/shop-terrorclaw-ventus.webp) |
+| Manion Subterra | Ravenoid Ventus | Warius Pyrus |
+| --- | --- | --- |
+| ![Manion Subterra](docs/images/v1.5.1/shop-manion-subterra.webp) | ![Ravenoid Ventus](docs/images/v1.5.1/shop-ravenoid-ventus.webp) | ![Warius Pyrus](docs/images/v1.5.1/shop-warius-pyrus.webp) |
 
 <details>
-<summary>Ver todas las variantes de atributos / View all attribute variants</summary>
+<summary>Más variantes de la tienda y Terrorclaw Ventus</summary>
 
 | Manion Aquos | Manion Darkus | Manion Haos |
 | --- | --- | --- |
@@ -125,9 +125,9 @@ Conservan modelos, animaciones y audio; las variantes de elemento reutilizan el 
 | --- | --- | --- |
 | ![Manion Ventus](docs/images/v1.5.1/shop-manion-ventus.webp) | ![Ravenoid Haos](docs/images/v1.5.1/shop-ravenoid-haos.webp) | ![Ravenoid Pyrus](docs/images/v1.5.1/shop-ravenoid-pyrus.webp) |
 
-| Warius Aquos | Warius Darkus |
-| --- | --- |
-| ![Warius Aquos](docs/images/v1.5.1/shop-warius-aquos.webp) | ![Warius Darkus](docs/images/v1.5.1/shop-warius-darkus.webp) |
+| Warius Aquos | Warius Darkus | Terrorclaw Ventus |
+| --- | --- | --- |
+| ![Warius Aquos](docs/images/v1.5.1/shop-warius-aquos.webp) | ![Warius Darkus](docs/images/v1.5.1/shop-warius-darkus.webp) | ![Terrorclaw Ventus](docs/images/v1.5.1/shop-terrorclaw-ventus.webp) |
 
 </details>
 
