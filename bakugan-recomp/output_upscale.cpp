@@ -23,25 +23,30 @@ constexpr u32 INTERMEDIATE_DESCRIPTOR = OUTPUT_FRAMES;
 constexpr u32 SMAA_EDGES_DESCRIPTOR = INTERMEDIATE_DESCRIPTOR + 1;
 constexpr u32 SMAA_WEIGHTS_DESCRIPTOR = SMAA_EDGES_DESCRIPTOR + 1;
 constexpr u32 SMAA_COLOR_DESCRIPTOR = SMAA_WEIGHTS_DESCRIPTOR + 1;
-constexpr u32 HUDLESS_DESCRIPTOR_BASE = SMAA_COLOR_DESCRIPTOR + 1;
+constexpr u32 SHARP_DESCRIPTOR = SMAA_COLOR_DESCRIPTOR + 1;
+constexpr u32 HUDLESS_DESCRIPTOR_BASE = SHARP_DESCRIPTOR + 1;
 struct fsr_output {
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12RootSignature> root;
     ComPtr<ID3D12PipelineState> smaa_edge, smaa_weight, smaa_blend, copy, easu, rcas;
     ComPtr<ID3D12DescriptorHeap> srv_heap, rtv_heap;
     ComPtr<ID3D12Resource> intermediate, smaa_edges, smaa_weights, smaa_color;
+    ComPtr<ID3D12Resource> sharp;
     ID3D12Resource* inputs[OUTPUT_FRAMES * 2]{};
     ID3D12Resource* outputs[OUTPUT_FRAMES * 2]{};
-    UINT srv_step{}, rtv_step{}, constants[28]{};
+    UINT srv_step{}, rtv_step{}, constants[32]{};
     rsx_d3d12_output_rect content{};
     UINT width = 1920, height = 1080;
     UINT input_width = 1280, input_height = 720;
     float sharpness = 0.6f;
     bool fsr_enabled = true, aa_enabled = true, fsr_active = false;
+    bool aa_post = true;
+    UINT sharp_w{}, sharp_h{}, aa_w{}, aa_h{};
     D3D12_RESOURCE_STATES intermediate_state = D3D12_RESOURCE_STATE_COMMON;
     D3D12_RESOURCE_STATES smaa_edges_state = D3D12_RESOURCE_STATE_COMMON;
     D3D12_RESOURCE_STATES smaa_weights_state = D3D12_RESOURCE_STATE_COMMON;
     D3D12_RESOURCE_STATES smaa_color_state = D3D12_RESOURCE_STATE_COMMON;
+    D3D12_RESOURCE_STATES sharp_state = D3D12_RESOURCE_STATE_COMMON;
 };
 fsr_output output;
 
@@ -165,6 +170,18 @@ bool create_rt_2d(UINT w, UINT h, DXGI_FORMAT fmt, UINT heap_index, ComPtr<ID3D1
         cpu_handle(output.srv_heap.Get(), output.srv_step, heap_index));
     return true;
 }
+
+bool ensure_aa_targets(UINT w, UINT h) {
+    if (output.aa_w == w && output.aa_h == h) return true;
+    if (!create_rt_2d(w, h, DXGI_FORMAT_R8G8_UNORM, SMAA_EDGES_DESCRIPTOR,
+                      output.smaa_edges, "SMAA edges") ||
+        !create_rt_2d(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, SMAA_WEIGHTS_DESCRIPTOR,
+                      output.smaa_weights, "SMAA weights")) return false;
+    output.aa_w = w; output.aa_h = h;
+    output.smaa_edges_state = D3D12_RESOURCE_STATE_COMMON;
+    output.smaa_weights_state = D3D12_RESOURCE_STATE_COMMON;
+    return true;
+}
 int resize(void*, u32 width, u32 height);
 
 int initialize(void*, void* device, void*, u32 input_width, u32 input_height,
@@ -190,7 +207,7 @@ int initialize(void*, void* device, void*, u32 input_width, u32 input_height,
     parameters[1].DescriptorTable.pDescriptorRanges = &range1;
     parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    parameters[2].Constants.Num32BitValues = 28;
+    parameters[2].Constants.Num32BitValues = 32;
     parameters[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     D3D12_STATIC_SAMPLER_DESC samplers[2]{};
     for (int s = 0; s < 2; ++s) {
@@ -278,14 +295,9 @@ int initialize(void*, void* device, void*, u32 input_width, u32 input_height,
     if (failed(output.device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&output.rtv_heap)), "RTV heap")) return -1;
     output.srv_step = output.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     output.rtv_step = output.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
-    if (output.aa_enabled) {
-        if (!create_rt_2d(input_width, input_height, DXGI_FORMAT_R8G8_UNORM, SMAA_EDGES_DESCRIPTOR, output.smaa_edges, "SMAA edges") ||
-            !create_rt_2d(input_width, input_height, DXGI_FORMAT_R8G8B8A8_UNORM, SMAA_WEIGHTS_DESCRIPTOR, output.smaa_weights, "SMAA weights"))
-            return -1;
-        if (output.fsr_enabled &&
-            !create_rt_2d(input_width, input_height, DXGI_FORMAT_R8G8B8A8_UNORM, SMAA_COLOR_DESCRIPTOR, output.smaa_color, "SMAA color"))
-            return -1;
-    }
+    if (output.aa_enabled && output.fsr_enabled && !output.smaa_color &&
+        !create_rt_2d(input_width, input_height, DXGI_FORMAT_R8G8B8A8_UNORM, SMAA_COLOR_DESCRIPTOR, output.smaa_color, "SMAA color"))
+        return -1;
     return resize(nullptr, output_width, output_height);
 }
 
@@ -298,6 +310,7 @@ void set_viewport(ID3D12GraphicsCommandList* list, const rsx_d3d12_output_rect& 
 
 int record_output(void* command_list, void* input, void* destination, u32 frame, bool hudless) {
     if (frame >= OUTPUT_FRAMES) return -1;
+    const bool aa_post = output.aa_enabled && output.aa_post && output.fsr_active;
     const u32 descriptor = hudless ? HUDLESS_DESCRIPTOR_BASE + frame : frame;
     const u32 cache_slot = hudless ? OUTPUT_FRAMES + frame : frame;
     auto* list = static_cast<ID3D12GraphicsCommandList*>(command_list);
@@ -322,10 +335,10 @@ int record_output(void* command_list, void* input, void* destination, u32 frame,
     ID3D12DescriptorHeap* heaps[] = {output.srv_heap.Get()};
     list->SetDescriptorHeaps(1, heaps);
     list->SetGraphicsRootSignature(output.root.Get());
-    list->SetGraphicsRoot32BitConstants(2, 28, output.constants, 0);
+    list->SetGraphicsRoot32BitConstants(2, 32, output.constants, 0);
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
-    if (output.aa_enabled) {
+    if (output.aa_enabled && !aa_post) {
         set_viewport(list, {0, 0, output.input_width, output.input_height});
 
         transition(list, output.smaa_edges.Get(), output.smaa_edges_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -369,10 +382,24 @@ int record_output(void* command_list, void* input, void* destination, u32 frame,
         const auto intermediate = cpu_handle(output.rtv_heap.Get(), output.rtv_step, INTERMEDIATE_DESCRIPTOR);
         list->OMSetRenderTargets(1, &intermediate, FALSE, nullptr);
         list->SetPipelineState(output.easu.Get());
-        list->SetGraphicsRootDescriptorTable(0, gpu_handle(output.aa_enabled ? SMAA_COLOR_DESCRIPTOR : descriptor));
+        list->SetGraphicsRootDescriptorTable(0,
+            gpu_handle((output.aa_enabled && !aa_post) ? SMAA_COLOR_DESCRIPTOR : descriptor));
         list->DrawInstanced(3, 1, 0, 0);
         transition(list, output.intermediate.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         output.intermediate_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+
+        if (aa_post) {
+            /* RCAS before the AA pass so sharpening cannot re-introduce steps. */
+            transition(list, output.sharp.Get(), output.sharp_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            const auto sharp_rtv = cpu_handle(output.rtv_heap.Get(), output.rtv_step, SHARP_DESCRIPTOR);
+            list->OMSetRenderTargets(1, &sharp_rtv, FALSE, nullptr);
+            list->SetPipelineState(output.rcas.Get());
+            list->SetGraphicsRootDescriptorTable(0, gpu_handle(INTERMEDIATE_DESCRIPTOR));
+            list->DrawInstanced(3, 1, 0, 0);
+            transition(list, output.sharp.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
+                       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            output.sharp_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        }
     }
 
     set_viewport(list, output.content);
@@ -383,7 +410,45 @@ int record_output(void* command_list, void* input, void* destination, u32 frame,
         list->ClearRenderTargetView(rtv, black, 0, nullptr);
     }
     list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
-    if (output.fsr_active) {
+
+    if (output.fsr_active && aa_post) {
+        /* Post-upscale AA: edges and weights over the RCAS output, at the
+         * output resolution. viewport_sizes.zw must describe `sharp`. */
+        const UINT out_size[] = {output.content.width, output.content.height,
+                                 output.content.width, output.content.height, 0, 0};
+        list->SetGraphicsRoot32BitConstants(2, 6, out_size, 20);
+
+        transition(list, output.smaa_edges.Get(), output.smaa_edges_state,
+                   D3D12_RESOURCE_STATE_RENDER_TARGET);
+        const auto edge_rtv = cpu_handle(output.rtv_heap.Get(), output.rtv_step, SMAA_EDGES_DESCRIPTOR);
+        list->OMSetRenderTargets(1, &edge_rtv, FALSE, nullptr);
+        list->SetPipelineState(output.smaa_edge.Get());
+        list->SetGraphicsRootDescriptorTable(0, gpu_handle(SHARP_DESCRIPTOR));
+        list->DrawInstanced(3, 1, 0, 0);
+        transition(list, output.smaa_edges.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
+                   D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        output.smaa_edges_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+
+        transition(list, output.smaa_weights.Get(), output.smaa_weights_state,
+                   D3D12_RESOURCE_STATE_RENDER_TARGET);
+        const auto weight_rtv = cpu_handle(output.rtv_heap.Get(), output.rtv_step, SMAA_WEIGHTS_DESCRIPTOR);
+        list->OMSetRenderTargets(1, &weight_rtv, FALSE, nullptr);
+        list->SetPipelineState(output.smaa_weight.Get());
+        list->SetGraphicsRootDescriptorTable(0, gpu_handle(SMAA_EDGES_DESCRIPTOR));
+        list->DrawInstanced(3, 1, 0, 0);
+        transition(list, output.smaa_weights.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
+                   D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        output.smaa_weights_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+
+        /* The target RTV was replaced by the two passes above: rebind. */
+        list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+        /* RCAS ran with grading disabled; restore the enable for the final
+         * blend (grading.w lives in constants[31]). */
+        list->SetGraphicsRoot32BitConstants(2, 1, &output.constants[31], 31);
+        list->SetPipelineState(output.smaa_blend.Get());
+        list->SetGraphicsRootDescriptorTable(0, gpu_handle(SHARP_DESCRIPTOR));
+        list->SetGraphicsRootDescriptorTable(1, gpu_handle(SMAA_WEIGHTS_DESCRIPTOR));
+    } else if (output.fsr_active) {
         list->SetPipelineState(output.rcas.Get());
         list->SetGraphicsRootDescriptorTable(0, gpu_handle(INTERMEDIATE_DESCRIPTOR));
     } else {
@@ -415,6 +480,19 @@ int resize(void*, u32 width, u32 height) {
             return -1;
         output.intermediate_state = D3D12_RESOURCE_STATE_COMMON;
     }
+    const bool aa_post = output.aa_enabled && output.aa_post && use_fsr;
+    if (aa_post && (!output.sharp || content.width != output.sharp_w ||
+                    content.height != output.sharp_h)) {
+        if (!create_rt_2d(content.width, content.height, DXGI_FORMAT_R8G8B8A8_UNORM,
+                          SHARP_DESCRIPTOR, output.sharp, "RCAS target"))
+            return -1;
+        output.sharp_state = D3D12_RESOURCE_STATE_COMMON;
+        output.sharp_w = content.width;
+        output.sharp_h = content.height;
+    }
+    if (!ensure_aa_targets(aa_post ? content.width : output.input_width,
+                           aa_post ? content.height : output.input_height))
+        return -1;
     output.width = width;
     output.height = height;
     output.content = content;
@@ -473,6 +551,9 @@ int bakugan_output_configure() {
             return -1;
         }
     }
+    output.aa_post = true;
+    if (const char* post = std::getenv("PS3_AA_POST"))
+        output.aa_post = !(post[0] == '0' && post[1] == '\0');
     output.fsr_enabled = enable != 0;
     output.aa_enabled = aa;
 
@@ -504,9 +585,10 @@ int bakugan_output_configure() {
             if (output.sharpness > 2.0f) output.sharpness = 2.0f;
         }
     }
-    std::fprintf(stderr, "[OUTPUT] %dp internal -> %ux%u, AA=%s, FSR1 sharpness %.2f\n",
+    std::fprintf(stderr, "[OUTPUT] %dp internal -> %ux%u, AA=%s%s, FSR1 sharpness %.2f\n",
                  internal_height, output.width, output.height,
-                 output.aa_enabled ? "smaa" : "off", output.sharpness);
+                 output.aa_enabled ? "smaa" : "off",
+                 output.aa_enabled && output.aa_post ? " (post)" : "", output.sharpness);
     rsx_d3d12_output_pass pass{output.width, output.height, nullptr, initialize, record, shutdown, record_hudless, resize};
     return rsx_d3d12_backend_set_output_pass(&pass);
 }
