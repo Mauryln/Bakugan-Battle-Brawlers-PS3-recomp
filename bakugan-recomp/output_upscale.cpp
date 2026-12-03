@@ -425,6 +425,8 @@ int record_output(void* command_list, void* input, void* destination, u32 frame,
         const UINT out_size[] = {output.content.width, output.content.height,
                                  output.content.width, output.content.height, 0, 0};
         list->SetGraphicsRoot32BitConstants(2, 6, out_size, 20);
+        /* Offsets belong to the target rect, not to the AA textures. */
+        set_viewport(list, {0, 0, output.content.width, output.content.height});
 
         transition(list, output.smaa_edges.Get(), output.smaa_edges_state,
                    D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -450,6 +452,7 @@ int record_output(void* command_list, void* input, void* destination, u32 frame,
 
         /* The target RTV was replaced by the two passes above: rebind. */
         list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+        set_viewport(list, output.content);
         /* RCAS ran with grading disabled; restore the enable for the final
          * blend (grading.w lives in constants[31]). */
         list->SetGraphicsRoot32BitConstants(2, 1, &output.constants[31], 31);
