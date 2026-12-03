@@ -1,7 +1,8 @@
 ﻿# Build BakuganSetup.exe and its payload folder under diagnostics/installer.
 param(
     [string]$BuildDir,
-    [string]$OutputDir
+    [string]$OutputDir,
+    [string]$ReuseSetupPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -85,23 +86,28 @@ if (Test-Path -LiteralPath (Join-Path $outDir 'rpcs3')) {
 
 $icon = Join-Path $root 'bakugan-recomp\assets\bakugan.ico'
 $manifest = Join-Path $PSScriptRoot 'app.manifest'
-$source = Join-Path $PSScriptRoot 'Installer.cs'
 $metadata = Join-Path $PSScriptRoot 'ReleaseMetadata.cs'
-$extract = Join-Path $PSScriptRoot 'SelfExtract.cs'
-$setupSources = @($source, $extract, $metadata)
-$localKeyVault = Join-Path $root 'keys\key_vault.cs'
-if (Test-Path -LiteralPath $localKeyVault -PathType Leaf) {
-    Write-Host 'Incluyendo keys\key_vault.cs local (gitignored) para descifrado SELF nativo.'
-    $setupSources += $localKeyVault
-}
 $exe = Join-Path $outDir 'BakuganSetup.exe'
-& $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- /highentropyva+ /langversion:5 /codepage:65001 `
-    /win32icon:$icon /win32manifest:$manifest /out:$exe /r:System.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll `
-    @setupSources
-if ($LASTEXITCODE -ne 0) { throw "csc falló con $LASTEXITCODE" }
+if ($ReuseSetupPath) {
+    if (-not (Test-Path -LiteralPath $ReuseSetupPath -PathType Leaf)) {
+        throw "No se encuentra el instalador que se debe reutilizar: $ReuseSetupPath"
+    }
+    Copy-Item -LiteralPath $ReuseSetupPath -Destination $exe -Force
+} else {
+    $setupSources = @((Join-Path $PSScriptRoot 'Installer.cs'), (Join-Path $PSScriptRoot 'SelfExtract.cs'), $metadata)
+    $localKeyVault = Join-Path $root 'keys\key_vault.cs'
+    if (Test-Path -LiteralPath $localKeyVault -PathType Leaf) {
+        Write-Host 'Incluyendo keys\key_vault.cs local (gitignored) para descifrado SELF nativo.'
+        $setupSources += $localKeyVault
+    }
+    & $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- /highentropyva+ /langversion:5 /codepage:65001 `
+        /win32icon:$icon /win32manifest:$manifest /out:$exe /r:System.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll `
+        @setupSources
+    if ($LASTEXITCODE -ne 0) { throw "csc falló con $LASTEXITCODE" }
+}
 
 $uninstaller = Join-Path $payload 'Uninstall.exe'
-& $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- /highentropyva+ /langversion:5 /codepage:65001 `
+& $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- /highentropyva+ /warn:4 /langversion:5 /codepage:65001 `
     /win32icon:$icon /win32manifest:$manifest /out:$uninstaller /r:System.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll `
     (Join-Path $PSScriptRoot 'Uninstaller.cs') $metadata
 if ($LASTEXITCODE -ne 0) { throw "csc (Uninstall.exe) falló con $LASTEXITCODE" }
@@ -113,18 +119,33 @@ using System.IO;
 using System.Runtime.InteropServices;
 public static class PeChecksumHelper {
     [DllImport("imagehlp.dll", CharSet = CharSet.Unicode)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern uint MapFileAndCheckSumW(string filename, out uint headerSum, out uint checkSum);
+    private static uint Read(string path, out uint headerSum) {
+        uint checkSum;
+        uint status = MapFileAndCheckSumW(path, out headerSum, out checkSum);
+        if (status != 0 || checkSum == 0)
+            throw new InvalidDataException("Cannot calculate PE checksum (status " + status + "): " + path);
+        return checkSum;
+    }
     public static void Apply(string path) {
-        uint oldSum, newSum;
-        if (MapFileAndCheckSumW(path, out oldSum, out newSum) != 0) return;
+        uint headerSum;
+        uint newSum = Read(path, out headerSum);
         byte[] bytes = File.ReadAllBytes(path);
         int pe = BitConverter.ToInt32(bytes, 0x3C);
         Buffer.BlockCopy(BitConverter.GetBytes(newSum), 0, bytes, pe + 24 + 64, 4);
         File.WriteAllBytes(path, bytes);
     }
+    public static void Verify(string path) {
+        uint headerSum;
+        if (Read(path, out headerSum) != headerSum)
+            throw new InvalidDataException("Invalid PE checksum: " + path);
+    }
 }
 "@
-[PeChecksumHelper]::Apply($exe)
+if (-not $ReuseSetupPath) { [PeChecksumHelper]::Apply($exe) }
 [PeChecksumHelper]::Apply($uninstaller)
+[PeChecksumHelper]::Verify($exe)
+[PeChecksumHelper]::Verify($uninstaller)
 Write-Host "Instalador: $exe"
 Write-Host "Payload:    $payload"

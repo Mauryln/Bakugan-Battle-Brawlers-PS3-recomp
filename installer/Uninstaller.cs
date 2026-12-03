@@ -109,13 +109,16 @@ namespace BakuganUninstaller
 
         internal static void ExecuteUninstall(string installDir, string selfPath, Action<int, string> progress)
         {
+            string full = ValidateInstallDirectory(installDir);
+            if (string.IsNullOrEmpty(full) || !Directory.Exists(full)) return;
+
             Report(progress, 10, Loc.T("Eliminando accesos directos...", "Removing shortcuts..."));
             RemoveShortcuts();
 
             Report(progress, 25, Loc.T("Limpiando registro de usuario...", "Cleaning user registry entry..."));
             try { Registry.CurrentUser.DeleteSubKey(UninstallKey, false); } catch { }
 
-            RemoveInstalledFilesCore(installDir, selfPath, progress);
+            RemoveInstalledFilesCore(full, selfPath, progress);
             Report(progress, 100, Loc.T("Desinstalación completada.", "Uninstallation complete."));
         }
 
@@ -141,14 +144,13 @@ namespace BakuganUninstaller
 
         internal static void RemoveInstalledFiles(string dir, string selfPath)
         {
-            RemoveInstalledFilesCore(dir, selfPath, null);
-        }
-
-        private static void RemoveInstalledFilesCore(string dir, string selfPath, Action<int, string> progress)
-        {
             string full = ValidateInstallDirectory(dir);
             if (string.IsNullOrEmpty(full) || !Directory.Exists(full)) return;
+            RemoveInstalledFilesCore(full, selfPath, null);
+        }
 
+        private static void RemoveInstalledFilesCore(string full, string selfPath, Action<int, string> progress)
+        {
             string normalizedSelf = string.IsNullOrEmpty(selfPath) ? null : Path.GetFullPath(selfPath);
             int totalSteps = AllowedSubdirectories.Length + AllowedRootFiles.Length;
             int step = 0;

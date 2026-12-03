@@ -185,6 +185,16 @@ internal static class InstallerUpgradeTest
         MethodInfo removeMethod = uninstallProgram.GetMethod(
             "RemoveInstalledFiles", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
         Check(removeMethod != null, "RemoveInstalledFiles method not found in Uninstall.exe.");
+        MethodInfo executeMethod = uninstallProgram.GetMethod(
+            "ExecuteUninstall", BindingFlags.Static | BindingFlags.NonPublic);
+        Check(executeMethod != null, "ExecuteUninstall method not found in Uninstall.exe.");
+        Action<int, string> stopBeforeSideEffects = delegate {
+            throw new ApplicationException("Uninstall reached shortcut or registry cleanup before validation.");
+        };
+        bool unsafePathRejected = false;
+        try { executeMethod.Invoke(null, new object[] { Path.GetPathRoot(fixture), null, stopBeforeSideEffects }); }
+        catch (TargetInvocationException ex) { unsafePathRejected = ex.InnerException is InvalidOperationException; }
+        Check(unsafePathRejected, "Uninstall must reject unsafe paths before any cleanup.");
 
         // %LOCALAPPDATA%\BakuganRecomp protection in Installer and Uninstaller
         string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);

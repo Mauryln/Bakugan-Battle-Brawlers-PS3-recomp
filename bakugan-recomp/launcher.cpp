@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <vector>
 #include <string>
+#include <string_view>
 #include <cmath>
 #include "player_config.h"
 #include "gamepad_devices.h"
@@ -1278,8 +1279,10 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
         return 1;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     wchar_t module[32768];
-    GetModuleFileNameW(nullptr, module, 32768);
-    directory = std::filesystem::path(module).parent_path().wstring();
+    const DWORD module_length = GetModuleFileNameW(nullptr, module, static_cast<DWORD>(std::size(module)));
+    if (module_length == 0 || module_length >= std::size(module))
+        return 1;
+    directory = std::filesystem::path(std::wstring_view(module, module_length)).parent_path().wstring();
     launcher_theme::initialize(directory);
     path = player::config_path();
     std::wstring error;
