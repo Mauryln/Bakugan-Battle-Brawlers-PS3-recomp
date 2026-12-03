@@ -6,6 +6,7 @@
 #include "gamepad_devices.h"
 #include "input_context.h"
 #include "input_model.h"
+#include "ppu_recomp.h"
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -22,6 +23,7 @@ extern "C" int rsx_d3d12_backend_take_mouse_wheel(void);
 extern "C" int rsx_d3d12_backend_content_rect(int *, int *, int *, int *);
 extern "C" void rsx_d3d12_backend_set_cursor_visible(int visible);
 extern "C" int rsx_d3d12_backend_video_active(void);
+extern "C" void ppu_register_function(uint64_t, void (*)(ppu_context*));
 SRWLOCK lock = SRWLOCK_INIT;
 HANDLE worker = nullptr, stop_event = nullptr;
 player::Config config;
@@ -83,6 +85,21 @@ struct PortState {
     player::SixaxisState sixaxis{};
 };
 std::array<PortState, MAX_PORTS> ports{};
+std::array<std::atomic<uint64_t>, MAX_PORTS> shake_read_until{};
+
+void observe_shake_sensor_read(ppu_context* ctx) {
+    // BLES00758: CMiniGame00Task calls CHidManager's XYZ getter at 0017B874.
+    // Observe that call per port even when the PC pointer path is disabled.
+    const uint64_t port = ctx->gpr[4];
+    if (ctx->lr == 0x0017B878 && ctx->gpr[2] == 0x006BF858 && port < MAX_PORTS) {
+        const uint64_t now = GetTickCount64();
+        const uint64_t previous = shake_read_until[port].exchange(now + 120, std::memory_order_relaxed);
+        static const bool trace = getenv("BAKUGAN_INPUT_TRACE") != nullptr;
+        if (trace && now >= previous)
+            fprintf(stderr, "[input] Shake Battle reading XYZ on P%u\n", static_cast<unsigned>(port + 1));
+    }
+    func_002A74E0(ctx);
+}
 /* Mirrors the active keyboard/mouse port (0..3) when PcControls=1, or -1. */
 std::atomic<int> pc_mouse_port{-1};
 std::atomic<bool> installed{false};
@@ -328,7 +345,7 @@ ps3_host_pad_report to_host_report(const player::Report &r) {
     return out;
 }
 ps3_host_pad_report sample_gamepad(player::Device *device, bool foreground, ULONGLONG now,
-                                   float dt_sec, PortState &state,
+                                   float dt_sec, PortState &state, bool shake_battle,
                                    player::HostMotion *out_motion = nullptr) {
     std::array<float, player::ACTION_COUNT> gp_values{};
     std::array<float, 3> a{0.0f, 9.80665f, 0.0f}, g{};
@@ -347,7 +364,8 @@ ps3_host_pad_report sample_gamepad(player::Device *device, bool foreground, ULON
         state.sixaxis = {};
     }
     return to_host_report(player::make_gamepad_report(
-        gp_values, config, real, a, g, dt_sec, now, state.sixaxis, state.pulse));
+        gp_values, config, real, a, g, dt_sec, now, state.sixaxis, state.pulse,
+        shake_battle));
 }
 void reset_keyboard_state(MouseCapture &capture,
                           float &mouse_virt_x, float &mouse_virt_y,
@@ -377,9 +395,10 @@ ps3_host_pad_report sample_keyboard(bool foreground, HWND hwnd, MouseCapture &ca
                                     player::SixaxisState &kb_sixaxis,
                                     const VirtualMouse &vm, ULONGLONG now, float dt_sec,
                                     player::MotionPulse &pulse,
-                                    const player::HostMotion &mirrored_motion) {
+                                    const player::HostMotion &mirrored_motion, bool shake_battle) {
     std::array<float, player::ACTION_COUNT> kb_values{};
     const bool overlay_open = bakugan_savedata_overlay_active();
+    int raw_dx = 0, raw_dy = 0;
     if (foreground && !overlay_open) {
         int mouse_buttons = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) ? 1 : 0) |
                             ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) ? 2 : 0);
@@ -390,7 +409,6 @@ ps3_host_pad_report sample_keyboard(bool foreground, HWND hwnd, MouseCapture &ca
         const int wheel = wheel_pulse.step(notches, now);
 
         bool in_client = false;
-        int raw_dx = 0, raw_dy = 0;
 
         if (config.pc_controls) {
             const player::GameInputContext context =
@@ -423,7 +441,10 @@ ps3_host_pad_report sample_keyboard(bool foreground, HWND hwnd, MouseCapture &ca
             raw.right = ((GetAsyncKeyState(VK_RIGHT) | GetAsyncKeyState('D')) & 0x8000) != 0;
             raw.wheel = wheel;
             raw.pointer_valid = vm.active || in_client;
-            raw.shake_throw = shake_detector.step(raw_dx, raw_dy, dt_sec, now);
+            if (shake_battle)
+                shake_detector.reset();
+            else
+                raw.shake_throw = shake_detector.step(raw_dx, raw_dy, dt_sec, now);
 
             const bool dpad_any = raw.up || raw.down || raw.left || raw.right;
             player::publish_pointer_nav(nav_switch.step(dpad_any, raw_dx, raw_dy));
@@ -450,7 +471,7 @@ ps3_host_pad_report sample_keyboard(bool foreground, HWND hwnd, MouseCapture &ca
     }
     ps3_host_pad_report result = to_host_report(player::make_keyboard_mouse_report(
         kb_values, mouse_virt_x, mouse_virt_y, config, dt_sec, now, kb_sixaxis, pulse,
-        foreground && !overlay_open, mirrored_motion));
+        foreground && !overlay_open, mirrored_motion, shake_battle, raw_dx, raw_dy));
     if (foreground && !overlay_open && vm.active)
         result.buttons |= (uint16_t)vm.segs[vm.cur].pad;
     return result;
@@ -556,8 +577,9 @@ unsigned __stdcall run(void *arg) {
             next_ports[p].device_id = dev->id;
             next_prompt_styles[p] = player::prompt_style_from_gamepad_type(dev->type);
             player::HostMotion sampled_motion;
+            const bool shake_battle = now < shake_read_until[p].load(std::memory_order_relaxed);
             next_ports[p].report =
-                sample_gamepad(dev, foreground, now, dt_sec, next_ports[p], &sampled_motion);
+                sample_gamepad(dev, foreground, now, dt_sec, next_ports[p], shake_battle, &sampled_motion);
             if (p == 0)
                 primary_motion = sampled_motion;
             if (!state.empty()) state += " | ";
@@ -574,8 +596,9 @@ unsigned __stdcall run(void *arg) {
             next_ports[kb_p].device_id = 0;
             next_prompt_styles[kb_p] = config.pc_controls ? player::ButtonPromptStyle::KeyboardMouse
                                                          : player::ButtonPromptStyle::PlayStation;
+            const bool shake_battle = now < shake_read_until[kb_p].load(std::memory_order_relaxed);
             next_ports[kb_p].report = sample_keyboard(foreground, hwnd, capture, mouse_virt_x, mouse_virt_y,
-                mouse_look_x, mouse_look_y, kb_sixaxis, vm, now, dt_sec, kb_pulse, primary_motion);
+                mouse_look_x, mouse_look_y, kb_sixaxis, vm, now, dt_sec, kb_pulse, primary_motion, shake_battle);
             if (!state.empty()) state += " | ";
             state += "P" + std::to_string(kb_p + 1) + (vm.active ? ": keyboard/mouse (script)" : ": keyboard/mouse");
         } else {
@@ -743,12 +766,16 @@ bool bakugan_input_install() {
         fixed_prompt_style =
             player::resolve_prompt_style(config.button_prompts, player::ButtonPromptStyle::PlayStation);
     }
+    const char *const motion_mode = config.motion == player::MotionMode::RightStick ? "right stick only"
+        : config.motion == player::MotionMode::Sensors ? "sensors only" : "hybrid";
+    fprintf(stderr, "[input] Sixaxis mode: %s\n", motion_mode);
     prompt_turn = {};
     port_prompt_styles = {};
     for (int i = 0; i < MAX_PORTS; ++i) {
         ports[i] = {};
         ports[i].report = neutral_report();
         rumble_targets[i] = {};
+        shake_read_until[i].store(0, std::memory_order_relaxed);
     }
     pc_mouse_port.store(-1, std::memory_order_relaxed);
     stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -777,6 +804,7 @@ bool bakugan_input_install() {
         return false;
     }
     installed = true;
+    ppu_register_function(0x002A74E0, observe_shake_sensor_read);
     ps3_pad_set_host_provider(provider, nullptr);
     ps3_pad_set_host_actuator(actuator_sink, nullptr);
     return true;

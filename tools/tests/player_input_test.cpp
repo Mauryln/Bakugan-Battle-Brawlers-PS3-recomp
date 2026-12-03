@@ -580,6 +580,172 @@ int main() {
     CHECK(prof_fast.sensors[0] == 670 && prof_fast.sensors[2] == 354);
     CHECK(prof_smooth.sensors[0] < prof_standard.sensors[0] && prof_standard.sensors[0] < prof_fast.sensors[0]);
 
+    {
+        const Config shake_config = defaults();
+        std::array<float, ACTION_COUNT> actions{};
+        SixaxisState state;
+        MotionPulse button;
+        actions[R3] = actions[MOTION_THROW] = 1.0f; // Same physical button in the stock map.
+        const std::array<uint16_t, 4> neutral{512, 399, 512, 512};
+        auto rep = make_gamepad_report(actions, shake_config, false, fa, {}, 0.004f, 0, state, button);
+        CHECK(rep.sensors != neutral && button.active);
+        for (uint64_t ms = 4; ms < 320; ms += 4) {
+            rep = make_gamepad_report(actions, shake_config, false, fa, {}, 0.004f, ms, state, button, true);
+            CHECK(rep.buttons & (1u << R3));
+            CHECK(rep.sensors == neutral && !button.active);
+        }
+        rep = make_gamepad_report(actions, shake_config, false, fa, {}, 0.004f, 320, state, button);
+        CHECK(rep.sensors == neutral && !button.active); // Held R3 cannot retrigger on exit.
+        actions = {};
+        make_gamepad_report(actions, shake_config, false, fa, {}, 0.004f, 324, state, button);
+        actions[MOTION_THROW] = 1.0f;
+        make_gamepad_report(actions, shake_config, false, fa, {}, 0.004f, 328, state, button);
+        CHECK(button.active); // The separate throwing action is still available in ordinary play.
+    }
+
+    // An ordinary progressive sweep reaches the same +/-113 calibrated endpoints
+    // outside the minigame, including the first samples after the scoring read ends.
+    {
+        const Config cfg = defaults();
+        SixaxisState normal_state, shake_state;
+        MotionPulse normal_button, shake_button;
+        for (int i = 0; i <= 240; ++i) {
+            std::array<float, ACTION_COUNT> actions{};
+            const float travel = std::min(i / 120.0f, 1.0f);
+            actions[R_RIGHT] = travel;
+            actions[R_UP] = travel;
+            const auto normal = make_gamepad_report(actions, cfg, false, fa, {},
+                0.004f, i * 4, normal_state, normal_button);
+            const auto switched = make_gamepad_report(actions, cfg, false, fa, {},
+                0.004f, i * 4, shake_state, shake_button, i < 80);
+            if (i >= 80)
+                CHECK(normal.sensors == switched.sensors && normal.rx == switched.rx && normal.ry == switched.ry);
+            if (i == 240)
+                CHECK(switched.sensors[0] == 625 && switched.sensors[2] == 399);
+        }
+    }
+
+    // Check all three deltas at guest cadence for circular, horizontal and
+    // vertical gestures. The source reports are sampled at host cadence.
+    {
+        const auto verify_guest_reversals = [](const std::vector<Report> &reports) {
+            for (size_t phase = 0; phase < 33; ++phase) {
+                std::array<float, 3> previous{};
+                int reversals = 0;
+                for (size_t ms = phase; (ms + 3) / 4 < reports.size(); ms += 33) {
+                    const auto &sensors = reports[(ms + 3) / 4].sensors;
+                    std::array<float, 3> current{};
+                    for (size_t axis = 0; axis < current.size(); ++axis) {
+                        current[axis] = std::clamp((int(sensors[axis]) - 512) /
+                            SIXAXIS_ONE_G_COUNTS, -1.0f, 1.0f);
+                    }
+                    const float length = std::hypot(current[0], current[1], current[2]);
+                    if (length == 0.0f)
+                        continue;
+                    const float dot = (current[0] * previous[0] + current[1] * previous[1] +
+                                       current[2] * previous[2]) / length;
+                    if (dot < 0.5f && std::abs(current[0] - previous[0]) > 1.0f &&
+                        std::abs(current[1] - previous[1]) > 1.2f &&
+                        std::abs(current[2] - previous[2]) > 1.5f)
+                        ++reversals;
+                    for (size_t axis = 0; axis < current.size(); ++axis)
+                        previous[axis] = current[axis] / length;
+                }
+                CHECK(reversals >= 6);
+            }
+        };
+
+        const Config cfg = defaults();
+        Config stick_only = cfg;
+        stick_only.motion = MotionMode::RightStick;
+        const HostMotion connected_pad{true, {3.0f, 8.0f, -4.0f}, {0.0f, 0.7f, 0.0f}};
+        const HostMotion quiet_pad{true, {0.0f, 9.80665f, 0.0f}, {0.0f, 0.02f, 0.0f}};
+        for (int pattern = 0; pattern < 3; ++pattern) {
+            SixaxisState stick_state, stick_only_state, hybrid_state, mouse_state, mirrored_mouse_state;
+            MotionPulse stick_button, stick_only_button, hybrid_button, mouse_button, mirrored_mouse_button;
+            std::vector<Report> stick_reports, hybrid_reports, mouse_reports;
+            for (uint64_t ms = 0; ms <= 650; ms += 4) {
+                const float angle = 0.023f * ms;
+                const float x = pattern == 1 ? 0.0f : 0.85f * std::cos(angle);
+                const float y = pattern == 0 ? 0.0f : 0.85f * std::sin(angle);
+                std::array<float, ACTION_COUNT> actions{};
+                actions[R_RIGHT] = std::max(x, 0.0f);
+                actions[R_LEFT] = std::max(-x, 0.0f);
+                actions[R_DOWN] = std::max(y, 0.0f);
+                actions[R_UP] = std::max(-y, 0.0f);
+                stick_reports.push_back(make_gamepad_report(actions, cfg, false, fa, {},
+                    0.004f, ms, stick_state, stick_button, true));
+                const auto forced_stick = make_gamepad_report(actions, stick_only, true,
+                    connected_pad.accel, connected_pad.gyro, 0.004f, ms, stick_only_state, stick_only_button, true);
+                CHECK(forced_stick.sensors == stick_reports.back().sensors);
+                hybrid_reports.push_back(make_gamepad_report(actions, cfg, true,
+                    quiet_pad.accel, quiet_pad.gyro, 0.004f, ms, hybrid_state, hybrid_button, true));
+                const int dx = static_cast<int>(std::lround(6 * x));
+                const int dy = static_cast<int>(std::lround(6 * y));
+                mouse_reports.push_back(make_keyboard_mouse_report({}, 0, 0, cfg,
+                    0.004f, ms, mouse_state, mouse_button, true, {}, true, dx, dy));
+                const auto mirrored_mouse = make_keyboard_mouse_report({}, 0, 0, cfg,
+                    0.004f, ms, mirrored_mouse_state, mirrored_mouse_button, true, connected_pad, true, dx, dy);
+                CHECK(mirrored_mouse.sensors == mouse_reports.back().sensors);
+            }
+            verify_guest_reversals(stick_reports);
+            verify_guest_reversals(hybrid_reports);
+            verify_guest_reversals(mouse_reports);
+        }
+
+        const auto mouse_peak = [&](int dx, bool shake_battle) {
+            SixaxisState state;
+            MotionPulse button;
+            return make_keyboard_mouse_report({}, 0, 0, cfg, 0.004f, 20,
+                state, button, true, {}, shake_battle, dx, 0);
+        };
+        const auto slow = mouse_peak(1, true), fast = mouse_peak(8, true);
+        for (size_t axis = 0; axis < 3; ++axis)
+            CHECK(fast.sensors[axis] > slow.sensors[axis]);
+        CHECK(mouse_peak(8, false).sensors == mouse_peak(0, false).sensors);
+
+        const auto stick_peak = [&](float travel) {
+            SixaxisState state;
+            MotionPulse button;
+            make_gamepad_report({}, cfg, false, fa, {}, 0.004f, 0, state, button, true);
+            std::array<float, ACTION_COUNT> actions{};
+            actions[R_RIGHT] = travel;
+            return make_gamepad_report(actions, cfg, false, fa, {}, 0.004f, 4, state, button, true);
+        };
+        const auto slow_stick = stick_peak(0.015f), fast_stick = stick_peak(0.10f);
+        for (size_t axis = 0; axis < 3; ++axis)
+            CHECK(fast_stick.sensors[axis] > slow_stick.sensors[axis]);
+    }
+
+    // Physical motion interrupts a synthetic shake immediately and holds
+    // priority between peaks. Quiet sensors let the stick take over again.
+    for (const bool gyro_present : {false, true}) {
+        const Config hybrid = defaults();
+        Config sensors_only = hybrid;
+        sensors_only.motion = MotionMode::Sensors;
+        SixaxisState physical_state, hybrid_state, sensors_only_state;
+        MotionPulse physical_button, hybrid_button, sensors_only_button;
+        for (uint64_t ms = 0; ms <= 400; ms += 4) {
+            const bool physical_peak = ms == 80 || ms == 152;
+            const std::array<float, 3> accel{physical_peak && !gyro_present ? 12.0f : 0.0f, 9.80665f, 0.0f};
+            const std::array<float, 3> gyro{0.0f, physical_peak && gyro_present ? 1.0f : 0.0f, 0.0f};
+            std::array<float, ACTION_COUNT> buttons{};
+            buttons[R3] = buttons[MOTION_THROW] = 1.0f;
+            buttons[ms % 40 < 20 ? R_RIGHT : R_LEFT] = 1.0f;
+            const auto physical = make_gamepad_report({}, hybrid, true, accel, gyro,
+                0.004f, ms, physical_state, physical_button, true);
+            const auto hybrid_report = make_gamepad_report(buttons, hybrid, true, accel, gyro,
+                0.004f, ms, hybrid_state, hybrid_button, true);
+            const auto sensor_report = make_gamepad_report(buttons, sensors_only, true, accel, gyro,
+                0.004f, ms, sensors_only_state, sensors_only_button, true);
+            CHECK(sensor_report.sensors == physical.sensors);
+            if (ms >= 80 && ms < 302)
+                CHECK(hybrid_report.sensors == physical.sensors);
+            if (ms == 76 || ms == 400)
+                CHECK(hybrid_report.sensors[2] != physical.sensors[2]);
+        }
+    }
+
     // Vibration scaling (0%, 50%, 100%, small motor balance, and out-of-range clamping)
     uint16_t r_lo = 0, r_hi = 0;
     scale_rumble_motors(65535, 65535, 0, r_lo, r_hi);
@@ -1016,7 +1182,7 @@ int main() {
         CHECK(out.values[R1] > 0.25f && out.values[L1] > 0.25f && out.values[L2] > 0.25f);
         CHECK(out.use_pointer && !out.look_with_mouse);
 
-        /* Shake throw fires in PowerAndThrow, PowerBattle, or whenever R2 is held. */
+        /* Shake Battle takes mouse motion through the XYZ synthesizer. */
         out = {};
         raw = {};
         raw.shake_throw = true;
@@ -1026,8 +1192,9 @@ int main() {
         apply_pc_scheme(GameInputContext::PowerAndThrow, raw, out);
         CHECK(out.values[MOTION_THROW] > 0.25f);
         out = {};
+        raw.space = true;
         apply_pc_scheme(GameInputContext::PowerBattle, raw, out);
-        CHECK(out.values[MOTION_THROW] > 0.25f);
+        CHECK(out.values[MOTION_THROW] == 0.0f && out.values[R2] > 0.25f);
         out = {};
         raw.space = true;
         apply_pc_scheme(GameInputContext::Menu, raw, out);

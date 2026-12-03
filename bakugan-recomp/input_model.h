@@ -15,6 +15,12 @@ struct MotionPulse {
     uint64_t start = 0;
     bool held = false, active = false;
 };
+struct ShakeState {
+    float stick_x = 0.0f, stick_y = 0.0f;
+    float strength = 0.0f;
+    uint64_t start_ms = 0, until_ms = 0;
+    bool stick_seeded = false;
+};
 /* Raw physical motion sampled from a host gamepad in the same tick. It is
  * mirrored into the keyboard/mouse pad so a title that binds the human player
  * to that port still sees the controller's Sixaxis instead of ignoring it. */
@@ -159,6 +165,8 @@ inline float step_sensor_y_tilt(float current, float target, float dt_sec) {
     return (std::abs(target) < 1e-5f && std::abs(next) < 5e-4f) ? 0.0f : next;
 }
 struct SixaxisState {
+    ShakeState shake;
+    uint64_t physical_shake_until_ms = 0;
     float tilt_x = 0.0f;
     float tilt_y = 0.0f;
     float stick_tilt_x = 0.0f;
@@ -349,7 +357,8 @@ inline Report make_report_with_tilt(const std::array<float, ACTION_COUNT> &value
                                     MotionMode mode, bool real_motion, const std::array<float, 3> &accel,
                                     const std::array<float, 3> &gyro, uint64_t now, MotionPulse &pulse,
                                     bool gyro_invert_x = false, float tilt_scale = 1.0f,
-                                    float sensor_y_tilt = std::numeric_limits<float>::quiet_NaN()) {
+                                    float sensor_y_tilt = std::numeric_limits<float>::quiet_NaN(),
+                                    bool allow_throw_pulse = true) {
     Report r;
     for (int a = 0; a < 16; ++a)
         if (values[a] > 0.25f)
@@ -390,7 +399,14 @@ inline Report make_report_with_tilt(const std::array<float, ACTION_COUNT> &value
     r.sensors[1] = sensor(s1_base + s1_delta);
     r.sensors[2] = apply_tilt(base_s2, sy);
     r.sensors[3] = sensor(base_s3 + sx * (SIXAXIS_YAW_COUNTS_PER_90DPS * scale));
-    bool press = values[MOTION_THROW] > 0.25f;
+    const bool press = values[MOTION_THROW] > 0.25f;
+    if (!allow_throw_pulse) {
+        // R3 and MOTION_THROW share a default gamepad binding. Track its
+        // release without carrying a throw pulse through a shake battle.
+        pulse = {};
+        pulse.held = press;
+        return r;
+    }
     if (press && !pulse.held) {
         pulse.start = now;
         pulse.active = true;
@@ -413,28 +429,95 @@ inline Report make_report_with_tilt(const std::array<float, ACTION_COUNT> &value
     }
     return r;
 }
+inline void apply_shake(ShakeState &state, float speed, uint64_t now, Report &report) {
+    constexpr uint64_t SHAKE_HALF_PERIOD_MS = 72;
+    if (speed > 0.0f) {
+        if (now >= state.until_ms)
+            state.start_ms = now;
+        state.strength = std::min(speed, 1.0f);
+        // Keep both signs visible to the guest even after an isolated motion sample.
+        state.until_ms = now + 2 * SHAKE_HALF_PERIOD_MS;
+    }
+    if (now >= state.until_ms)
+        return;
+
+    // CMiniGame00Task compares successive XYZ samples, including Z alongside
+    // X or Y in its stricter checks. Keep a 2G floor and scale up to 3G.
+    const float amplitude = (2.0f + state.strength) * SIXAXIS_ONE_G_COUNTS;
+    const bool negative = ((now - state.start_ms) / SHAKE_HALF_PERIOD_MS) % 2 != 0;
+    const float impulse = negative ? -amplitude : amplitude;
+    report.sensors[0] = sensor(512.0f + impulse);
+    report.sensors[1] = sensor(399.0f + impulse);
+    report.sensors[2] = sensor(512.0f + impulse);
+}
+
+inline void apply_stick_shake(ShakeState &state, float x, float y, float dt_sec,
+                             uint64_t now, Report &report) {
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(dt_sec) || dt_sec <= 0.0f) {
+        state = {};
+        return;
+    }
+    constexpr float FULL_STICK_TRAVEL_PER_SECOND = 20.0f;
+    const float speed = state.stick_seeded
+        ? std::hypot(x - state.stick_x, y - state.stick_y) / (dt_sec * FULL_STICK_TRAVEL_PER_SECOND)
+        : 0.0f;
+    state.stick_x = x;
+    state.stick_y = y;
+    state.stick_seeded = true;
+    apply_shake(state, speed, now, report);
+}
+
+inline bool physical_shake_active(SixaxisState &state, const std::array<float, 3> &accel,
+                                  const std::array<float, 3> &gyro, uint64_t now) {
+    constexpr float GRAVITY = 9.80665f;
+    constexpr float ACCEL_THRESHOLD = 0.18f * GRAVITY;
+    constexpr float GYRO_THRESHOLD = 0.65f; // rad/s
+    constexpr uint64_t PHYSICAL_HOLD_MS = 150;
+    const float magnitude = std::hypot(accel[0], accel[1], accel[2]);
+    const float accel_change = state.accel_seeded
+        ? std::hypot(accel[0] - state.accel[0], accel[1] - state.accel[1], accel[2] - state.accel[2])
+        : 0.0f;
+    // A steady tilt still measures about 1G. Give an actual shake priority
+    // between its peaks so the guest receives a single motion source.
+    if (std::abs(magnitude - GRAVITY) > ACCEL_THRESHOLD || accel_change > ACCEL_THRESHOLD ||
+        std::hypot(gyro[0], gyro[1], gyro[2]) > GYRO_THRESHOLD)
+        state.physical_shake_until_ms = now + PHYSICAL_HOLD_MS;
+    return now < state.physical_shake_until_ms;
+}
+
 inline Report make_gamepad_report(const std::array<float, ACTION_COUNT> &values, const Config &config,
                                   bool has_sensors, const std::array<float, 3> &accel,
                                   const std::array<float, 3> &gyro, float dt_sec, uint64_t now,
-                                  SixaxisState &sixaxis, MotionPulse &pulse) {
+                                  SixaxisState &sixaxis, MotionPulse &pulse,
+                                  bool shake_battle = false) {
     const bool real = has_sensors && config.motion != MotionMode::RightStick && finite_motion(accel, gyro);
+    const bool hybrid_shake = shake_battle && real && config.motion == MotionMode::Auto;
+    if (!hybrid_shake)
+        sixaxis.physical_shake_until_ms = 0;
+    const bool use_stick_shake = shake_battle && (!real ||
+        (hybrid_shake && !physical_shake_active(sixaxis, accel, gyro, now)));
     const float stick_x = values[R_RIGHT] - values[R_LEFT];
     const float stick_y = values[R_DOWN] - values[R_UP];
     float tilt_x = 0.0f, tilt_y = 0.0f;
     std::array<float, 3> filtered_accel{}, filtered_gyro{};
     step_sixaxis(sixaxis, stick_x, stick_y, 0.0f, real, accel, gyro, config, dt_sec,
                  tilt_x, tilt_y, filtered_accel, filtered_gyro);
-    const float sensor_tilt_x = real ? (config.motion == MotionMode::Auto ? sixaxis.stick_tilt_x : 0.0f) : tilt_x;
-    const float sensor_tilt_y = real ? (config.motion == MotionMode::Auto ? sixaxis.stick_tilt_y : 0.0f) : tilt_y;
+    const bool mix_stick = config.motion == MotionMode::Auto && !shake_battle;
+    const float sensor_tilt_x = real ? (mix_stick ? sixaxis.stick_tilt_x : 0.0f) : tilt_x;
+    const float sensor_tilt_y = real ? (mix_stick ? sixaxis.stick_tilt_y : 0.0f) : tilt_y;
     const float sensor_throw_y =
-        real ? (config.motion == MotionMode::Auto ? sixaxis.stick_sensor_y_tilt : 0.0f) : sixaxis.sensor_y_tilt;
+        real ? (mix_stick ? sixaxis.stick_sensor_y_tilt : 0.0f) : sixaxis.sensor_y_tilt;
     Report report = make_report_with_tilt(values, sensor_tilt_x, sensor_tilt_y, config.motion, real,
                                           filtered_accel, filtered_gyro, now, pulse,
-                                          false, config.gyro_sensitivity, sensor_throw_y);
+                                          false, config.gyro_sensitivity, sensor_throw_y, !shake_battle);
     if (real) {
         report.rx = stick(std::max(0.0f, -tilt_x), std::max(0.0f, tilt_x));
         report.ry = stick(std::max(0.0f, -tilt_y), std::max(0.0f, tilt_y));
     }
+    if (use_stick_shake)
+        apply_stick_shake(sixaxis.shake, stick_x, stick_y, dt_sec, now, report);
+    else
+        sixaxis.shake = {};
     return report;
 }
 inline Report make_keyboard_mouse_report(const std::array<float, ACTION_COUNT> &values,
@@ -442,14 +525,18 @@ inline Report make_keyboard_mouse_report(const std::array<float, ACTION_COUNT> &
                                          const Config &config, float dt_sec, uint64_t now,
                                          SixaxisState &sixaxis, MotionPulse &pulse,
                                          bool active = true,
-                                         const HostMotion &real = HostMotion{}) {
+                                         const HostMotion &mirrored_motion = HostMotion{},
+                                         bool shake_battle = false, int mouse_dx = 0, int mouse_dy = 0) {
     auto out_values = values;
     float tilt_x = 0.0f, tilt_y = 0.0f;
     std::array<float, 3> a{0.0f, 9.80665f, 0.0f}, g{}, filt_a{0.0f, 9.80665f, 0.0f}, filt_g{};
-    const bool has_real = real.valid && finite_motion(real.accel, real.gyro);
+    // The mirrored sensors belong to another port. During a shake battle
+    // each port must supply its own motion, including the mouse port.
+    const bool has_real = !shake_battle && config.motion != MotionMode::RightStick &&
+                          mirrored_motion.valid && finite_motion(mirrored_motion.accel, mirrored_motion.gyro);
     if (has_real) {
-        a = real.accel;
-        g = real.gyro;
+        a = mirrored_motion.accel;
+        g = mirrored_motion.gyro;
     }
     if (active) {
         const float kb_tilt_x = out_values[R_RIGHT] - out_values[R_LEFT];
@@ -471,8 +558,18 @@ inline Report make_keyboard_mouse_report(const std::array<float, ACTION_COUNT> &
         out_values[R_DOWN] = 0.0f;
     }
     const MotionMode kb_mode = config.motion == MotionMode::Sensors ? MotionMode::Auto : config.motion;
-    return make_report_with_tilt(out_values, tilt_x, tilt_y, kb_mode, has_real, filt_a, filt_g, now, pulse,
-                                 false, config.gyro_sensitivity, active ? sixaxis.sensor_y_tilt : 0.0f);
+    Report report = make_report_with_tilt(out_values, tilt_x, tilt_y, kb_mode, has_real, filt_a, filt_g, now, pulse,
+        false, config.gyro_sensitivity, active ? sixaxis.sensor_y_tilt : 0.0f,
+        !shake_battle);
+    if (shake_battle && active && std::isfinite(dt_sec) && dt_sec > 0.0f) {
+        constexpr float FULL_MOUSE_PIXELS_PER_SECOND = 2000.0f;
+        const float speed = std::hypot(static_cast<float>(mouse_dx), static_cast<float>(mouse_dy)) /
+                            (dt_sec * FULL_MOUSE_PIXELS_PER_SECOND);
+        apply_shake(sixaxis.shake, speed, now, report);
+    } else {
+        sixaxis.shake = {};
+    }
+    return report;
 }
 inline Report make_report(const std::array<float, ACTION_COUNT> &values, MotionMode mode, bool real_motion,
                           const std::array<float, 3> &accel, const std::array<float, 3> &gyro, uint64_t now,
