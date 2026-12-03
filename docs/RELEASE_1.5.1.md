@@ -4,7 +4,12 @@
 
 ## English
 
-Windows x64 build `1.5.1.0`. This release consolidates everything prepared for the unreleased v1.5.0 and the controller hotfix.
+Windows x64 build `1.5.1.0`.
+
+> [!IMPORTANT]
+> **Linux build delayed.** The Linux AppImage is not part of this release. It will be published later while we resolve packaging issues; this release contains the Windows package only.
+
+This release consolidates everything prepared for the unreleased v1.5.0 and the controller hotfix.
 
 ### Highlights
 
@@ -51,9 +56,19 @@ All five release artifacts report zero detections.
 
 The port and toolkit were built with clang-cl and Ninja in Release; the launcher was rebuilt with MSVC `/MT`. The native input tests, configuration boot fixture, installer upgrade test, player input/pad provider tests, repository contract test and 20 toolkit tests passed.
 
+### Install / Upgrade
+
+- **Fresh install:** extract the complete ZIP (`BakuganSetup.exe` needs the `payload` folder beside it), run `BakuganSetup.exe`, select your European `BLES00758` `.iso` or extracted `PS3_GAME` folder, and click **Install / Update**.
+- **Upgrade from v1.2.0 – v1.4.0:** close the game and launcher, extract the ZIP, run `BakuganSetup.exe`, select your existing install folder and leave the ISO/folder field blank. Your saves and `player.ini` are preserved.
+
 ## Español
 
-Compilación `1.5.1.0` para Windows x64. Esta versión reúne todo lo preparado para la 1.5.0 (no publicada) y el hotfix de mandos.
+Compilación `1.5.1.0` para Windows x64.
+
+> [!IMPORTANTE]
+> **Versión de Linux aplazada.** El AppImage de Linux no forma parte de esta release. Se publicará más adelante mientras resolvemos problemas de empaquetado; esta release incluye solo el paquete de Windows.
+
+Esta versión reúne todo lo preparado para la 1.5.0 (no publicada) y el hotfix de mandos.
 
 ### Novedades
 
@@ -99,3 +114,8 @@ Los cinco artefactos de la release no presentan detecciones.
 | `Bakugan-Battle-Brawlers-Recomp-1.5.1-win64.zip` | `258f7c2f28f864649b4eee5cc0f5fb7094174541f2d9a723a96ea518618bef4b` | [0/67](https://www.virustotal.com/gui/file/258f7c2f28f864649b4eee5cc0f5fb7094174541f2d9a723a96ea518618bef4b) |
 
 El port y el toolkit se compilaron en Release con clang-cl y Ninja; el launcher se recompiló con MSVC `/MT`. Pasaron las pruebas nativas de entrada, arranque con configuración, actualización del instalador, entrada/pad del jugador, contrato del repositorio y las 20 pruebas del toolkit.
+
+### Instalación / Actualización
+
+- **Instalación nueva:** descomprime el ZIP completo (`BakuganSetup.exe` necesita la carpeta `payload` a su lado), ejecuta `BakuganSetup.exe`, selecciona tu `.iso` europeo `BLES00758` o la carpeta `PS3_GAME` extraída y pulsa **Instalar / Actualizar**.
+- **Actualizar desde v1.2.0 – v1.4.0:** cierra el juego y el launcher, descomprime el ZIP, ejecuta `BakuganSetup.exe`, selecciona tu carpeta de instalación actual y deja el campo de ISO/carpeta en blanco. Tus partidas y `player.ini` se conservan.
