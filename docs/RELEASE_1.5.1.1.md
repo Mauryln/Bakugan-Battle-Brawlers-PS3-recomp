@@ -1,6 +1,6 @@
 # Bakugan Battle Brawlers Recomp v1.5.1.1
 
-[English](#english) · [Español](#español)
+[English](#english) · [Español](#español) · [GitHub Release / Lanzamiento en GitHub](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.1)
 
 ## English
 
@@ -40,6 +40,20 @@ The port and toolkit were built with clang-cl and Ninja in Release; the launcher
 - **Fresh install:** extract the complete ZIP (`BakuganSetup.exe` needs the `payload` folder beside it), run `BakuganSetup.exe`, select your European `BLES00758` `.iso` or extracted `PS3_GAME` folder, and click **Install / Update**.
 - **Upgrade from v1.2.0 – v1.5.1:** close the game and launcher, extract the ZIP, run `BakuganSetup.exe`, select your existing install folder and leave the ISO/folder field blank. Your saves, `player.ini` and trophy progress are preserved.
 
+### Linux (AppImage)
+
+`Bakugan-Battle-Brawlers-Recomp-1.5.1.1-x86_64.AppImage` (50.1 MB) wraps the same `payload/` used by the Windows ZIP and runs it through `umu-run`/Proton.
+
+- **System requirements**: `umu-launcher` (`umu-run`), `zenity`, `7zip` (`7z`), and a Vulkan 1.3-capable GPU (for `vkd3d-proton` / Direct3D 12).
+- **Install and run**:
+  ```bash
+  chmod +x Bakugan-Battle-Brawlers-Recomp-1.5.1.1-x86_64.AppImage
+  ./Bakugan-Battle-Brawlers-Recomp-1.5.1.1-x86_64.AppImage
+  ```
+- On first launch it asks for your European `.iso` or `PS3_GAME` folder, offers a Proton version (`GE-Proton` by default, `UMU-Proton`, or a custom path), stores data, prefix and saves in `~/.local/share/BakuganRecomp/`, and creates Desktop/menu shortcuts. Optional flags: `--play`, `--proton`, `--setup`, `--check`; see `--help` for the full list.
+- **SHA-256 (`Bakugan-Battle-Brawlers-Recomp-1.5.1.1-x86_64.AppImage`)**: `16805c51ce7431380896fc392d587270adbd66e9370e96a402c81cc89866efcb`
+- The published AppImage contains no `key_vault.json`; the local key vault stays out of the release. Packaging uses `tools/linux/build_appimage.sh`, which builds the AppDir inside a native Linux temporary directory so `AppRun` keeps its `0755` mode and `.DirIcon` stays a valid symlink.
+
 ## Español
 
 Compilación `1.5.1.1` para Windows x64. Es un hotfix sobre la v1.5.1.
@@ -77,3 +91,17 @@ El port y el toolkit se compilaron en Release con clang-cl y Ninja; el launcher 
 
 - **Instalación nueva:** descomprime el ZIP completo (`BakuganSetup.exe` necesita la carpeta `payload` a su lado), ejecuta `BakuganSetup.exe`, selecciona tu `.iso` europeo `BLES00758` o la carpeta `PS3_GAME` extraída y pulsa **Instalar / Actualizar**.
 - **Actualizar desde v1.2.0 – v1.5.1:** cierra el juego y el launcher, descomprime el ZIP, ejecuta `BakuganSetup.exe`, selecciona tu carpeta de instalación actual y deja el campo de ISO/carpeta en blanco. Tus partidas, `player.ini` y progreso de trofeos se conservan.
+
+### Linux (AppImage)
+
+`Bakugan-Battle-Brawlers-Recomp-1.5.1.1-x86_64.AppImage` (50,1 MB) envuelve el mismo `payload/` que el ZIP de Windows y lo ejecuta mediante `umu-run`/Proton.
+
+- **Requisitos del sistema**: `umu-launcher` (`umu-run`), `zenity`, `7zip` (`7z`) y una GPU compatible con Vulkan 1.3 (para `vkd3d-proton` / Direct3D 12).
+- **Instalación y ejecución**:
+  ```bash
+  chmod +x Bakugan-Battle-Brawlers-Recomp-1.5.1.1-x86_64.AppImage
+  ./Bakugan-Battle-Brawlers-Recomp-1.5.1.1-x86_64.AppImage
+  ```
+- En el primer arranque pide tu `.iso` europeo o carpeta `PS3_GAME`, ofrece una versión de Proton (`GE-Proton` por defecto, `UMU-Proton` o una ruta personalizada), guarda datos, prefijo y partidas en `~/.local/share/BakuganRecomp/` y crea accesos directos en escritorio y menú. Flags opcionales: `--play`, `--proton`, `--setup`, `--check`; consulta `--help` para la lista completa.
+- **SHA-256 (`Bakugan-Battle-Brawlers-Recomp-1.5.1.1-x86_64.AppImage`)**: `16805c51ce7431380896fc392d587270adbd66e9370e96a402c81cc89866efcb`
+- El AppImage publicado no contiene `key_vault.json`; el almacén local de claves queda fuera de la release. El empaquetado usa `tools/linux/build_appimage.sh`, que arma el AppDir en un directorio temporal Linux nativo para que `AppRun` conserve el modo `0755` y `.DirIcon` siga siendo un symlink válido.

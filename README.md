@@ -5,7 +5,7 @@
 <p><strong>The PlayStation 3 release (<code>BLES00758</code>), statically recompiled into a native Windows x64 executable — 100% native execution with zero emulators.</strong></p>
 
 <p>
-<a href="https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/latest"><img src="https://img.shields.io/badge/release-v1.5.1.1-blue.svg?style=flat-square" alt="Release: v1.5.1.1"></a>
+<a href="https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.1"><img src="https://img.shields.io/badge/release-v1.5.1.1-blue.svg?style=flat-square" alt="Release: v1.5.1.1"></a>
 <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D6?style=flat-square" alt="Platform: Windows x64">
 <img src="https://img.shields.io/badge/graphics-Direct3D%2012-107C10?style=flat-square" alt="Graphics: Direct3D 12">
 <img src="https://img.shields.io/badge/title-BLES00758%20(Europe)-c0392b?style=flat-square" alt="Title: BLES00758 (Europe)">
@@ -62,10 +62,7 @@ This release consolidates everything prepared for the unreleased v1.5.0 and the 
 
 #### Hotfix v1.5.1.1
 
-- **Recomp Store and save safety.** Added the keyboard-and-mouse setting to `recomplauncher.json`, removed the *Hidden Bakugan* switch (always enabled at runtime to avoid save corruption), and enabled trophy/achievement support (`NPWR00874.json`).
-- **Keyboard controls and launcher.** Fixed the order of `1` (previous/left) and `2` (next/right) with their prompt textures, blocked keyboard remapping when PC mode is off, and added a one-time migration (`keymap_version = 2`) that clears old maps without losing other settings.
-- **Shake Battle.** Fixed the `R3` bug and added 3D shaking (including the Z axis for level 3) when moving the right stick or the mouse, keeping the real gyroscope and the smooth Bakugan direction intact.
-- **Save overlay.** Header, multi-slot/language cards, centered buttons and help bar visual improvements.
+Recomp Store adds its keyboard and mouse setting and PS3 trophy support. The restored shop rows stay enabled to protect saves. The hotfix fixes keyboard navigation and prompts, migrates old keymaps once, restores 3D motion in Shake Battle, and refreshes the save selector.
 
 #### v1.5.1
 
@@ -258,7 +255,7 @@ You must provide your own legally dumped European disc image as an **ISO file (`
 ## How to Install and Play
 
 ### Fresh Installation
-1. Download the complete release archive **`Bakugan-Battle-Brawlers-Recomp-1.5.1.1-win64.zip`** from the [Latest Release](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/latest).
+1. Download the complete release archive **`Bakugan-Battle-Brawlers-Recomp-1.5.1.1-win64.zip`** from the [GitHub release](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.1).
 2. Extract the entire ZIP archive into a folder of your choice (keep `payload` beside `BakuganSetup.exe`).
 3. Run **`BakuganSetup.exe`** from the extracted directory.
 4. Select your **European Disc ISO (`BLES00758`)** or extracted **`PS3_GAME`** folder (using **ISO...** or **Folder...**).
@@ -270,9 +267,15 @@ You must provide your own legally dumped European disc image as an **ISO file (`
 2. Extract the ZIP archive and run **`BakuganSetup.exe`**.
 3. Select your existing installation folder and **leave the ISO / folder field blank**. The installer updates the binaries and launcher assets while reusing your decrypted game data and preserving your saves and `player.ini`.
 
-### Linux (AppImage) — delayed
-
-The Linux AppImage is **not part of v1.5.1.1**. It will be published in a later release while the remaining packaging issues are resolved. This release supports Windows x64; the Linux instructions from older releases remain for reference only.
+### Linux (AppImage)
+- **System requirements**: `umu-launcher` (`umu-run`), `zenity`, `7zip` (`7z`), and a Vulkan 1.3-capable GPU (for `vkd3d-proton` / Direct3D 12).
+- **Install and run**:
+  ```bash
+  chmod +x Bakugan-Battle-Brawlers-Recomp-1.5.1.1-x86_64.AppImage
+  ./Bakugan-Battle-Brawlers-Recomp-1.5.1.1-x86_64.AppImage
+  ```
+- On first launch, it asks for your European `.iso` or extracted `PS3_GAME` folder (`BLES00758`), lets you pick a Proton version (`GE-Proton` via `umu-run` by default, `UMU-Proton`, or any local Steam/custom Proton saved in `~/.local/share/BakuganRecomp/linux_proton.conf`), stores game data, prefix, and saves in `~/.local/share/BakuganRecomp/`, and creates Desktop and application menu shortcuts (automatically skipped when managed by Gear Lever or AppImageLauncher). Optional flags: `--play` (launch directly), `--proton` / **"Select Proton Version"** action (change Proton version; `PROTONPATH=...` overrides it), `--setup` (re-run installer) and `--check` (show paths and install state). Run it with `--help` for the full list.
+- **SHA-256 (`Bakugan-Battle-Brawlers-Recomp-1.5.1.1-x86_64.AppImage`)**: `16805c51ce7431380896fc392d587270adbd66e9370e96a402c81cc89866efcb`
 
 ---
 

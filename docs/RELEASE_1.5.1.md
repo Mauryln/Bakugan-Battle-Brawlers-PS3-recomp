@@ -7,7 +7,7 @@
 Windows x64 build `1.5.1.0`.
 
 > [!IMPORTANT]
-> **Linux build delayed.** The Linux AppImage is not part of this release. It will be published later while we resolve packaging issues; this release contains the Windows package only.
+> **Linux AppImage included.** `Bakugan-Battle-Brawlers-Recomp-1.5.1.1-x86_64.AppImage` is published with this release and ships the same `payload/` as the Windows ZIP. See [Linux (AppImage)](RELEASE_1.5.1.1.md#linux-appimage) for requirements and usage.
 
 This release consolidates everything prepared for the unreleased v1.5.0 and the controller hotfix.
 
@@ -66,7 +66,7 @@ The port and toolkit were built with clang-cl and Ninja in Release; the launcher
 Compilación `1.5.1.0` para Windows x64.
 
 > [!IMPORTANTE]
-> **Versión de Linux aplazada.** El AppImage de Linux no forma parte de esta release. Se publicará más adelante mientras resolvemos problemas de empaquetado; esta release incluye solo el paquete de Windows.
+> **AppImage de Linux incluido.** `Bakugan-Battle-Brawlers-Recomp-1.5.1.1-x86_64.AppImage` se publica con esta release y contiene el mismo `payload/` que el ZIP de Windows. Consulta [Linux (AppImage)](RELEASE_1.5.1.1.md#linux-appimage-1) para requisitos y uso.
 
 Esta versión reúne todo lo preparado para la 1.5.0 (no publicada) y el hotfix de mandos.
 
