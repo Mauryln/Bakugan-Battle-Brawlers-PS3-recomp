@@ -5,7 +5,7 @@
 <p><strong>The PlayStation 3 release (<code>BLES00758</code>), statically recompiled into a native Windows x64 executable — 100% native execution with zero emulators.</strong></p>
 
 <p>
-<a href="https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/latest"><img src="https://img.shields.io/badge/release-v1.4.0-blue.svg?style=flat-square" alt="Release: v1.4.0"></a>
+<a href="https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/latest"><img src="https://img.shields.io/badge/release-v1.5.1-blue.svg?style=flat-square" alt="Release: v1.5.1"></a>
 <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D6?style=flat-square" alt="Platform: Windows x64">
 <img src="https://img.shields.io/badge/graphics-Direct3D%2012-107C10?style=flat-square" alt="Graphics: Direct3D 12">
 <img src="https://img.shields.io/badge/title-BLES00758%20(Europe)-c0392b?style=flat-square" alt="Title: BLES00758 (Europe)">
@@ -58,62 +58,133 @@ The game is **fully playable from start to finish**: story mode, tutorials, batt
 
 [v1.5.1 release notes](docs/RELEASE_1.5.1.md) · [v1.4.0](docs/RELEASE_1.4.0.md) · [v1.3.6](docs/RELEASE_1.3.6.md) · [v1.3.5](docs/RELEASE_1.3.5.md) · [v1.3.0](docs/RELEASE_1.3.0.md)
 
-- **Native keyboard and mouse.** Enable **Use keyboard and mouse as a controller** for a complete PC layout. Menus use the native Player 1 pointer and restore the Windows cursor when capture ends. [PC controls and cursor behavior](docs/PC_CONTROLS.md).
-- **Hidden Bakugan in the shop.** Manion, Ravenoid, Warius, and Ventus Terrorclaw return with models, animations, audio, and balanced prices. Existing saves are supported. Toggle **Hidden Bakugan** in the launcher or set `unlock_hidden_bakugan` under `[Player]` in `player.ini`.
-- **DirectX 12 frame pacing.** A persistent PSO library reuses compiled pipelines, and asynchronous DXGI presentation helps stabilize frame delivery in four-player battles.
-- **RecompStore support.** Find the port through the catalog and use RecompLauncher to install or update it from the Windows package. [Catalog listing](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp).
-- **Sixaxis, rumble, and button prompts.** The hotfix restores Sixaxis motion input and SDL3 rumble. Rumble stays enabled on supported controllers at the game’s requested levels. Auto selects prompts by player in battles and uses P1 in menus. The manual styles include PlayStation, Xbox, Nintendo, and keyboard and mouse.
+This release consolidates everything prepared for the unreleased v1.5.0 and the controller hotfix.
 
-### v1.5.1 gallery
+- **Native keyboard and mouse.** Enable **Use keyboard and mouse as a controller** in `BakuganLauncher.exe` for a full PC layout. The game's own Wii pointer path drives Player 1 on menus, prompts and battle minigames, and the Windows cursor returns outside the play area.
+- **Restored Bakugan.** Manion, Ravenoid, Warius and Ventus Terrorclaw return to the shop with their original models, animations, audio and balanced prices. Existing saves keep working and the whole set can be switched off to play the original PS3 shop.
+- **DirectX 12 battle renderer.** Real indexed drawing with compact staging cuts vertex and index traffic by ~79% in four-player battles, pre-sized upload buffers remove mid-fight growth, and a persistent PSO library plus asynchronous presentation reduce shader-compile and VSync stalls.
+- **Dynamic button prompts.** Auto mode follows the device of the player who receives the prompt: P1/P2 on Gate Cards, Ability Cards, the ready screen and timing duels.
+- **Controller hotfix.** Sixaxis input and SDL3 rumble work again; rumble stays at the level the game requests on supported controllers.
+- **Recomp Store and packaging.** Validated `recomplauncher.json`, hardened DLL search in the launcher, a junction-safe uninstaller and bilingual documentation with 17 WebP screenshots.
 
-#### Dynamic battle prompts
+### Native keyboard and mouse
 
-| PlayStation and Xbox prompts on a Gate Card | Ability Card and Battle Mode prompts |
+**Where:** `BakuganLauncher.exe` → **Use keyboard and mouse as a controller** (off by default; saved as `[Input] PcControls=1` in `player.ini`).
+
+This is not a key-to-button remap. The port reuses the game's own Wii pointer path (`CHidManagerWii::SetPointerEnabled`, `CPointerDraw`, `GetPointerPixelXY`), so the mouse is published as the native J1 pointer: hovering selects the Bakugan under the cursor in lists and the 3D tray, clicking confirms, and arena highlighting and Shooting Battle behave like the Wii Remote. The Windows cursor hands over to the J1 sprite inside the play area and returns on dialogs, the save selector, the title bar and the screen edges. In battle, mouse motion also feeds the left stick and Sixaxis, so aiming, charging and rolling use the same input as a controller. The native layout is:
+
+| Input | Action |
 | --- | --- |
-| ![PlayStation and Xbox prompts on a Gate Card](docs/images/v1.5.1/prompts-gate-card.webp) | ![Ability Card and Battle Mode prompts](docs/images/v1.5.1/prompts-battle-cards.webp) |
+| Left click | Cross (confirm, choose, launch) |
+| Right click / `Esc` | Circle (back) |
+| Mouse motion | J1 pointer; left stick and Sixaxis in battle phases |
+| Mouse shake | Sixaxis shake (throw and power minigames) |
+| `WASD` / arrow keys | D-pad |
+| `Space` | R2 (hold to charge, release to fire) |
+| `Enter` / `Backspace` | Start / Select |
+| `Q` / `E` | Square / Triangle |
+| `1` / `2` / `3` | R1 / L1 / L2 |
+| Mouse wheel | L3 |
 
-| Ready screen with a prompt for each player | PlayStation and Xbox prompts in a timing duel |
-| --- | --- |
-| ![Ready screen with a prompt for each player](docs/images/v1.5.1/prompts-battle-ready.webp) | ![PlayStation and Xbox prompts in a timing duel](docs/images/v1.5.1/prompts-battle-timing.webp) |
+The editable map still works with **PcControls** off. See [PC controls and cursor behavior](docs/PC_CONTROLS.md).
 
-#### Restored Bakugan in the shop
+### Restored Bakugan in the shop
 
-| Subterra Manion | Ventus Ravenoid |
-| --- | --- |
-| ![Subterra Manion](docs/images/v1.5.1/shop-manion-subterra.webp) | ![Ventus Ravenoid](docs/images/v1.5.1/shop-ravenoid-ventus.webp) |
+The retail PS3 build ships complete Manion, Ravenoid, Warius and Terrorclaw data but leaves most variants disabled in the shop tables. v1.5.1 restores those store rows without touching save data:
 
-| Pyrus Warius | Ventus Terrorclaw |
-| --- | --- |
-| ![Pyrus Warius](docs/images/v1.5.1/shop-warius-pyrus.webp) | ![Ventus Terrorclaw](docs/images/v1.5.1/shop-terrorclaw-ventus.webp) |
+| Bakugan | Elements | Price |
+| --- | --- | --- |
+| **Manion** | Subterra, Aquos, Darkus, Haos, Ventus | 5,000 P |
+| **Ravenoid** | Ventus, Haos, Pyrus | 5,000 P |
+| **Warius** | Pyrus, Aquos, Darkus | 5,000 P |
+| **Terrorclaw** | Ventus | 12,000 P |
+
+They keep their models, animations and audio; the element variants reuse the species model with recolored textures. Saves from previous versions work as-is. Toggle **Hidden Bakugan** in the launcher or set `[Player] unlock_hidden_bakugan=off` in `player.ini` to play the original PS3 shop.
+
+| Subterra Manion | Ventus Ravenoid | Pyrus Warius |
+| --- | --- | --- |
+| ![Subterra Manion](docs/images/v1.5.1/shop-manion-subterra.webp) | ![Ventus Ravenoid](docs/images/v1.5.1/shop-ravenoid-ventus.webp) | ![Pyrus Warius](docs/images/v1.5.1/shop-warius-pyrus.webp) |
 
 <details>
-<summary>More shop variants</summary>
+<summary>More shop variants and the Ventus-only Terrorclaw</summary>
 
-| Aquos Manion | Darkus Manion |
-| --- | --- |
-| ![Aquos Manion](docs/images/v1.5.1/shop-manion-aquos.webp) | ![Darkus Manion](docs/images/v1.5.1/shop-manion-darkus.webp) |
+| Aquos Manion | Darkus Manion | Haos Manion |
+| --- | --- | --- |
+| ![Aquos Manion](docs/images/v1.5.1/shop-manion-aquos.webp) | ![Darkus Manion](docs/images/v1.5.1/shop-manion-darkus.webp) | ![Haos Manion](docs/images/v1.5.1/shop-manion-haos.webp) |
 
-| Haos Manion | Ventus Manion |
-| --- | --- |
-| ![Haos Manion](docs/images/v1.5.1/shop-manion-haos.webp) | ![Ventus Manion](docs/images/v1.5.1/shop-manion-ventus.webp) |
+| Ventus Manion | Haos Ravenoid | Pyrus Ravenoid |
+| --- | --- | --- |
+| ![Ventus Manion](docs/images/v1.5.1/shop-manion-ventus.webp) | ![Haos Ravenoid](docs/images/v1.5.1/shop-ravenoid-haos.webp) | ![Pyrus Ravenoid](docs/images/v1.5.1/shop-ravenoid-pyrus.webp) |
 
-| Haos Ravenoid | Pyrus Ravenoid |
-| --- | --- |
-| ![Haos Ravenoid](docs/images/v1.5.1/shop-ravenoid-haos.webp) | ![Pyrus Ravenoid](docs/images/v1.5.1/shop-ravenoid-pyrus.webp) |
-
-| Aquos Warius | Darkus Warius |
-| --- | --- |
-| ![Aquos Warius](docs/images/v1.5.1/shop-warius-aquos.webp) | ![Darkus Warius](docs/images/v1.5.1/shop-warius-darkus.webp) |
-
-![Naga in the shop with the optional local overlay](docs/images/v1.5.1/shop-naga-optional.webp)
-
-*Naga in the shop with the optional local overlay.*
+| Aquos Warius | Darkus Warius | Ventus Terrorclaw |
+| --- | --- | --- |
+| ![Aquos Warius](docs/images/v1.5.1/shop-warius-aquos.webp) | ![Darkus Warius](docs/images/v1.5.1/shop-warius-darkus.webp) | ![Ventus Terrorclaw](docs/images/v1.5.1/shop-terrorclaw-ventus.webp) |
 
 </details>
 
+### Naga — experimental preview
+
+Naga is included as a separate preview, not as a finished roster addition. The retail disc contains Naga's real monster model, textures, audio and parameter row, and this build restores them in the shop, but the rest is still provisional:
+
+- **No sphere model yet.** The ball form reuses Dragonoid's mesh with Naga textures, and the small shop portrait is a placeholder.
+- **Reused combat clips.** Idle and stance read acceptably, but the attack animations are Dragonoid clips and do not match Naga's proportions.
+- **Test balance.** 470 G, stats 4/4/4/3/4, Darkus, 500 P.
+- **Optional overlay.** It only appears with the local `mods/naga/` overlay (`PS3_MOD_NAGA=1`); the overlay is not included in the installer or the release archive.
+
+It is a preview of the next step: adding more special Bakugan as mods without touching the executable. The technical plan is in [Naga Phase 2](docs/NAGA_FASE2.md).
+
+![Naga in the shop with the optional local overlay](docs/images/v1.5.1/shop-naga-optional.webp)
+
+*Naga in the restored shop with the optional local overlay.*
+
+### Dynamic button prompts
+
+With **Button icons → Auto**, every prompt uses the device of the player who receives it. In the capture, P1 plays with a PlayStation pad and P2 with a Nintendo pad in the same timing duel. In menus the style follows J1. Plugging or unplugging a pad updates the prompts without restarting, and the manual styles cover PlayStation, Xbox, Nintendo and keyboard and mouse. Gate Cards, Ability Cards, the ready screen and local timing duels show each participant's icons, while the shared hint bar lists both devices in portrait order.
+
+![PlayStation prompts for P1 and Nintendo prompts for P2 in a timing duel](docs/images/v1.5.1/prompts-battle-timing.webp)
+
+*Each side of a timing duel uses its own controller: PlayStation for P1, Nintendo for P2.*
+
+<details>
+<summary>More prompt examples</summary>
+
+| PlayStation and Nintendo prompts on a Gate Card | Ability Card and Battle Mode prompts | Ready screen with a prompt for each player |
+| --- | --- | --- |
+| ![PlayStation and Nintendo prompts on a Gate Card](docs/images/v1.5.1/prompts-gate-card.webp) | ![Ability Card and Battle Mode prompts](docs/images/v1.5.1/prompts-battle-cards.webp) | ![Ready screen with a prompt for each player](docs/images/v1.5.1/prompts-battle-ready.webp) |
+
+</details>
+
+### DirectX 12 performance in four-player battles
+
+Measured with the 4P battle bench (`diagnostics/battle4p-bench`, same recorded route, Release build):
+
+| Per frame, 4-player battle | Before (expanded strips) | Now (indexed + compact) |
+| --- | --- | --- |
+| Vertex stream | ~392k verts × 256 B ≈ 96 MiB | ~19.7 MiB |
+| Index buffer | not used | ~0.7 MiB |
+| **Total** | **≈ 96 MiB** | **≈ 20.4 MiB (−79 %)** |
+
+- **Real indexed drawing.** `DrawIndexedInstanced` with per-parity index buffers and 16/32-bit strip-cut values; the old path expanded every strip into a 256-byte vertex list.
+- **Pre-sized staging.** 48 MiB vertex and 8 MiB index upload buffers per parity (three parities) are reserved at start-up, so a battle no longer grows or copies the stream mid-fight. `RSX_VB_INITIAL_MIB` raises the vertex reserve; growth remains as a fallback.
+- **Cheaper constants.** The VS constant block is reused while unchanged, and `NV4097_SET_TRANSFORM_CONSTANT` is consumed in bulk (up to 32 dwords per command) with an exact dirty range.
+- **Persistent PSO library.** Pipelines are serialized to `shadercache/pso_v1_<adapter>.bin`; a second session loads ~717 KB and resolves ~133 pipelines from it, compiling only 2 new ones.
+- **Asynchronous presentation.** A three-backbuffer swapchain, a dedicated present thread and a per-frame fence keep the game thread off the VSync wait (DXGI frame latency capped at 2). The cap stays at 30 native FPS: this removes stalls and improves frame-time consistency.
+
+### Controller hotfix
+
+- **Sixaxis restored.** The regression came from the launcher's authoritative input provider reporting the pad port as disconnected; the port now reports the connected pad and its sensors again.
+- **Rumble always on.** The vibration-strength setting was removed; supported controllers receive 100% of the level the game requests.
+
+### Recomp Store, security and documentation
+
+- **Recomp Store.** A validated `recomplauncher.json` manifest lets RecompLauncher discover, install and update the port from the catalog. [Catalog listing](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp).
+- **Launcher hardening.** `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)` blocks DLL planting from the working directory. The launcher now uses the static MSVC runtime (`/MT`, CFG, ASLR, DEP, high-entropy VA) and depends only on Windows DLLs, SDL3 and GDI+.
+- **Installer hardening.** The uninstaller rejects install paths and children that resolve through reparse points or junctions before deleting anything.
+- **Documentation.** Both READMEs include 17 WebP screenshots of the restored shop and the dynamic prompts.
+
 ### VirusTotal verification for v1.5.1
 
-Publication is pending. All five artifacts report zero detections.
+All five release artifacts report zero detections.
 
 | File | SHA-256 | VirusTotal |
 | --- | --- | --- |
@@ -122,6 +193,8 @@ Publication is pending. All five artifacts report zero detections.
 | `BakuganSetup.exe` | `0eb26040d071fa02a764eac31762fbb1343e5424b50010f927275da1c6bdfc9b` | [0/69](https://www.virustotal.com/gui/file/0eb26040d071fa02a764eac31762fbb1343e5424b50010f927275da1c6bdfc9b) |
 | `Uninstall.exe` | `d55960377cdd7f57ee6187f6c30ebb503ea1d4412b705e23d82812072d0070a0` | [0/69](https://www.virustotal.com/gui/file/d55960377cdd7f57ee6187f6c30ebb503ea1d4412b705e23d82812072d0070a0) |
 | `Bakugan-Battle-Brawlers-Recomp-1.5.1-win64.zip` | `258f7c2f28f864649b4eee5cc0f5fb7094174541f2d9a723a96ea518618bef4b` | [0/67](https://www.virustotal.com/gui/file/258f7c2f28f864649b4eee5cc0f5fb7094174541f2d9a723a96ea518618bef4b) |
+
+The capabilities below ship from earlier releases and remain active in v1.5.1.
 
 ### D3D12 Performance & Graphics
 - **AMD FSR 3.1 Frame Generation (Optical Flow)**: Interpolates 30 native FPS to ~60 presented FPS in compatible arenas with **HUD separation (`hudless`)** so menus, cards, and UI elements stay sharp without ghosting.
@@ -140,8 +213,8 @@ Publication is pending. All five artifacts report zero detections.
 
 ### Sixaxis, Launcher & Installer
 - **Refined Sixaxis & Analog Controls**: FPS-independent **EMA smoothing**, 2D radial deadzones, calibrated physical gyroscope support without double-tilting, **Hybrid mode** (combining right stick corrections with physical gyro), **Standard** profile as default, and progressive left-stick aiming across diagonals.
-- **Dark Pyrus Launcher**: Bilingual dark Pyrus-themed UI (`BakuganLauncher.exe`) with an interactive controller map (`assets/launcher/Control.png`), SDL3 controller rumble, a button-prompt style selector (`assets/button_prompts/`), faithful `player.ini` persistence, smart cursor visibility/capture management, and an **`Esc`** exit confirmation dialog.
-- **Self-Contained Native Runtime & Installer**: Uses the dynamic MSVC runtime (`/MD`) with official **Microsoft-signed** CRT DLLs bundled alongside the executables (no external Visual C++ Redistributable required) and FidelityFX FSR 3.1 in dedicated DLLs. `BakuganSetup.exe` uses native Win32 APIs (`virtdisk.dll` / `IShellLinkW`), supports both `.iso` images and extracted `PS3_GAME` folders, performs native C# `SelfExtract` extraction (with zero emulator binaries anywhere in the installer or installed directory and an optional `--eboot` CLI fallback), and protects saves and `player.ini`.
+- **Dark Pyrus Launcher**: Bilingual dark Pyrus-themed UI (`BakuganLauncher.exe`) with an interactive controller map (`assets/launcher/Control.png`), SDL3 controller rumble, a button-prompt style selector (`assets/button_prompts/`), the **Hidden Bakugan** toggle, the native **keyboard and mouse** option, faithful `player.ini` persistence, smart cursor visibility/capture management, and an **`Esc`** exit confirmation dialog (launcher only).
+- **Self-Contained Native Runtime & Installer**: `BakuganRecomp.exe` uses the dynamic MSVC runtime (`/MD`) with official **Microsoft-signed** CRT DLLs bundled (no external Visual C++ Redistributable required); `BakuganLauncher.exe` is built with the static runtime (`/MT`) and has no VC++ dependency at all. FidelityFX FSR 3.1 ships in dedicated DLLs. `BakuganSetup.exe` uses native Win32 APIs (`virtdisk.dll` / `IShellLinkW`), supports both `.iso` images and extracted `PS3_GAME` folders, performs native C# `SelfExtract` extraction (with zero emulator binaries anywhere in the installer or installed directory and an optional `--eboot` CLI fallback), and protects saves and `player.ini`.
 
 ---
 
@@ -176,14 +249,14 @@ You must provide your own legally dumped European disc image as an **ISO file (`
 ## How to Install and Play
 
 ### Fresh Installation
-1. Download the complete release archive **`Bakugan-Battle-Brawlers-Recomp-1.4.0-win64.zip`** from the [Latest Release](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/latest).
+1. Download the complete release archive **`Bakugan-Battle-Brawlers-Recomp-1.5.1-win64.zip`** from the [Latest Release](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/latest).
 2. Extract the entire ZIP archive into a folder of your choice (keep `payload` beside `BakuganSetup.exe`).
 3. Run **`BakuganSetup.exe`** from the extracted directory.
 4. Select your **European Disc ISO (`BLES00758`)** or extracted **`PS3_GAME`** folder (using **ISO...** or **Folder...**).
 5. Choose your installation directory and shortcut preferences (Desktop / Start Menu), then click **Install / Update**. `BakuganSetup.exe` copies the game data and extracts `EBOOT.elf` natively via `SelfExtract` (zero emulator binaries).
 6. Launch the game from the shortcut or **`BakuganLauncher.exe`**, adjust graphics/controls, and click **Play**.
 
-### Updating from a Previous Version (v1.2.0 / v1.3.x)
+### Updating from a Previous Version (v1.2.0 – v1.4.0)
 1. Close the game and `BakuganLauncher.exe`.
 2. Extract the ZIP archive and run **`BakuganSetup.exe`**.
 3. Select your existing installation folder and **leave the ISO / folder field blank**. The installer updates the binaries and launcher assets while reusing your decrypted game data and preserving your saves and `player.ini`.
@@ -192,9 +265,15 @@ You must provide your own legally dumped European disc image as an **ISO file (`
 
 ## Controls and Sixaxis
 
-The input bridge supports up to **7 simultaneous ports** across Keyboard, Mouse, and Gamepads (DualShock 4, DualSense, Nintendo Switch Pro, Xbox/XInput, and generic SDL3 controllers). Every binding can be customized visually in **`BakuganLauncher.exe`**.
+The input bridge supports up to **7 simultaneous ports** across Keyboard, Mouse, and Gamepads (DualShock 4, DualSense, Nintendo Switch Pro, Xbox/XInput, and generic SDL3 controllers). The editable map can be reassigned in **`BakuganLauncher.exe`**; the native PC layout uses the fixed bindings listed in [Native keyboard and mouse](#native-keyboard-and-mouse).
 
-### Default Keyboard, Mouse & System Shortcuts
+### Keyboard and Mouse Layouts
+
+- **Editable map** (`PcControls=0`, default): every binding can be reassigned in `BakuganLauncher.exe` → **Controls**. The defaults are below.
+- **Native PC layout** (`PcControls=1`, enable **Use keyboard and mouse as a controller**): adds the J1 pointer, mouse steering and fixed battle bindings, described in [Native keyboard and mouse](#native-keyboard-and-mouse).
+- **System shortcuts**: `F11` and `F12` work in both layouts; `Alt+F4` closes the game.
+
+#### Editable map defaults
 
 | PS3 Action / Function | Default Key / Input | Game Function |
 | :--- | :--- | :--- |
@@ -203,9 +282,9 @@ The input bridge supports up to **7 simultaneous ports** across Keyboard, Mouse,
 | **Square (□)** | `Z` | Attack / Ability card |
 | **Triangle (△)** | `S` | Special / Gate card |
 | **D-Pad & Left Stick** | Arrow Keys (`↑`, `↓`, `←`, `→`) | Menu Navigation / Character Movement / Aiming |
-| **Right Stick** | `I`, `J`, `K`, `L` | Camera / Sixaxis Tilt |
+| **Right Stick** | `I` (up), `J` (left), `K` (down), `L` (right) | Camera / Sixaxis Tilt |
 | **Sixaxis Throw / Impulse** | `F` | Sixaxis Throw Impulse |
-| **Start** | `Enter` | Pause / Options Menu |
+| **Start** | `P` | Pause / Options Menu |
 | **Select** | `Tab` | Status / Map / Details |
 | **L1 / R1** | `Q` / `E` | Switch cards / Camera zoom |
 | **L2 / R2** | `1` / `2` | Secondary actions / Card preview |
@@ -213,7 +292,8 @@ The input bridge supports up to **7 simultaneous ports** across Keyboard, Mouse,
 | **Sixaxis Steering** | **Mouse Motion** / Right Stick / Physical Gyro | Steer Bakugan ball in battle arenas |
 | **Display Toggle** | `F11` | Instant Windowed ↔ Borderless toggle |
 | **Diagnostics Overlay** | `F12` | Toggle real-time FPS / frame-time / config overlay |
-| **Exit Confirmation** | `Esc` | Open exit confirmation dialog |
+
+> `Esc` is not a game binding in the editable map. In the native PC layout it acts as Circle (Back); in the launcher it opens the exit confirmation.
 
 ### Sixaxis Motion Implementation
 
@@ -227,7 +307,7 @@ Three motion input methods work seamlessly and can be tuned in `BakuganLauncher.
 
 ## Technical Details
 
-- **Ahead-of-Time Static Recompilation**: 15,682 PPU functions and 1,331 SPU functions compiled to native x64 code with LLVM `clang-cl` `/O2` and dynamic CRT (`/MD`) with official Microsoft-signed CRT DLLs bundled. No PS3 emulator is bundled or executed at runtime.
+- **Ahead-of-Time Static Recompilation**: 15,682 PPU functions and 1,331 SPU functions compiled to native x64 code with LLVM `clang-cl` `/O2`; the game uses the dynamic CRT (`/MD`) with official Microsoft-signed CRT DLLs, and the launcher is self-contained (`/MT`). No PS3 emulator is bundled or executed at runtime.
 - **SIMD-Accelerated SPU Paths**: SSE4.1 / AVX2 SPU helpers and SSSE3 / SSE-float MultiStream audio kernels.
 - **Direct3D 12 HLE**: Custom RSX command buffer translator with parallel vertex upload workers, SRV dirty tracking, unified shader disk cache (`fp_v4`/`vs_v1`), SMAA, AMD FSR 1.0, and AMD FSR 3.1 Frame Generation with HUD separation.
 - **Low-Latency WASAPI Audio**: Multi-stream mixing with soft-knee peak limiting, adaptive jitter buffering, and prioritized SPU ACKs.

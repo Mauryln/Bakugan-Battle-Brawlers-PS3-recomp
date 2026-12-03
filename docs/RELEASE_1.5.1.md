@@ -4,19 +4,42 @@
 
 ## English
 
-Windows x64 build `1.5.1.0`.
+Windows x64 build `1.5.1.0`. This release consolidates everything prepared for the unreleased v1.5.0 and the controller hotfix.
 
-- **Native keyboard and mouse.** Enable **Use keyboard and mouse as a controller** for a complete PC layout. Menus use the native Player 1 pointer and restore the Windows cursor when capture ends. [PC controls and cursor behavior](PC_CONTROLS.md).
-- **Hidden Bakugan in the shop.** Manion, Ravenoid, Warius, and Ventus Terrorclaw return with models, animations, audio, and balanced prices. Existing saves are supported. Toggle **Hidden Bakugan** in the launcher or set `unlock_hidden_bakugan` under `[Player]` in `player.ini`.
-- **DirectX 12 frame pacing.** A persistent PSO library reuses compiled pipelines, and asynchronous DXGI presentation helps stabilize frame delivery in four-player battles.
-- **RecompStore support.** Find the port through the catalog and use RecompLauncher to install or update it from the Windows package. [Catalog listing](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp).
-- **Sixaxis, rumble, and button prompts.** The hotfix restores Sixaxis motion input and SDL3 rumble. Rumble stays enabled on supported controllers at the game’s requested levels. Auto selects prompts by player in battles and uses P1 in menus. The manual styles include PlayStation, Xbox, Nintendo, and keyboard and mouse.
+### Highlights
 
-See the [v1.5.1 gallery](../README.md#v151-gallery) for shop and battle screenshots.
+- **Native keyboard and mouse.** Enable **Use keyboard and mouse as a controller** in `BakuganLauncher.exe` (off by default; `[Input] PcControls=1`). The port reuses the game's own Wii pointer path, so the mouse becomes the native J1 pointer on menus, prompts, lists, the 3D tray and Shooting Battle. The Windows cursor returns on dialogs, the save selector and outside the play area. In battle, mouse motion also feeds the left stick and Sixaxis. Full map: [PC controls and cursor behavior](PC_CONTROLS.md).
+- **Naga (experimental preview).** Only the real monster model, textures, audio and parameters were restored. There is no dedicated sphere yet (Dragonoid mesh with Naga textures), and the attack clips are reused Dragonoid animations. It appears as Darkus, 470 G, 4/4/4/3/4, 500 P, behind the optional local `mods/naga/` overlay (`PS3_MOD_NAGA=1`), which is not shipped. It is a preview for adding more special Bakugan as mods. See [Naga Phase 2](NAGA_FASE2.md).
+- **Dynamic button prompts.** With **Button icons → Auto**, each prompt uses the device of the player who receives it: P1/P2 on Gate Cards, Ability Cards, the ready screen and timing duels; menus follow J1. Connecting a pad updates the icons without restarting. Manual styles: PlayStation, Xbox, Nintendo, keyboard and mouse.
+- **Controller hotfix.** Sixaxis input is restored (the launcher's input provider no longer reports the pad port as disconnected) and rumble stays at 100% of the level the game requests on supported controllers.
+- **Recomp Store, security and docs.** Validated `recomplauncher.json`; `SetDefaultDllDirectories` in the launcher; static `/MT` launcher (CFG, ASLR, DEP, high-entropy VA); junction-safe uninstaller; 17 WebP screenshots in the bilingual READMEs.
+
+### Restored Bakugan in the shop
+
+Manion, Ravenoid, Warius and Ventus Terrorclaw return with their original models, animations and audio; element variants reuse the species model with recolored textures. Existing saves keep working. Toggle **Hidden Bakugan** in the launcher or `[Player] unlock_hidden_bakugan`.
+
+| Bakugan | Elements | Price |
+| --- | --- | --- |
+| Manion | Subterra, Aquos, Darkus, Haos, Ventus | 5,000 P |
+| Ravenoid | Ventus, Haos, Pyrus | 5,000 P |
+| Warius | Pyrus, Aquos, Darkus | 5,000 P |
+| Terrorclaw | Ventus | 12,000 P |
+
+### DirectX 12 performance (4-player battles)
+
+Measured with the 4P battle bench:
+
+| Per frame | Before | Now |
+| --- | --- | --- |
+| Vertex stream | ~392k verts × 256 B ≈ 96 MiB | ~19.7 MiB |
+| Index buffer | not used | ~0.7 MiB |
+| **Total** | **≈ 96 MiB** | **≈ 20.4 MiB (−79 %)** |
+
+Real `DrawIndexedInstanced` drawing with per-parity index buffers; 48 MiB vertex + 8 MiB index staging per parity (three parities) reserved at start-up; VS constant reuse and bulk `NV4097_SET_TRANSFORM_CONSTANT`; persistent PSO library (`shadercache/pso_v1_<adapter>.bin`, ~133 pipelines reused on a second session); three-backbuffer swapchain with a dedicated present thread and a per-frame fence. The cap stays at 30 native FPS: these changes remove stalls and improve frame-time consistency.
 
 ### Verification
 
-Publication is pending. All five artifacts report zero detections.
+All five release artifacts report zero detections.
 
 | File | SHA-256 | VirusTotal |
 | --- | --- | --- |
@@ -26,23 +49,46 @@ Publication is pending. All five artifacts report zero detections.
 | `Uninstall.exe` | `d55960377cdd7f57ee6187f6c30ebb503ea1d4412b705e23d82812072d0070a0` | [0/69](https://www.virustotal.com/gui/file/d55960377cdd7f57ee6187f6c30ebb503ea1d4412b705e23d82812072d0070a0) |
 | `Bakugan-Battle-Brawlers-Recomp-1.5.1-win64.zip` | `258f7c2f28f864649b4eee5cc0f5fb7094174541f2d9a723a96ea518618bef4b` | [0/67](https://www.virustotal.com/gui/file/258f7c2f28f864649b4eee5cc0f5fb7094174541f2d9a723a96ea518618bef4b) |
 
-The port and toolkit were built with clang-cl and Ninja in Release. The native input tests, configuration boot fixture, installer upgrade test, and 20 toolkit tests passed. The visual and controller checks remain part of desktop playtesting.
+The port and toolkit were built with clang-cl and Ninja in Release; the launcher was rebuilt with MSVC `/MT`. The native input tests, configuration boot fixture, installer upgrade test, player input/pad provider tests, repository contract test and 20 toolkit tests passed.
 
 ## Español
 
-Compilación `1.5.1.0` para Windows x64.
+Compilación `1.5.1.0` para Windows x64. Esta versión reúne todo lo preparado para la 1.5.0 (no publicada) y el hotfix de mandos.
 
-- **Teclado y ratón nativos.** Activa **Usar teclado y ratón como control** para jugar con el esquema completo de PC. Los menús usan el puntero nativo de J1 y el cursor de Windows se restaura al liberar la captura. [Controles de PC y gestión del cursor](PC_CONTROLS.md).
-- **Bakugan ocultos en la tienda.** Regresan Manion, Ravenoid, Warius y Terrorclaw Ventus con sus modelos, animaciones, audio y precios balanceados. Son compatibles con las partidas existentes. Usa **Bakugan ocultos** en el launcher o `unlock_hidden_bakugan` en la sección `[Player]` de `player.ini`.
-- **Ritmo de fotogramas en DirectX 12.** La biblioteca PSO persistente reutiliza pipelines compilados y la presentación asíncrona de DXGI ayuda a estabilizar la entrega de fotogramas en combates de cuatro jugadores.
-- **Compatibilidad con RecompStore.** Encuentra el port en el catálogo e instala o actualiza el paquete de Windows mediante RecompLauncher. [Ficha del juego en el catálogo](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp).
-- **Sixaxis, vibración e iconos de botones.** El hotfix restablece el movimiento Sixaxis y la vibración de SDL3. Los mandos compatibles vibran con la intensidad solicitada por el juego. En Auto, los iconos siguen al jugador correspondiente en combate y a J1 en los menús. También se puede elegir PlayStation, Xbox, Nintendo o teclado y ratón.
+### Novedades
 
-La [galería de la v1.5.1](../README.es.md#galería-de-la-v151) muestra la tienda y los avisos durante el combate.
+- **Teclado y ratón nativos.** Activa **Usar teclado y ratón como control** en `BakuganLauncher.exe` (desactivado por defecto; `[Input] PcControls=1`). El port reutiliza la ruta de puntero del modo Wii del juego, así que el ratón pasa a ser el puntero J1 nativo en menús, avisos, listas, la bandeja 3D y el Shooting Battle. El cursor de Windows vuelve en diálogos, el selector de guardado y fuera del área de juego. En combate, el movimiento del ratón también alimenta el stick izquierdo y el Sixaxis. Mapa completo: [Controles de PC y gestión del cursor](PC_CONTROLS.md).
+- **Naga (adelanto experimental).** Solo se restauraron el modelo real del monstruo, texturas, audio y parámetros. Todavía no tiene esfera propia (malla de Dragonoid con texturas de Naga) y los clips de ataque son animaciones reutilizadas de Dragonoid. Aparece como Darkus, 470 G, 4/4/4/3/4, 500 P, detrás del overlay local opcional `mods/naga/` (`PS3_MOD_NAGA=1`), que no se distribuye. Es un adelanto para añadir más Bakugan especiales como mods. Ver [Naga Fase 2](NAGA_FASE2.md).
+- **Iconos de botones dinámicos.** Con **Iconos de botones → Automático**, cada aviso usa el dispositivo del jugador que lo recibe: J1/J2 en cartas de inicio, cartas de habilidades, pantalla de preparación y duelos de sincronización; los menús siguen a J1. Al conectar un mando los iconos cambian sin reiniciar. Estilos manuales: PlayStation, Xbox, Nintendo y teclado y ratón.
+- **Hotfix de mandos.** Se restaura el Sixaxis (el proveedor de entrada del launcher ya no marca el puerto como desconectado) y la vibración queda al 100 % del nivel que pide el juego en mandos compatibles.
+- **Recomp Store, seguridad y documentación.** `recomplauncher.json` validado; `SetDefaultDllDirectories` en el launcher; launcher estático `/MT` (CFG, ASLR, DEP, high-entropy VA); desinstalador seguro ante junctions; 17 capturas WebP en los README bilingües.
+
+### Bakugan restaurados en la tienda
+
+Manion, Ravenoid, Warius y Terrorclaw Ventus vuelven con sus modelos, animaciones y audio originales; las variantes de elemento reutilizan el modelo de la especie con texturas recoloreadas. Las partidas existentes siguen funcionando. Activa **Bakugan ocultos** en el launcher o `[Player] unlock_hidden_bakugan`.
+
+| Bakugan | Elementos | Precio |
+| --- | --- | --- |
+| Manion | Subterra, Aquos, Darkus, Haos, Ventus | 5.000 P |
+| Ravenoid | Ventus, Haos, Pyrus | 5.000 P |
+| Warius | Pyrus, Aquos, Darkus | 5.000 P |
+| Terrorclaw | Ventus | 12.000 P |
+
+### Rendimiento en DirectX 12 (batallas de 4)
+
+Medido con el banco de batalla 4P:
+
+| Por fotograma | Antes | Ahora |
+| --- | --- | --- |
+| Vértices | ~392k verts × 256 B ≈ 96 MiB | ~19,7 MiB |
+| Búfer de índices | no se usaba | ~0,7 MiB |
+| **Total** | **≈ 96 MiB** | **≈ 20,4 MiB (−79 %)** |
+
+Dibujo real con `DrawIndexedInstanced` y búfer de índices por paridad; 48 MiB de vértices + 8 MiB de índices de staging por paridad (tres paridades) reservados al arrancar; reutilización de constantes del VS y `NV4097_SET_TRANSFORM_CONSTANT` en bloque; biblioteca PSO persistente (`shadercache/pso_v1_<adaptador>.bin`, ~133 pipelines reutilizados en una segunda sesión); swapchain de tres backbuffers con hilo de presentación dedicado y fence por fotograma. El tope sigue en 30 FPS nativos: estos cambios quitan bloqueos y mejoran la regularidad del frame-time.
 
 ### Verificación
 
-La publicación queda pendiente. Los cinco artefactos no presentan detecciones.
+Los cinco artefactos de la release no presentan detecciones.
 
 | Archivo | SHA-256 | VirusTotal |
 | --- | --- | --- |
@@ -52,4 +98,4 @@ La publicación queda pendiente. Los cinco artefactos no presentan detecciones.
 | `Uninstall.exe` | `d55960377cdd7f57ee6187f6c30ebb503ea1d4412b705e23d82812072d0070a0` | [0/69](https://www.virustotal.com/gui/file/d55960377cdd7f57ee6187f6c30ebb503ea1d4412b705e23d82812072d0070a0) |
 | `Bakugan-Battle-Brawlers-Recomp-1.5.1-win64.zip` | `258f7c2f28f864649b4eee5cc0f5fb7094174541f2d9a723a96ea518618bef4b` | [0/67](https://www.virustotal.com/gui/file/258f7c2f28f864649b4eee5cc0f5fb7094174541f2d9a723a96ea518618bef4b) |
 
-El port y el toolkit se compilaron en Release con clang-cl y Ninja. Pasaron las pruebas nativas de entrada, arranque con configuración, actualización del instalador y las 20 pruebas del toolkit. La revisión visual y de mandos queda pendiente de la prueba en el escritorio.
+El port y el toolkit se compilaron en Release con clang-cl y Ninja; el launcher se recompiló con MSVC `/MT`. Pasaron las pruebas nativas de entrada, arranque con configuración, actualización del instalador, entrada/pad del jugador, contrato del repositorio y las 20 pruebas del toolkit.
