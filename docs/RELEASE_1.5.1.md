@@ -16,15 +16,15 @@ See the [v1.5.1 gallery](../README.md#v151-gallery) for shop and battle screensh
 
 ### Verification
 
-Publication is pending. DeepInstinct flagged the launcher and the ZIP, and APEX flagged the uninstaller.
+Publication is pending. All five artifacts report zero detections.
 
 | File | SHA-256 | VirusTotal |
 | --- | --- | --- |
 | `BakuganRecomp.exe` | `d0c7382a539e28c126fdca7016c51b9604dde2aa7f63f04a8a67dd8d6833adf2` | [0/68](https://www.virustotal.com/gui/file/d0c7382a539e28c126fdca7016c51b9604dde2aa7f63f04a8a67dd8d6833adf2) |
-| `BakuganLauncher.exe` | `c9d3050aa7824af7d2b8298c9d3c8ea9e89861d5adf0db741bfed0c15ece4e8d` | [1/69](https://www.virustotal.com/gui/file/c9d3050aa7824af7d2b8298c9d3c8ea9e89861d5adf0db741bfed0c15ece4e8d) |
+| `BakuganLauncher.exe` | `b822d0d10b1022a302950b73ced82ea6da48027022eb54b8692af942c65e3d7b` | [0/69](https://www.virustotal.com/gui/file/b822d0d10b1022a302950b73ced82ea6da48027022eb54b8692af942c65e3d7b) |
 | `BakuganSetup.exe` | `0eb26040d071fa02a764eac31762fbb1343e5424b50010f927275da1c6bdfc9b` | [0/69](https://www.virustotal.com/gui/file/0eb26040d071fa02a764eac31762fbb1343e5424b50010f927275da1c6bdfc9b) |
-| `Uninstall.exe` | `13c9b66938d9a60ea057581e926857ce9368a7ec4a2263c874a1d4f883dd91b7` | [1/68](https://www.virustotal.com/gui/file/13c9b66938d9a60ea057581e926857ce9368a7ec4a2263c874a1d4f883dd91b7) |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.1-win64.zip` | `84b56fd99112709b051615d0819f510c4f6eaaa1acdfcf8062c861f1048cb10e` | [1/67](https://www.virustotal.com/gui/file/84b56fd99112709b051615d0819f510c4f6eaaa1acdfcf8062c861f1048cb10e) |
+| `Uninstall.exe` | `d55960377cdd7f57ee6187f6c30ebb503ea1d4412b705e23d82812072d0070a0` | [0/69](https://www.virustotal.com/gui/file/d55960377cdd7f57ee6187f6c30ebb503ea1d4412b705e23d82812072d0070a0) |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.1-win64.zip` | `258f7c2f28f864649b4eee5cc0f5fb7094174541f2d9a723a96ea518618bef4b` | [0/67](https://www.virustotal.com/gui/file/258f7c2f28f864649b4eee5cc0f5fb7094174541f2d9a723a96ea518618bef4b) |
 
 The port and toolkit were built with clang-cl and Ninja in Release. The native input tests, configuration boot fixture, installer upgrade test, and 20 toolkit tests passed. The visual and controller checks remain part of desktop playtesting.
 
@@ -42,14 +42,14 @@ La [galería de la v1.5.1](../README.es.md#galería-de-la-v151) muestra la tiend
 
 ### Verificación
 
-La publicación queda pendiente. DeepInstinct marcó el launcher y el ZIP, y APEX marcó el desinstalador.
+La publicación queda pendiente. Los cinco artefactos no presentan detecciones.
 
 | Archivo | SHA-256 | VirusTotal |
 | --- | --- | --- |
 | `BakuganRecomp.exe` | `d0c7382a539e28c126fdca7016c51b9604dde2aa7f63f04a8a67dd8d6833adf2` | [0/68](https://www.virustotal.com/gui/file/d0c7382a539e28c126fdca7016c51b9604dde2aa7f63f04a8a67dd8d6833adf2) |
-| `BakuganLauncher.exe` | `c9d3050aa7824af7d2b8298c9d3c8ea9e89861d5adf0db741bfed0c15ece4e8d` | [1/69](https://www.virustotal.com/gui/file/c9d3050aa7824af7d2b8298c9d3c8ea9e89861d5adf0db741bfed0c15ece4e8d) |
+| `BakuganLauncher.exe` | `b822d0d10b1022a302950b73ced82ea6da48027022eb54b8692af942c65e3d7b` | [0/69](https://www.virustotal.com/gui/file/b822d0d10b1022a302950b73ced82ea6da48027022eb54b8692af942c65e3d7b) |
 | `BakuganSetup.exe` | `0eb26040d071fa02a764eac31762fbb1343e5424b50010f927275da1c6bdfc9b` | [0/69](https://www.virustotal.com/gui/file/0eb26040d071fa02a764eac31762fbb1343e5424b50010f927275da1c6bdfc9b) |
-| `Uninstall.exe` | `13c9b66938d9a60ea057581e926857ce9368a7ec4a2263c874a1d4f883dd91b7` | [1/68](https://www.virustotal.com/gui/file/13c9b66938d9a60ea057581e926857ce9368a7ec4a2263c874a1d4f883dd91b7) |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.1-win64.zip` | `84b56fd99112709b051615d0819f510c4f6eaaa1acdfcf8062c861f1048cb10e` | [1/67](https://www.virustotal.com/gui/file/84b56fd99112709b051615d0819f510c4f6eaaa1acdfcf8062c861f1048cb10e) |
+| `Uninstall.exe` | `d55960377cdd7f57ee6187f6c30ebb503ea1d4412b705e23d82812072d0070a0` | [0/69](https://www.virustotal.com/gui/file/d55960377cdd7f57ee6187f6c30ebb503ea1d4412b705e23d82812072d0070a0) |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.1-win64.zip` | `258f7c2f28f864649b4eee5cc0f5fb7094174541f2d9a723a96ea518618bef4b` | [0/67](https://www.virustotal.com/gui/file/258f7c2f28f864649b4eee5cc0f5fb7094174541f2d9a723a96ea518618bef4b) |
 
 El port y el toolkit se compilaron en Release con clang-cl y Ninja. Pasaron las pruebas nativas de entrada, arranque con configuración, actualización del instalador y las 20 pruebas del toolkit. La revisión visual y de mandos queda pendiente de la prueba en el escritorio.
