@@ -1,0 +1,899 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+APPDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PAYLOAD_DIR="$APPDIR/usr/share/bakugan-recomp/payload"
+HELPER_DIR="$APPDIR/usr/lib/bakugan-recomp"
+DATA_DIR="${BAKUGAN_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/BakuganRecomp}"
+GAME_DIR="$DATA_DIR/game"
+PREFIX_DIR="$DATA_DIR/pfx"
+SHADERCACHE_DIR="$DATA_DIR/shadercache/vkd3d"
+ELF_PATH="$GAME_DIR/PS3_GAME/USRDIR/EBOOT.elf"
+PROTON_CONF="$DATA_DIR/linux_proton.conf"
+
+MODE="launcher"
+MODE_EXPLICIT=0
+FORCE_SETUP=0
+INSTALL_ONLY=0
+CHECK_ONLY=0
+PROTON_ONLY=0
+SET_PROTON_ARG=""
+SKIP_PROTON_PROMPT="${BAKUGAN_SKIP_PROTON_PROMPT:-0}"
+JUST_INSTALLED=0
+CREATE_SHORTCUTS=1
+SHORTCUTS_CREATED=0
+PROTON_USER_SET=0
+SOURCE_ISO=""
+SOURCE_FOLDER=""
+EBOOT_OVERRIDE=""
+STAGING=""
+
+if [[ -n "${PROTONPATH:-}" ]]; then
+    PROTON_USER_SET=1
+fi
+
+UI_SPANISH=0
+_ui_locale="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
+if [[ "${_ui_locale,,}" =~ ^es([_.-]|$) ]]; then
+    UI_SPANISH=1
+fi
+
+t() {
+    if [[ "$UI_SPANISH" -eq 1 ]]; then
+        printf '%s' "$1"
+    else
+        printf '%s' "$2"
+    fi
+}
+
+cleanup() {
+    if [[ -n "$STAGING" && -d "$STAGING" ]]; then
+        rm -rf "$STAGING"
+    fi
+}
+trap cleanup EXIT
+
+usage() {
+    cat <<'EOF'
+Bakugan: Battle Brawlers Recomp (Linux AppImage / Proton)
+
+Uso:
+  BakuganRecomp.AppImage [opciones]
+
+Opciones:
+  --launcher            Abre BakuganLauncher.exe (por defecto)
+  --play                Inicia BakuganRecomp.exe directamente con EBOOT.elf
+  --proton              Abre el selector de versión de Proton para Linux y guarda la elección
+  --set-proton <valor>  Guarda la versión de Proton (GE-Proton, UMU-Proton o ruta) sin diálogo
+  --no-proton-prompt    Omite el diálogo rápido previo al launcher
+  --setup               Abre el asistente de instalación de ISO/carpeta PS3_GAME
+  --reinstall           Alias de --setup
+  --iso <ruta>          Instala datos del juego desde una imagen .iso (no interactivo)
+  --folder <ruta>       Instala datos del juego desde carpeta PS3_GAME o raíz del dump
+  --eboot <ruta>        Ruta a un EBOOT.elf ya descifrado (opcional)
+  --install-only        Solo instala/valida los datos del juego y sale
+  --no-shortcuts        No crear accesos directos .desktop en menú/escritorio
+  --check               Muestra rutas, Proton/Wine detectado y estado de instalación
+  -h, --help            Muestra esta ayuda
+
+Variables opcionales:
+  BAKUGAN_DATA_DIR      Carpeta de datos (por defecto: ~/.local/share/BakuganRecomp)
+  PROTONPATH            Ruta o versión de Proton (anula linux_proton.conf; por defecto: GE-Proton)
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --play)
+            MODE="play"
+            MODE_EXPLICIT=1
+            shift
+            ;;
+        --launcher)
+            MODE="launcher"
+            MODE_EXPLICIT=1
+            shift
+            ;;
+        --proton|--select-proton)
+            PROTON_ONLY=1
+            shift
+            ;;
+        --set-proton)
+            [[ $# -ge 2 ]] || { echo "ERROR: --set-proton requiere un valor (GE-Proton, UMU-Proton o ruta)" >&2; exit 2; }
+            SET_PROTON_ARG="$2"
+            shift 2
+            ;;
+        --no-proton-prompt)
+            SKIP_PROTON_PROMPT=1
+            shift
+            ;;
+        --setup|--reinstall)
+            FORCE_SETUP=1
+            shift
+            ;;
+        --iso)
+            [[ $# -ge 2 ]] || { echo "ERROR: --iso requiere una ruta" >&2; exit 2; }
+            SOURCE_ISO="$2"
+            shift 2
+            ;;
+        --folder)
+            [[ $# -ge 2 ]] || { echo "ERROR: --folder requiere una ruta" >&2; exit 2; }
+            SOURCE_FOLDER="$2"
+            shift 2
+            ;;
+        --eboot)
+            [[ $# -ge 2 ]] || { echo "ERROR: --eboot requiere una ruta" >&2; exit 2; }
+            EBOOT_OVERRIDE="$2"
+            shift 2
+            ;;
+        --install-only)
+            INSTALL_ONLY=1
+            shift
+            ;;
+        --no-shortcuts)
+            CREATE_SHORTCUTS=0
+            shift
+            ;;
+        --check)
+            CHECK_ONLY=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "ERROR: opción desconocida: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+has_gui() {
+    command -v zenity >/dev/null 2>&1 && [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]
+}
+
+ui_error() {
+    local msg="$1"
+    echo "ERROR: $msg" >&2
+    if has_gui; then
+        zenity --error --title="Bakugan: Battle Brawlers Recomp" --width=460 --text="$msg" || true
+    fi
+}
+
+ui_info() {
+    local msg="$1"
+    echo "$msg"
+    if has_gui; then
+        zenity --info --title="Bakugan: Battle Brawlers Recomp" --width=460 --text="$msg" || true
+    fi
+}
+
+is_valid_elf() {
+    local file="$1"
+    [[ -f "$file" ]] || return 1
+    local size
+    size="$(wc -c < "$file")"
+    [[ "$size" -ge 64 ]] || return 1
+    local magic
+    magic="$(od -An -tx1 -N4 "$file" | tr -d ' \n')"
+    [[ "$magic" == "7f454c46" ]]
+}
+
+to_win_path() {
+    local abs
+    abs="$(realpath -m "$1")"
+    printf 'Z:%s\n' "${abs//\//\\}"
+}
+
+resolve_desktop_dir() {
+    local dir=""
+    if command -v xdg-user-dir >/dev/null 2>&1; then
+        dir="$(xdg-user-dir DESKTOP 2>/dev/null || true)"
+        if [[ -n "$dir" && "$dir" != "$HOME" && -d "$dir" ]]; then
+            printf '%s\n' "$dir"
+            return 0
+        fi
+    fi
+    for dir in "$HOME/Desktop" "$HOME/Escritorio"; do
+        if [[ -d "$dir" ]]; then
+            printf '%s\n' "$dir"
+            return 0
+        fi
+    done
+    return 1
+}
+
+desktop_exec_escape() {
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//\`/\\\`}"
+    s="${s//\$/\\\$}"
+    s="${s//%/%%}"
+    printf '%s' "$s"
+}
+
+detect_external_integration() {
+    local menu_dir="$1"
+    local own_menu_file="$2"
+    local exec_target="$3"
+
+    if [[ -n "${DESKTOPINTEGRATION:-}" ]]; then
+        printf 'DESKTOPINTEGRATION=%s\n' "$DESKTOPINTEGRATION"
+        return 0
+    fi
+    if [[ -n "${APPIMAGELAUNCHER_DISABLE:-}" ]]; then
+        printf 'APPIMAGELAUNCHER_DISABLE=%s\n' "$APPIMAGELAUNCHER_DISABLE"
+        return 0
+    fi
+
+    [[ -d "$menu_dir" ]] || return 1
+
+    local own_real exec_base df df_real exec_lines
+    own_real="$(realpath -m "$own_menu_file")"
+    exec_base="$(basename "$exec_target")"
+
+    for df in "$menu_dir"/*.desktop; do
+        [[ -f "$df" ]] || continue
+        df_real="$(realpath -m "$df")"
+        [[ "$df_real" == "$own_real" ]] && continue
+        exec_lines="$(grep -i '^Exec=' "$df" 2>/dev/null || true)"
+        if [[ -n "$exec_lines" ]] && (
+            printf '%s\n' "$exec_lines" | grep -Fq -- "$exec_target" ||
+            printf '%s\n' "$exec_lines" | grep -Fq -- "$exec_base"
+        ); then
+            printf '%s\n' "$df"
+            return 0
+        fi
+    done
+
+    return 1
+}
+
+install_desktop_shortcuts() {
+    SHORTCUTS_CREATED=0
+    if [[ "$CREATE_SHORTCUTS" -eq 0 ]]; then
+        return 0
+    fi
+
+    local exec_target=""
+    if [[ -n "${APPIMAGE:-}" && -f "${APPIMAGE:-}" ]]; then
+        exec_target="$(realpath -m "$APPIMAGE")"
+    else
+        local self_path
+        self_path="$(realpath -m "${BASH_SOURCE[0]}")"
+        if [[ "$self_path" != /tmp/.mount_* ]]; then
+            exec_target="$self_path"
+        fi
+    fi
+
+    if [[ -z "$exec_target" || "$exec_target" == /tmp/.mount_* ]]; then
+        echo "AVISO: No se pudo resolver la ruta persistente del AppImage (\$APPIMAGE); se omiten los accesos directos .desktop." >&2
+        return 0
+    fi
+
+    local xdg_data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
+    local menu_dir="$xdg_data_dir/applications"
+    local menu_file="$menu_dir/bakugan-battle-brawlers-recomp.desktop"
+
+    local ext_reason=""
+    ext_reason="$(detect_external_integration "$menu_dir" "$menu_file" "$exec_target" || true)"
+    if [[ -n "$ext_reason" ]]; then
+        if [[ -f "$menu_file" ]]; then
+            rm -f "$menu_file"
+            if command -v update-desktop-database >/dev/null 2>&1; then
+                update-desktop-database "$menu_dir" >/dev/null 2>&1 || true
+            fi
+            echo "Acceso directo duplicado previo eliminado: $menu_file"
+        fi
+        echo "Integración externa detectada ($ext_reason); se omiten accesos directos duplicados."
+        return 0
+    fi
+
+    local icon_dir="$xdg_data_dir/icons/hicolor/256x256/apps"
+    local icon_dest="$icon_dir/bakugan-battle-brawlers-recomp.png"
+    if [[ -f "$APPDIR/bakugan-recomp.png" ]]; then
+        install -Dm0644 "$APPDIR/bakugan-recomp.png" "$icon_dest"
+    else
+        icon_dest="bakugan-battle-brawlers-recomp"
+    fi
+
+    local escaped_exec
+    escaped_exec="$(desktop_exec_escape "$exec_target")"
+
+    mkdir -p "$menu_dir"
+    cat >"$menu_file" <<EOF
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Bakugan Battle Brawlers Recomp
+GenericName=Action Strategy Game
+Comment=Bakugan: Battle Brawlers (PS3 BLES00758) Recompiled
+Exec="$escaped_exec"
+Icon=$icon_dest
+Categories=Game;
+Terminal=false
+StartupNotify=true
+StartupWMClass=bakuganlauncher.exe
+Actions=PlayDirect;SelectProton;Reinstall;
+
+[Desktop Action PlayDirect]
+Name=Play Directly (Skip Launcher)
+Exec="$escaped_exec" --play
+
+[Desktop Action SelectProton]
+Name=Select Proton Version
+Exec="$escaped_exec" --proton
+
+[Desktop Action Reinstall]
+Name=Reinstall / Change ISO or Folder
+Exec="$escaped_exec" --setup
+EOF
+    chmod 0644 "$menu_file"
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database "$menu_dir" >/dev/null 2>&1 || true
+    fi
+    echo "Acceso directo en menú de aplicaciones: $menu_file"
+
+    local desktop_dir=""
+    if desktop_dir="$(resolve_desktop_dir)"; then
+        local desktop_file="$desktop_dir/bakugan-battle-brawlers-recomp.desktop"
+        cp -f "$menu_file" "$desktop_file"
+        chmod +x "$desktop_file"
+        if command -v gio >/dev/null 2>&1; then
+            gio set "$desktop_file" metadata::trusted true >/dev/null 2>&1 || true
+        fi
+        echo "Acceso directo en escritorio: $desktop_file"
+    fi
+    SHORTCUTS_CREATED=1
+}
+
+list_local_protons() {
+    local candidate real_dir seen=""
+    for candidate in \
+        "$HOME/.local/share/Steam/compatibilitytools.d"/* \
+        "$HOME/.steam/root/compatibilitytools.d"/* \
+        "$HOME/.local/share/Steam/steamapps/common"/Proton* \
+        "$HOME/.steam/steam/steamapps/common"/Proton* \
+        "/usr/share/steam/compatibilitytools.d"/*; do
+        [[ -d "$candidate" ]] || continue
+        real_dir="$(realpath -m "$candidate")"
+        if [[ -x "$real_dir/proton" ]] && ! printf '%s\n' "$seen" | grep -Fxq -- "$real_dir"; then
+            seen+="$real_dir"$'\n'
+            printf '%s\n' "$real_dir"
+        fi
+    done
+}
+
+find_local_proton() {
+    list_local_protons | head -n 1
+}
+
+read_saved_proton() {
+    [[ -f "$PROTON_CONF" ]] || return 1
+    local val
+    val="$(sed -n 's/^PROTON_CHOICE=//p' "$PROTON_CONF" | head -n 1)"
+    [[ -n "$val" ]] || return 1
+    printf '%s\n' "$val"
+}
+
+is_valid_proton_choice() {
+    local val="$1"
+    [[ "$val" == "GE-Proton" || "$val" == "UMU-Proton" || -x "$val/proton" ]]
+}
+
+save_proton_choice() {
+    local val="$1"
+    mkdir -p "$DATA_DIR"
+    local tmp_conf="$PROTON_CONF.tmp.$$"
+    cat >"$tmp_conf" <<EOF
+# Bakugan: Battle Brawlers Recomp (Linux Proton selection)
+PROTON_CHOICE=$val
+EOF
+    mv -f "$tmp_conf" "$PROTON_CONF"
+    if [[ "$PROTON_USER_SET" -eq 0 ]]; then
+        PROTONPATH="$val"
+    fi
+}
+
+format_proton_label() {
+    local val="$1"
+    if [[ "$val" == "GE-Proton" ]]; then
+        t "GE-Proton (Estándar multi-distro vía umu-run)" "GE-Proton (Standard multi-distro via umu-run)"
+        printf '\n'
+    elif [[ "$val" == "UMU-Proton" ]]; then
+        t "UMU-Proton (Respaldo estándar vía umu-run)" "UMU-Proton (Standard fallback via umu-run)"
+        printf '\n'
+    elif [[ -d "$val" ]]; then
+        printf '%s (%s)\n' "$(basename "$val")" "$val"
+    else
+        printf '%s\n' "$val"
+    fi
+}
+
+resolve_proton() {
+    if [[ "$PROTON_USER_SET" -eq 1 ]]; then
+        return 0
+    fi
+    local saved=""
+    saved="$(read_saved_proton || true)"
+    if [[ -n "$saved" ]] && is_valid_proton_choice "$saved"; then
+        PROTONPATH="$saved"
+        return 0
+    fi
+    PROTONPATH="GE-Proton"
+}
+
+select_proton_version() {
+    if ! has_gui; then
+        echo "$(t 'ERROR: El selector interactivo requiere zenity en un entorno gráfico. Usa --set-proton <valor> o PROTONPATH=<ruta>.' 'ERROR: Interactive selector requires zenity in a graphical session. Use --set-proton <value> or PROTONPATH=<path>.')" >&2
+        return 1
+    fi
+
+    local active="${PROTONPATH:-GE-Proton}"
+    local -a rows=()
+    local ge_sel="FALSE" umu_sel="FALSE"
+    [[ "$active" == "GE-Proton" ]] && ge_sel="TRUE"
+    [[ "$active" == "UMU-Proton" ]] && umu_sel="TRUE"
+
+    rows+=(
+        "$ge_sel" "GE-Proton" "$(t 'GE-Proton (Recomendado — estándar multi-distro vía umu-run)' 'GE-Proton (Recommended — standard multi-distro via umu-run)')"
+        "$umu_sel" "UMU-Proton" "$(t 'UMU-Proton (Respaldo estándar vía umu-run)' 'UMU-Proton (Standard fallback via umu-run)')"
+    )
+
+    local local_dir local_sel active_found=0
+    if [[ "$active" == "GE-Proton" || "$active" == "UMU-Proton" ]]; then
+        active_found=1
+    fi
+
+    while IFS= read -r local_dir; do
+        [[ -n "$local_dir" ]] || continue
+        local_sel="FALSE"
+        if [[ "$active" == "$local_dir" ]]; then
+            local_sel="TRUE"
+            active_found=1
+        fi
+        rows+=("$local_sel" "$local_dir" "$(basename "$local_dir") (Local: $local_dir)")
+    done < <(list_local_protons)
+
+    if [[ "$active_found" -eq 0 && -x "$active/proton" ]]; then
+        rows+=("TRUE" "$active" "$(basename "$active") ($(t 'Personalizada' 'Custom'): $active)")
+    fi
+
+    rows+=("FALSE" "__custom__" "$(t 'Elegir carpeta de Proton personalizada...' 'Choose custom Proton folder...')")
+
+    local choice=""
+    set +e
+    choice="$(zenity --list --radiolist \
+        --title="$(t 'Bakugan: Battle Brawlers Recomp — Versión de Proton (Linux)' 'Bakugan: Battle Brawlers Recomp — Proton Version (Linux)')" \
+        --text="$(t 'Selecciona la versión de Proton para ejecutar el juego (se guardará en linux_proton.conf):' 'Select the Proton version used to run the game (saved to linux_proton.conf):')" \
+        --width=680 --height=360 \
+        --column="Sel" --column="$(t 'Valor' 'Value')" --column="$(t 'Versión de Proton' 'Proton Version')" \
+        --hide-column=2 --print-column=2 \
+        "${rows[@]}")"
+    local z_rc=$?
+    set -e
+
+    if [[ "$z_rc" -ne 0 || -z "$choice" ]]; then
+        return 0
+    fi
+
+    if [[ "$choice" == "__custom__" ]]; then
+        local custom_dir=""
+        set +e
+        custom_dir="$(zenity --file-selection --directory \
+            --title="$(t "Selecciona la carpeta de Proton (debe contener el ejecutable 'proton')" "Select Proton folder (must contain the 'proton' executable)")")"
+        z_rc=$?
+        set -e
+        if [[ "$z_rc" -ne 0 || -z "$custom_dir" ]]; then
+            return 0
+        fi
+        custom_dir="$(realpath -m "$custom_dir")"
+        if [[ ! -x "$custom_dir/proton" ]]; then
+            ui_error "$(t "La carpeta seleccionada no contiene un ejecutable 'proton' válido:\n$custom_dir" "The selected folder does not contain a valid 'proton' executable:\n$custom_dir")"
+            return 1
+        fi
+        choice="$custom_dir"
+    fi
+
+    if ! is_valid_proton_choice "$choice"; then
+        ui_error "$(t "Versión de Proton no válida: $choice" "Invalid Proton version: $choice")"
+        return 1
+    fi
+
+    save_proton_choice "$choice"
+    echo "Versión de Proton guardada: $choice ($PROTON_CONF)"
+}
+
+prompt_pre_launcher_proton() {
+    if [[ "$MODE" != "launcher" || "$PROTON_USER_SET" -eq 1 || "$SKIP_PROTON_PROMPT" -eq 1 || "$JUST_INSTALLED" -eq 1 ]]; then
+        return 0
+    fi
+    has_gui || return 0
+
+    local label btn="" q_rc=0
+    local ok_btn cancel_btn change_btn
+    label="$(format_proton_label "$PROTONPATH")"
+    ok_btn="$(t 'Abrir Launcher' 'Open Launcher')"
+    cancel_btn="$(t 'Salir' 'Exit')"
+    change_btn="$(t 'Cambiar Proton...' 'Change Proton...')"
+    set +e
+    btn="$(zenity --question \
+        --title="Bakugan: Battle Brawlers Recomp — Linux (Proton)" \
+        --width=520 \
+        --ok-label="$ok_btn" \
+        --cancel-label="$cancel_btn" \
+        --extra-button="$change_btn" \
+        --text="$(t "Versión de Proton activa:\n$label\n\nPulsa 'Abrir Launcher' para continuar o cambia la versión de Proton antes de jugar." "Active Proton version:\n$label\n\nClick 'Open Launcher' to continue or change the Proton version before playing.")")"
+    q_rc=$?
+    set -e
+
+    if [[ "$btn" == "$change_btn" ]]; then
+        select_proton_version || true
+    elif [[ "$q_rc" -ne 0 ]]; then
+        exit 0
+    fi
+}
+
+find_ci_child() {
+    local parent="$1"
+    local target_name="$2"
+    local kind="$3"
+    find "$parent" -mindepth 1 -maxdepth 1 -type "$kind" -iname "$target_name" | head -n 1
+}
+
+normalize_ps3_game_tree() {
+    local root="$1"
+    local ps3_game_dir
+    ps3_game_dir="$(find "$root" -mindepth 1 -maxdepth 2 -type d -iname "PS3_GAME" | head -n 1)"
+    if [[ -z "$ps3_game_dir" ]]; then
+        return 1
+    fi
+    if [[ "$ps3_game_dir" != "$root/PS3_GAME" ]]; then
+        local moved_dir="$root/PS3_GAME"
+        if [[ -e "$moved_dir" ]]; then
+            local temp_dir="$root/.ps3_game_norm.$$"
+            mv "$ps3_game_dir" "$temp_dir"
+            ps3_game_dir="$temp_dir"
+        fi
+        mv "$ps3_game_dir" "$moved_dir"
+        ps3_game_dir="$moved_dir"
+    fi
+
+    local usrdir
+    usrdir="$(find_ci_child "$ps3_game_dir" "USRDIR" "d")"
+    if [[ -z "$usrdir" ]]; then
+        return 1
+    fi
+    if [[ "$usrdir" != "$ps3_game_dir/USRDIR" ]]; then
+        mv "$usrdir" "$ps3_game_dir/USRDIR"
+    fi
+
+    local sfo
+    sfo="$(find_ci_child "$ps3_game_dir" "PARAM.SFO" "f")"
+    if [[ -z "$sfo" ]]; then
+        return 1
+    fi
+    if [[ "$sfo" != "$ps3_game_dir/PARAM.SFO" ]]; then
+        mv "$sfo" "$ps3_game_dir/PARAM.SFO"
+    fi
+    return 0
+}
+
+install_game() {
+    local gui_mode=0
+    if [[ -z "$SOURCE_ISO" && -z "$SOURCE_FOLDER" ]]; then
+        if ! has_gui; then
+            echo "ERROR: No se encontró EBOOT.elf en $ELF_PATH y no hay entorno gráfico con zenity." >&2
+            echo "Usa: $0 --iso /ruta/al/juego.iso   o   $0 --folder /ruta/a/PS3_GAME" >&2
+            exit 1
+        fi
+        gui_mode=1
+        local choice
+        choice="$(zenity --list --radiolist \
+            --title="$(t 'Bakugan: Battle Brawlers Recomp — Instalación' 'Bakugan: Battle Brawlers Recomp — Setup')" \
+            --text="$(t "No se encontraron los datos del juego en:\n$GAME_DIR\n\nSelecciona el origen de tu copia propia (BLES00758):" "Game data was not found in:\n$GAME_DIR\n\nSelect the source of your own European copy (BLES00758):")" \
+            --width=560 --height=260 \
+            --column="Sel" --column="$(t 'Modo' 'Mode')" --column="$(t 'Descripción' 'Description')" \
+            TRUE "iso" "$(t 'Imagen de disco (.iso)' 'Disc image (.iso)')" \
+            FALSE "folder" "$(t 'Carpeta extraída (PS3_GAME o carpeta del dump)' 'Extracted folder (PS3_GAME or dump root)')")" || exit 0
+
+        if [[ "$choice" == "iso" ]]; then
+            SOURCE_ISO="$(zenity --file-selection \
+                --title="$(t 'Selecciona tu archivo .iso de Bakugan (BLES00758)' 'Select your Bakugan .iso file (BLES00758)')" \
+                --file-filter="$(t 'Imagen de disco (*.iso) | *.iso *.ISO' 'Disc image (*.iso) | *.iso *.ISO')" \
+                --file-filter="$(t 'Todos los archivos | *' 'All files | *')")" || exit 0
+        else
+            SOURCE_FOLDER="$(zenity --file-selection --directory \
+                --title="$(t 'Selecciona la carpeta del juego (PS3_GAME o su carpeta padre)' 'Select the game folder (PS3_GAME or its parent folder)')")" || exit 0
+        fi
+    fi
+
+    mkdir -p "$DATA_DIR"
+    STAGING="$DATA_DIR/.game.staging.$$"
+    rm -rf "$STAGING"
+    mkdir -p "$STAGING"
+
+    if [[ -n "$SOURCE_ISO" ]]; then
+        [[ -f "$SOURCE_ISO" ]] || { ui_error "$(t "No existe el archivo ISO: $SOURCE_ISO" "ISO file not found: $SOURCE_ISO")"; exit 1; }
+        if ! command -v 7z >/dev/null 2>&1; then
+            ui_error "$(t "Falta '7z' (paquete 7zip / p7zip) para extraer archivos .iso." "Missing '7z' (7zip / p7zip package) required to extract .iso images.")"
+            exit 1
+        fi
+        local extract_log="$STAGING/7z.log"
+        # PS3 UDF ISOs often make 7z exit with status 2 ("Headers Error" on tail padding)
+        # even when every file inside PS3_GAME extracted cleanly; validate the tree afterwards.
+        if [[ "$gui_mode" -eq 1 ]]; then
+            (
+                set +e
+                7z x -y -o"$STAGING" "$SOURCE_ISO" PS3_GAME >"$extract_log" 2>&1
+                echo "100"
+            ) | zenity --progress --pulsate --auto-close --no-cancel \
+                --title="Bakugan: Battle Brawlers Recomp" \
+                --text="$(t 'Extrayendo PS3_GAME desde la ISO (~1.9 GB)...' 'Extracting PS3_GAME from ISO (~1.9 GB)...')" || true
+        else
+            echo "Extrayendo PS3_GAME desde $SOURCE_ISO ..."
+            set +e
+            7z x -y -o"$STAGING" "$SOURCE_ISO" PS3_GAME >"$extract_log" 2>&1
+            set -e
+        fi
+        if ! normalize_ps3_game_tree "$STAGING"; then
+            local tail_err=""
+            [[ -f "$extract_log" ]] && tail_err="$(tail -n 12 "$extract_log")"
+            ui_error "$(t "No se pudo extraer PS3_GAME/USRDIR desde la ISO.\n\n$tail_err" "Could not extract PS3_GAME/USRDIR from the ISO.\n\n$tail_err")"
+            exit 1
+        fi
+        rm -f "$extract_log"
+    elif [[ -n "$SOURCE_FOLDER" ]]; then
+        [[ -d "$SOURCE_FOLDER" ]] || { ui_error "$(t "No existe la carpeta: $SOURCE_FOLDER" "Folder does not exist: $SOURCE_FOLDER")"; exit 1; }
+        local src_ps3=""
+        local direct_usr
+        local direct_sfo
+        direct_usr="$(find_ci_child "$SOURCE_FOLDER" "USRDIR" "d")"
+        direct_sfo="$(find_ci_child "$SOURCE_FOLDER" "PARAM.SFO" "f")"
+        if [[ -n "$direct_usr" && -n "$direct_sfo" ]]; then
+            src_ps3="$SOURCE_FOLDER"
+        else
+            src_ps3="$(find "$SOURCE_FOLDER" -mindepth 1 -maxdepth 2 -type d -iname "PS3_GAME" | head -n 1)"
+        fi
+        if [[ -z "$src_ps3" ]]; then
+            ui_error "$(t "La carpeta seleccionada no contiene PS3_GAME ni PARAM.SFO + USRDIR:\n$SOURCE_FOLDER" "The selected folder does not contain PS3_GAME or PARAM.SFO + USRDIR:\n$SOURCE_FOLDER")"
+            exit 1
+        fi
+        echo "Copiando PS3_GAME desde $src_ps3 ..."
+        mkdir -p "$STAGING/PS3_GAME"
+        if [[ "$gui_mode" -eq 1 ]]; then
+            (
+                set +e
+                cp -a "$src_ps3"/. "$STAGING/PS3_GAME/"
+                echo "100"
+            ) | zenity --progress --pulsate --auto-close --no-cancel \
+                --title="Bakugan: Battle Brawlers Recomp" \
+                --text="$(t 'Copiando archivos del juego (PS3_GAME)...' 'Copying game files (PS3_GAME)...')" || true
+        else
+            cp -a "$src_ps3"/. "$STAGING/PS3_GAME/"
+        fi
+        if ! normalize_ps3_game_tree "$STAGING"; then
+            ui_error "$(t "Estructura PS3_GAME inválida tras copiar desde: $src_ps3" "Invalid PS3_GAME structure after copying from: $src_ps3")"
+            exit 1
+        fi
+    fi
+
+    local usrdir="$STAGING/PS3_GAME/USRDIR"
+    local target_elf="$usrdir/EBOOT.elf"
+
+    if [[ -n "$EBOOT_OVERRIDE" ]]; then
+        if ! is_valid_elf "$EBOOT_OVERRIDE"; then
+            ui_error "El archivo indicado con --eboot no es un ELF válido (7F 45 4C 46): $EBOOT_OVERRIDE"
+            exit 1
+        fi
+        cp -f "$EBOOT_OVERRIDE" "$target_elf"
+    else
+        local existing_elf
+        existing_elf="$(find_ci_child "$usrdir" "EBOOT.elf" "f")"
+        if [[ -n "$existing_elf" ]] && is_valid_elf "$existing_elf"; then
+            if [[ "$existing_elf" != "$target_elf" ]]; then
+                mv -f "$existing_elf" "$target_elf"
+            fi
+        else
+            local eboot_bin
+            eboot_bin="$(find_ci_child "$usrdir" "EBOOT.BIN" "f")"
+            if [[ -z "$eboot_bin" ]]; then
+                ui_error "No se encontró EBOOT.BIN ni EBOOT.elf en $usrdir"
+                exit 1
+            fi
+            local key_args=()
+            if [[ -z "${BAKUGAN_KEY_VAULT:-}" ]]; then
+                if [[ -f "$HELPER_DIR/key_vault.json" ]]; then
+                    key_args=(--keys "$HELPER_DIR/key_vault.json")
+                elif [[ -f "$DATA_DIR/key_vault.json" ]]; then
+                    key_args=(--keys "$DATA_DIR/key_vault.json")
+                fi
+            fi
+            local extract_rc=0
+            local extract_out
+            set +e
+            extract_out="$(env -u PYTHONHOME -u PYTHONPATH python3 "$HELPER_DIR/self_extract.py" "${key_args[@]}" "$eboot_bin" "$target_elf" 2>&1)"
+            extract_rc=$?
+            set -e
+            if [[ "$extract_rc" -ne 0 ]]; then
+                if [[ "$extract_rc" -eq 3 && "$gui_mode" -eq 1 ]]; then
+                    if zenity --question --title="Bakugan: Battle Brawlers Recomp" --width=520 \
+                        --text="$(t "$extract_out\n\n¿Deseas seleccionar un archivo EBOOT.elf ya descifrado?" "$extract_out\n\nWould you like to select an already decrypted EBOOT.elf file?")"; then
+                        local picked_elf
+                        picked_elf="$(zenity --file-selection \
+                            --title="$(t 'Selecciona EBOOT.elf descifrado' 'Select decrypted EBOOT.elf')" \
+                            --file-filter="ELF (*.elf *.ELF) | *.elf *.ELF" \
+                            --file-filter="$(t 'Todos los archivos | *' 'All files | *')")" || exit 0
+                        if ! is_valid_elf "$picked_elf"; then
+                            ui_error "$(t 'El archivo seleccionado no es un ELF válido (7F 45 4C 46).' 'The selected file is not a valid ELF (7F 45 4C 46).')"
+                            exit 1
+                        fi
+                        cp -f "$picked_elf" "$target_elf"
+                    else
+                        exit 1
+                    fi
+                else
+                    ui_error "$extract_out"
+                    exit 1
+                fi
+            else
+                echo "$extract_out"
+            fi
+        fi
+    fi
+
+    if ! is_valid_elf "$target_elf"; then
+        ui_error "$(t 'EBOOT.elf resultante no es un ELF válido.' 'Resulting EBOOT.elf is not a valid ELF.')"
+        exit 1
+    fi
+
+    rm -rf "$GAME_DIR"
+    mv "$STAGING" "$GAME_DIR"
+    STAGING=""
+    JUST_INSTALLED=1
+    echo "Datos del juego instalados en: $GAME_DIR"
+    install_desktop_shortcuts
+    if [[ "$gui_mode" -eq 1 && "$PROTON_USER_SET" -eq 0 && ! -f "$PROTON_CONF" ]]; then
+        select_proton_version || true
+    fi
+    if [[ "$gui_mode" -eq 1 && "$INSTALL_ONLY" -eq 1 ]]; then
+        local active_lbl
+        active_lbl="$(format_proton_label "$PROTONPATH")"
+        if [[ "$SHORTCUTS_CREATED" -eq 1 ]]; then
+            ui_info "$(t "Instalación completada en:\n$GAME_DIR\n\nProton activo: $active_lbl\nSe crearon los accesos directos en el menú de aplicaciones y el escritorio." "Installation completed in:\n$GAME_DIR\n\nActive Proton: $active_lbl\nDesktop and application menu shortcuts were created.")"
+        else
+            ui_info "$(t "Instalación completada en:\n$GAME_DIR\n\nProton activo: $active_lbl" "Installation completed in:\n$GAME_DIR\n\nActive Proton: $active_lbl")"
+        fi
+    fi
+}
+
+if [[ -n "$SET_PROTON_ARG" ]]; then
+    if [[ "$SET_PROTON_ARG" != "GE-Proton" && "$SET_PROTON_ARG" != "UMU-Proton" ]]; then
+        SET_PROTON_ARG="$(realpath -m "$SET_PROTON_ARG")"
+    fi
+    if ! is_valid_proton_choice "$SET_PROTON_ARG"; then
+        echo "ERROR: Versión o ruta de Proton no válida: $SET_PROTON_ARG" >&2
+        exit 1
+    fi
+    save_proton_choice "$SET_PROTON_ARG"
+    echo "Versión de Proton guardada: $SET_PROTON_ARG ($PROTON_CONF)"
+    if [[ "$PROTON_ONLY" -eq 0 && "$INSTALL_ONLY" -eq 0 && "$CHECK_ONLY" -eq 0 && "$MODE_EXPLICIT" -eq 0 && "$FORCE_SETUP" -eq 0 && -z "$SOURCE_ISO" && -z "$SOURCE_FOLDER" ]]; then
+        exit 0
+    fi
+fi
+
+resolve_proton
+
+if [[ "$CHECK_ONLY" -eq 1 ]]; then
+    echo "APPDIR=$APPDIR"
+    echo "APPIMAGE=${APPIMAGE:-unset}"
+    echo "PAYLOAD_DIR=$PAYLOAD_DIR"
+    echo "DATA_DIR=$DATA_DIR"
+    echo "GAME_DIR=$GAME_DIR"
+    echo "PREFIX_DIR=$PREFIX_DIR"
+    echo "ELF_PATH=$ELF_PATH (valid=$(is_valid_elf "$ELF_PATH" && echo yes || echo no))"
+    echo "DESKTOP_DIR=$(resolve_desktop_dir || echo none)"
+    echo "MENU_SHORTCUT=${XDG_DATA_HOME:-$HOME/.local/share}/applications/bakugan-battle-brawlers-recomp.desktop"
+    echo "PROTON_CONF=$PROTON_CONF"
+    echo "PROTON_SAVED=$(read_saved_proton || echo none)"
+    echo "PROTONPATH=$PROTONPATH"
+    echo "PROTON_LOCAL_FALLBACK=$(find_local_proton || echo none)"
+    echo "UMU_RUN=$(command -v umu-run || echo missing)"
+    echo "WINE=$(command -v wine || echo missing)"
+    echo "7Z=$(command -v 7z || echo missing)"
+    echo "ZENITY=$(command -v zenity || echo missing)"
+    exit 0
+fi
+
+if [[ "$PROTON_ONLY" -eq 1 ]]; then
+    select_proton_version
+    ui_info "$(t "Versión de Proton activa:\n$(format_proton_label "$PROTONPATH")" "Active Proton version:\n$(format_proton_label "$PROTONPATH")")"
+    exit 0
+fi
+
+if [[ "$FORCE_SETUP" -eq 1 || -n "$SOURCE_ISO" || -n "$SOURCE_FOLDER" ]] || ! is_valid_elf "$ELF_PATH"; then
+    install_game
+fi
+
+if [[ "$INSTALL_ONLY" -eq 1 ]]; then
+    exit 0
+fi
+
+prompt_pre_launcher_proton
+
+mkdir -p "$DATA_DIR" "$PREFIX_DIR" "$SHADERCACHE_DIR"
+
+WIN_GAME_DIR="$(to_win_path "$GAME_DIR")"
+WIN_ELF_PATH="$(to_win_path "$ELF_PATH")"
+
+export WINEPREFIX="$PREFIX_DIR"
+export PROTONPATH
+export GAMEID="${GAMEID:-umu-bakugan-recomp}"
+export STORE="${STORE:-none}"
+export VKD3D_SHADER_CACHE_PATH="$SHADERCACHE_DIR"
+export PROTON_USE_WINED3D=0
+export PROTON_ENABLE_HIDRAW="${PROTON_ENABLE_HIDRAW:-1}"
+export SDL_JOYSTICK_HIDAPI="${SDL_JOYSTICK_HIDAPI:-1}"
+export SDL_JOYSTICK_HIDAPI_PS4="${SDL_JOYSTICK_HIDAPI_PS4:-1}"
+export SDL_JOYSTICK_HIDAPI_PS5="${SDL_JOYSTICK_HIDAPI_PS5:-1}"
+export SDL_JOYSTICK_HIDAPI_SWITCH="${SDL_JOYSTICK_HIDAPI_SWITCH:-1}"
+export SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1
+export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-msvcp140,vcruntime140,vcruntime140_1,SDL3=n,b}"
+export PS3_VERBOSE="${PS3_VERBOSE:-0}"
+export PS3_VFS_ROOT="$WIN_GAME_DIR"
+export PS3_TITLE="Bakugan: Battle Brawlers"
+export PS3_WINDOW_MONITOR="${PS3_WINDOW_MONITOR:-primary}"
+
+if [[ -z "${DISPLAY:-}" && -n "${WAYLAND_DISPLAY:-}" ]]; then
+    export PROTON_ENABLE_WAYLAND="${PROTON_ENABLE_WAYLAND:-1}"
+fi
+
+unset PYTHONHOME PYTHONPATH || true
+cd "$PAYLOAD_DIR"
+
+TARGET_EXE="$PAYLOAD_DIR/BakuganLauncher.exe"
+TARGET_ARGS=()
+if [[ "$MODE" == "play" ]]; then
+    TARGET_EXE="$PAYLOAD_DIR/BakuganRecomp.exe"
+    TARGET_ARGS=("$WIN_ELF_PATH")
+fi
+
+rc=0
+if command -v umu-run >/dev/null 2>&1; then
+    start_ts="$SECONDS"
+    umu-run "$TARGET_EXE" "${TARGET_ARGS[@]}" || rc=$?
+    elapsed="$((SECONDS - start_ts))"
+    if [[ "$rc" -ne 0 && "$PROTON_USER_SET" -eq 0 && "$PROTONPATH" == "GE-Proton" && "$elapsed" -lt 15 ]]; then
+        echo "AVISO: GE-Proton falló al iniciar con umu-run (código $rc); reintentando con PROTONPATH=UMU-Proton..." >&2
+        rc=0
+        start_ts="$SECONDS"
+        PROTONPATH="UMU-Proton" umu-run "$TARGET_EXE" "${TARGET_ARGS[@]}" || rc=$?
+        elapsed="$((SECONDS - start_ts))"
+        if [[ "$rc" -ne 0 && "$elapsed" -lt 15 ]]; then
+            local_proton="$(find_local_proton || true)"
+            if [[ -n "$local_proton" ]]; then
+                echo "AVISO: UMU-Proton falló (código $rc); usando Proton local de respaldo: $local_proton" >&2
+                rc=0
+                PROTONPATH="$local_proton" umu-run "$TARGET_EXE" "${TARGET_ARGS[@]}" || rc=$?
+            fi
+        fi
+    fi
+elif [[ "$PROTON_USER_SET" -eq 1 && -x "$PROTONPATH/proton" ]]; then
+    export STEAM_COMPAT_DATA_PATH="$DATA_DIR/compatdata"
+    export STEAM_COMPAT_CLIENT_INSTALL_PATH="${STEAM_COMPAT_CLIENT_INSTALL_PATH:-$HOME/.local/share/Steam}"
+    mkdir -p "$STEAM_COMPAT_DATA_PATH"
+    "$PROTONPATH/proton" waitforexitandrun "$TARGET_EXE" "${TARGET_ARGS[@]}" || rc=$?
+else
+    ui_error "$(t "Falta 'umu-run' (paquete umu-launcher).\n\nRequisitos en Linux:\n• umu-launcher (umu-run)\n• zenity\n• 7zip (7z)\n• GPU compatible con Vulkan 1.3 (para vkd3d-proton / Direct3D 12)" "Missing 'umu-run' (umu-launcher package).\n\nLinux requirements:\n• umu-launcher (umu-run)\n• zenity\n• 7zip (7z)\n• Vulkan 1.3-capable GPU (for vkd3d-proton / Direct3D 12)")"
+    exit 1
+fi
+
+USERDATA_PREFIX_DIR="$PREFIX_DIR/drive_c/users/steamuser/AppData/Local/BakuganRecomp"
+if [[ -d "$USERDATA_PREFIX_DIR" && ! -e "$DATA_DIR/userdata" ]]; then
+    ln -s "$USERDATA_PREFIX_DIR" "$DATA_DIR/userdata"
+fi
+
+exit "$rc"
