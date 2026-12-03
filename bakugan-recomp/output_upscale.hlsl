@@ -1,5 +1,9 @@
 #define A_GPU 1
 #define A_HLSL 1
+#define SMAA_EDGE_THRESHOLD 0.10
+#ifndef SMAA_LEGACY
+#define SMAA_LEGACY 0
+#endif
 #include "ffx_a.h"
 #define FSR_EASU_F 1
 #define FSR_RCAS_F 1
@@ -24,10 +28,11 @@ AF4 FsrRcasLoadF(ASU2 p) {
 void FsrRcasInputF(inout AF1 r, inout AF1 g, inout AF1 b) {}
 #include "ffx_fsr1.h"
 
-float smaa_luma(int2 p, int2 sz) {
+float3 smaa_load(int2 p, int2 sz) {
     int2 c = clamp(p, int2(0, 0), sz - 1);
-    return dot(input_color.Load(int3(c, 0)).rgb, float3(0.2126, 0.7152, 0.0722));
+    return input_color.Load(int3(c, 0)).rgb;
 }
+float smaa_luma3(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 
 float2 smaa_edge_load(int2 p, int2 sz) {
     if (p.x < 0 || p.y < 0 || p.x >= sz.x || p.y >= sz.y)
@@ -54,14 +59,27 @@ float smaa_horiz_weight(int2 edge_px, int2 sz, bool below_edge) {
     float len = float(d_l + d_r + 1);
     if (d_l < d_r) {
         bool want = below_edge ? (dn_l && !up_l) : (up_l && !dn_l);
+#if SMAA_LEGACY
         return want ? 0.5 * max(0.0, 1.0 - (2.0 * float(d_l) + 1.0) / len) : 0.0;
+#else
+        /* A one-pixel staircase must move a full half texel: the blend pass
+         * applies `weight * texel`, so 0.25 left every 45-degree outline half
+         * corrected. Also covers the len == 1 special case without a branch. */
+        return want ? 0.5 * max(0.0, 1.0 - float(2 * d_l) / len) : 0.0;
+#endif
     }
     if (d_r < d_l) {
         bool want = below_edge ? (dn_r && !up_r) : (up_r && !dn_r);
+#if SMAA_LEGACY
         return want ? 0.5 * max(0.0, 1.0 - (2.0 * float(d_r) + 1.0) / len) : 0.0;
+#else
+        return want ? 0.5 * max(0.0, 1.0 - float(2 * d_r) / len) : 0.0;
+#endif
     }
+#if SMAA_LEGACY
     if (len == 1.0 && ((up_l && dn_r && !dn_l && !up_r) || (dn_l && up_r && !up_l && !dn_r)))
         return 0.25;
+#endif
     return 0.0;
 }
 
@@ -84,14 +102,24 @@ float smaa_vert_weight(int2 edge_px, int2 sz, bool right_of_edge) {
     float len = float(d_u + d_d + 1);
     if (d_u < d_d) {
         bool want = right_of_edge ? (rt_t && !lf_t) : (lf_t && !rt_t);
+#if SMAA_LEGACY
         return want ? 0.5 * max(0.0, 1.0 - (2.0 * float(d_u) + 1.0) / len) : 0.0;
+#else
+        return want ? 0.5 * max(0.0, 1.0 - float(2 * d_u) / len) : 0.0;
+#endif
     }
     if (d_d < d_u) {
         bool want = right_of_edge ? (rt_b && !lf_b) : (lf_b && !rt_b);
+#if SMAA_LEGACY
         return want ? 0.5 * max(0.0, 1.0 - (2.0 * float(d_d) + 1.0) / len) : 0.0;
+#else
+        return want ? 0.5 * max(0.0, 1.0 - float(2 * d_d) / len) : 0.0;
+#endif
     }
+#if SMAA_LEGACY
     if (len == 1.0 && ((lf_t && rt_b && !rt_t && !lf_b) || (rt_t && lf_b && !lf_t && !rt_b)))
         return 0.25;
+#endif
     return 0.0;
 }
 
@@ -102,19 +130,26 @@ float4 vs_main(uint id : SV_VertexID) : SV_Position {
 float4 smaa_edge_main(float4 p : SV_Position) : SV_Target {
     int2 ip = int2(p.xy);
     int2 sz = int2(viewport_sizes.zw);
-    float L = smaa_luma(ip, sz);
-    float L_left = smaa_luma(ip + int2(-1, 0), sz);
-    float L_top = smaa_luma(ip + int2(0, -1), sz);
-    float2 delta = float2(abs(L - L_left), abs(L - L_top));
-    float2 edges = step(0.10, delta);
-    if (dot(edges, float2(1.0, 1.0)) == 0.0)
-        return float4(0.0, 0.0, 0.0, 1.0);
-    float L_right = smaa_luma(ip + int2(1, 0), sz);
-    float L_bottom = smaa_luma(ip + int2(0, 1), sz);
-    float L_left2 = smaa_luma(ip + int2(-2, 0), sz);
-    float L_top2 = smaa_luma(ip + int2(0, -2), sz);
-    float max_delta = max(max(delta.x, delta.y), max(abs(L - L_right), abs(L - L_bottom)));
-    max_delta = max(max_delta, max(abs(L_left - L_left2), abs(L_top - L_top2)));
+    float3 c  = smaa_load(ip, sz);
+    float3 cl = smaa_load(ip + int2(-1, 0), sz);
+    float3 ct = smaa_load(ip + int2(0, -1), sz);
+    float L = smaa_luma3(c), Ll = smaa_luma3(cl), Lt = smaa_luma3(ct);
+    float2 dl = abs(float2(L - Ll, L - Lt));
+    /* Luma alone misses colour-only edges (a warm rim light on a dark
+     * model). Half the chroma delta keeps shading noise out. */
+    float2 dc = 0.5 * abs(float2(
+        max(abs(c.r - cl.r), max(abs(c.g - cl.g), abs(c.b - cl.b))),
+        max(abs(c.r - ct.r), max(abs(c.g - ct.g), abs(c.b - ct.b)))));
+    float2 delta = max(dl, dc);
+    float2 edges = step(SMAA_EDGE_THRESHOLD, delta);
+    if (dot(edges, float2(1.0, 1.0)) == 0.0) return float4(0.0, 0.0, 0.0, 1.0);
+    float3 cr = smaa_load(ip + int2(1, 0), sz);
+    float3 cb = smaa_load(ip + int2(0, 1), sz);
+    float3 cl2 = smaa_load(ip + int2(-2, 0), sz);
+    float3 ct2 = smaa_load(ip + int2(0, -2), sz);
+    float max_delta = max(max(delta.x, delta.y),
+        max(max(abs(L - smaa_luma3(cr)), abs(L - smaa_luma3(cb))),
+            max(abs(Ll - smaa_luma3(cl2)), abs(Lt - smaa_luma3(ct2)))));
     edges *= step(max_delta, 2.0 * delta);
     return float4(edges, 0.0, 1.0);
 }
