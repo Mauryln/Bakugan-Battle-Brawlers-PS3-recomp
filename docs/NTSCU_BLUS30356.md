@@ -349,13 +349,15 @@ Aceptar `BLES00758` y `BLUS30356`; mensajes sin “European” fijo.
    `BakuganRecomp.exe`; borrar el exe sobrante. Escribir `region.ini`
    (`region=us|eu`) en la raíz de instalación para el launcher.
    - Caso `reuseGame`: leer el SFO ya instalado y hacer la misma selección.
-   - Caso `--prepare` (RecompLauncher): dejar el exe seleccionado también en
-     `{data}/BakuganRecomp.exe` y ajustar `recomplauncher.json` si hace falta.
+   - Caso `--prepare` (RecompLauncher): escribir `region.ini`; el arranque
+     (`payload/BakuganLauncher.exe --play`) elige el exe regional de `payload`.
 4. `recomplauncher.json`:
    - `check.ids`: `["BLES00758", "BLUS30356"]`.
    - `label` sin “European”.
    - `exit_codes.1`: mencionar ambas regiones.
-   - `start.program` sigue apuntando a `BakuganRecomp.exe`.
+   - `start.program`: `["payload/BakuganLauncher.exe", "BakuganLauncher.exe"]`
+     con `args: ["--play", "--game", "{data}/game", "--data", "{data}"]`
+     (arranca el ejecutable de la región tras `prepare`).
 5. `installer/README.txt`, `docs/INSTALLER.md`: ambas regiones.
 6. `tools/linux/AppRun`: aceptar ambos seriales y elegir el binario; sus
    mensajes dicen `BLES00758`.

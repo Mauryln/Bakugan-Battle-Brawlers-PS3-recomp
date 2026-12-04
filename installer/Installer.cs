@@ -108,8 +108,27 @@ namespace BakuganInstaller
                 if (!hdOnly)
                     Installer.PrepareGameData(o.Iso, dataDir, o.Eboot, log, emitProgress);
                 if (!string.IsNullOrEmpty(o.HdTexturesUrl))
-                    InstallHdTextures(o, hdOnly ? o.HdTexturesDir : Path.Combine(dataDir, "mods", "hd_textures"),
-                                      emitProgress, log);
+                {
+                    // The pack is optional: a failed download must not fail the
+                    // setup step or lose the prepared game data.
+                    if (hdOnly)
+                    {
+                        InstallHdTextures(o, o.HdTexturesDir, emitProgress, log);
+                    }
+                    else
+                    {
+                        try
+                        {
+                            InstallHdTextures(o, Path.Combine(dataDir, "mods", "hd_textures"),
+                                              emitProgress, log);
+                        }
+                        catch (Exception packError)
+                        {
+                            log.AppendLine("WARNING: HD texture pack skipped: " + packError.Message);
+                            emitProgress(0.98, "HD texture pack skipped (run Set Up to retry)");
+                        }
+                    }
+                }
                 if (!hdOnly)
                     TryWritePrepareLog(dataDir, log);
                 return 0;
@@ -163,7 +182,7 @@ namespace BakuganInstaller
             if (http != null)
             {
                 http.UserAgent = "BakuganSetup";
-                http.Timeout = 120000;
+                http.Timeout = 1800000;
                 http.ReadWriteTimeout = 120000;
             }
             using (var response = request.GetResponse())
@@ -1164,17 +1183,8 @@ namespace BakuganInstaller
                     "\r\ntitle=" + preparedTitle + "\r\n");
             }
             catch { }
-            try
-            {
-                string exeDir = Path.GetDirectoryName(Application.ExecutablePath);
-                string payloadDir = Path.Combine(exeDir, "payload");
-                string chosen = string.Equals(preparedTitle, "BLUS30356", StringComparison.OrdinalIgnoreCase)
-                    ? "BakuganRecomp-US.exe" : "BakuganRecomp.exe";
-                string src = Path.Combine(payloadDir, chosen);
-                if (File.Exists(src))
-                    File.Copy(src, Path.Combine(dataDir, "BakuganRecomp.exe"), true);
-            }
-            catch { }
+            // The launcher starts the regional executable beside itself; a copy
+            // in {data} would have no DLLs, assets or shaders there.
             if (onProgress != null) onProgress(1.0, "Ready to play");
         }
 

@@ -44,8 +44,8 @@
     ]
   },
   "start": {
-    "program": ["{data}/BakuganRecomp.exe", "payload/BakuganRecomp.exe", "BakuganRecomp.exe"],
-    "args": ["--game", "{data}/game", "--data", "{data}"]
+    "program": ["payload/BakuganLauncher.exe", "BakuganLauncher.exe"],
+    "args": ["--play", "--game", "{data}/game", "--data", "{data}"]
   },
   "config": [
     {
@@ -91,8 +91,8 @@
     "cache": [
       { "path": "{data}/cache" }
     ],
-    "mods": [
-      { "path": "{data}/mods" }
+    "recompdata": [
+      { "path": "{data}" }
     ],
     "logs": [
       { "path": "{data}" }
@@ -317,13 +317,13 @@
       "id": "mods",
       "label": "Mods folder",
       "help": "Optional packs and future mods, stored beside saves and settings.",
-      "open": "mods"
+      "open": "recompdata/mods"
     },
     {
       "id": "hd_textures_clear",
       "label": "HD textures",
       "help": "Removes the optional HD texture pack. The game keeps the original textures until you run Set Up again.",
-      "clear": "mods/hd_textures"
+      "clear": "recompdata/mods/hd_textures"
     }
   ]
 }

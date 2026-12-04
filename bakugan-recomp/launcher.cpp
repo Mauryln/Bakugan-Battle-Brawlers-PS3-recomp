@@ -214,6 +214,8 @@ void update_prompt_style_label() {
 int selected(int id) { return (int)SendMessageW(GetDlgItem(window, id), CB_GETCURSEL, 0, 0); }
 void message(const std::wstring &text) { SetWindowTextW(status, text.c_str()); }
 void update_hd_button();
+bool region_is_us(const std::wstring &game_dir);
+std::filesystem::path game_executable(bool us);
 
 HWND add(const wchar_t *cls, const wchar_t *text, int id, int x, int y, int w, int h, DWORD style = 0) {
     if (!wcscmp(cls, L"BUTTON") && (style & BS_TYPEMASK) == BS_GROUPBOX) {
@@ -653,12 +655,6 @@ bool save_settings() {
 void launch() {
     if (!save_settings())
         return;
-    std::filesystem::path exe = std::filesystem::path(directory) / L"BakuganRecomp.exe";
-    if (!std::filesystem::exists(exe)) {
-        message(S(L"No se encuentra BakuganRecomp.exe junto al launcher.",
-                  L"BakuganRecomp.exe was not found next to the launcher."));
-        return;
-    }
     std::filesystem::path elf;
     wchar_t vfs[32768];
     DWORD n = GetEnvironmentVariableW(L"PS3_VFS_ROOT", vfs, 32768);
@@ -688,6 +684,14 @@ void launch() {
         elf.parent_path().parent_path().filename() != L"PS3_GAME") {
         message(S(L"EBOOT.elf debe estar dentro de PS3_GAME/USRDIR.",
                   L"EBOOT.elf must be inside PS3_GAME/USRDIR."));
+        return;
+    }
+    /* Payload ships both builds; an installed copy keeps the regional one. */
+    const std::filesystem::path exe =
+        game_executable(region_is_us(elf.parent_path().parent_path().parent_path().wstring()));
+    if (!std::filesystem::exists(exe)) {
+        message(S(L"No se encuentra el ejecutable del juego junto al launcher.",
+                  L"The game executable was not found next to the launcher."));
         return;
     }
     apply_environment(config, path);
@@ -1580,6 +1584,115 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
+std::string read_prefix(const std::filesystem::path &file, size_t limit) {
+    std::ifstream input(file, std::ios::binary);
+    if (!input)
+        return {};
+    std::string text(limit, '\0');
+    input.read(text.data(), static_cast<std::streamsize>(limit));
+    text.resize(static_cast<size_t>(input.gcount()));
+    return text;
+}
+
+/* Both discs are shipped side by side in payload/. The prepared copy carries
+ * the title id; older profiles only have region.ini. */
+bool region_is_us(const std::wstring &game_dir) {
+    const auto parse = [](const std::string &text, int &answer) {
+        if (text.find("region=us") != std::string::npos || text.find("BLUS30356") != std::string::npos) {
+            answer = 1;
+            return true;
+        }
+        if (text.find("region=eu") != std::string::npos || text.find("BLES00758") != std::string::npos) {
+            answer = 0;
+            return true;
+        }
+        return false;
+    };
+    int answer = 0;
+    if (parse(read_prefix(std::filesystem::path(path).parent_path() / L"region.ini", 4096), answer))
+        return answer != 0;
+    for (const auto &sfo : {std::filesystem::path(game_dir) / L"PS3_GAME" / L"PARAM.SFO",
+                            std::filesystem::path(game_dir) / L"PARAM.SFO",
+                            std::filesystem::path(game_dir) / L".." / L"PARAM.SFO"}) {
+        if (parse(read_prefix(sfo, 256 * 1024), answer))
+            return answer != 0;
+    }
+    if (parse(read_prefix(std::filesystem::path(directory) / L"region.ini", 4096), answer))
+        return answer != 0;
+    return false;
+}
+
+std::filesystem::path game_executable(bool us) {
+    const std::filesystem::path dir(directory);
+    if (us) {
+        const auto us_exe = dir / L"BakuganRecomp-US.exe";
+        if (std::filesystem::exists(us_exe))
+            return us_exe;
+    }
+    return dir / L"BakuganRecomp.exe";
+}
+
+/* RecompLauncher starts this launcher with --play: no window, pick the
+ * regional executable and wait so play time and Stop follow the game. */
+int play_headless(int argc, wchar_t **argv, const std::wstring &game_arg) {
+    const std::filesystem::path data_root = std::filesystem::path(path).parent_path();
+    const std::wstring game = game_arg.empty() ? (data_root / L"game").wstring() : game_arg;
+    const std::filesystem::path exe = game_executable(region_is_us(game));
+    if (!std::filesystem::exists(exe)) {
+        std::ofstream log(data_root / L"BakuganRecomp.log", std::ios::app);
+        log << "The game executable is missing: " << exe.string() << "\n";
+        return 2;
+    }
+    apply_environment(config, path);
+    SetEnvironmentVariableW(L"PS3_WINDOW_MONITOR", L"primary");
+    SetEnvironmentVariableW(L"PS3_PLAYER_CONFIG", path.c_str());
+    SetEnvironmentVariableW(L"PS3_TITLE", L"Bakugan: Battle Brawlers");
+
+    std::wstring command = L"\"" + exe.wstring() + L"\"";
+    bool has_game = false, has_data = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::wstring arg = argv[i];
+        if (arg == L"--play")
+            continue;
+        if (arg == L"--game" || arg.rfind(L"--game=", 0) == 0)
+            has_game = true;
+        if (arg == L"--data" || arg.rfind(L"--data=", 0) == 0)
+            has_data = true;
+        command += L" \"" + arg + L"\"";
+    }
+    if (!has_game)
+        command += L" --game \"" + game + L"\"";
+    if (!has_data)
+        command += L" --data \"" + data_root.wstring() + L"\"";
+
+    std::error_code ec;
+    std::filesystem::create_directories(data_root, ec);
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    HANDLE log = CreateFileW((data_root / L"BakuganRecomp.log").c_str(), GENERIC_WRITE,
+                             FILE_SHARE_READ, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    STARTUPINFOW startup{sizeof(startup)};
+    if (log != INVALID_HANDLE_VALUE) {
+        startup.dwFlags = STARTF_USESTDHANDLES;
+        startup.hStdOutput = log;
+        startup.hStdError = log;
+        startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    }
+    PROCESS_INFORMATION process{};
+    std::wstring mutable_command = command;
+    BOOL started = CreateProcessW(exe.c_str(), mutable_command.data(), nullptr, nullptr,
+                                  log != INVALID_HANDLE_VALUE, 0, nullptr, directory.c_str(),
+                                  &startup, &process);
+    if (log != INVALID_HANDLE_VALUE)
+        CloseHandle(log);
+    if (!started)
+        return 1;
+    CloseHandle(process.hThread);
+    WaitForSingleObject(process.hProcess, INFINITE);
+    DWORD code = 0;
+    GetExitCodeProcess(process.hProcess, &code);
+    CloseHandle(process.hProcess);
+    return static_cast<int>(code);
+}
 } // namespace
 
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
@@ -1593,10 +1706,38 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
     if (module_length == 0 || module_length >= std::size(module))
         return 1;
     directory = std::filesystem::path(std::wstring_view(module, module_length)).parent_path().wstring();
-    launcher_theme::initialize(directory);
+    int argc = 0;
+    LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    bool play_mode = false;
+    std::wstring data_arg, game_arg;
+    if (argv) {
+        for (int i = 1; i < argc; ++i) {
+            const std::wstring arg = argv[i];
+            if (arg == L"--play")
+                play_mode = true;
+            else if (arg == L"--data" && i + 1 < argc)
+                data_arg = argv[++i];
+            else if (arg.rfind(L"--data=", 0) == 0)
+                data_arg = arg.substr(7);
+            else if (arg == L"--game" && i + 1 < argc)
+                game_arg = argv[++i];
+            else if (arg.rfind(L"--game=", 0) == 0)
+                game_arg = arg.substr(7);
+        }
+    }
+    /* RecompLauncher passes --data; resolve player.ini inside that profile. */
+    if (!data_arg.empty())
+        _wputenv_s(L"RECOMPLAUNCHER_DATA", data_arg.c_str());
     path = player::config_path();
     std::wstring error;
     player::load(config, path, &error);
+    if (play_mode) {
+        const int code = play_headless(argc, argv, game_arg);
+        LocalFree(argv);
+        return code;
+    }
+    LocalFree(argv);
+    launcher_theme::initialize(directory);
     std::string input_error;
     pads.init(input_error);
     INITCOMMONCONTROLSEX common{sizeof(common), ICC_BAR_CLASSES};

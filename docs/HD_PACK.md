@@ -43,8 +43,9 @@ Integración con RecompLauncher (`recomplauncher.json`):
 
 - tick opcional del setup (`prepare.options`, `id: hd_textures`) que descarga el
   zip del repo de mods, verifica SHA-256 y lo extrae en `{data}/mods/hd_textures`;
-- carpeta `mods` (`{data}/mods`) para este pack y los mods futuros, con acciones
-  "Mods folder" y "HD textures";
+- `folders.recompdata` (`{data}`) expone `{data}/mods` para este pack y los mods
+  futuros, con acciones "Mods folder" (`open: recompdata/mods`) y "HD textures"
+  (`clear: recompdata/mods/hd_textures`);
 - ajuste "HD texture pack" (`Graphics/HDTextures`) para activarlo o apagarlo.
 
 Sin RecompLauncher, `BakuganLauncher.exe` ofrece lo mismo en "Pantalla y

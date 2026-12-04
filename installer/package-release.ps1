@@ -8,7 +8,7 @@ $stamp = Get-Date -Format 'yyyyMMdd-HHmmssfff'
 $rel = Join-Path $root "diagnostics\release-$version-$stamp"
 & (Join-Path $PSScriptRoot 'build.ps1') -BuildDir $BuildDir -OutputDir $rel -ReuseSetupPath $ReuseSetupPath
 
-foreach ($binary in @('BakuganSetup.exe', 'payload\BakuganSetup.exe', 'payload\BakuganLauncher.exe', 'payload\BakuganRecomp.exe', 'payload\Uninstall.exe')) {
+foreach ($binary in @('BakuganSetup.exe', 'payload\BakuganSetup.exe', 'payload\BakuganLauncher.exe', 'payload\BakuganRecomp.exe', 'payload\BakuganRecomp-US.exe', 'payload\Uninstall.exe')) {
     $file = Get-Item -LiteralPath (Join-Path $rel $binary)
     if ($file.VersionInfo.FileVersion -ne "${version}.0") {
         throw "Versión incorrecta de $binary ($($file.VersionInfo.FileVersion)). Se requiere ${version}.0."
