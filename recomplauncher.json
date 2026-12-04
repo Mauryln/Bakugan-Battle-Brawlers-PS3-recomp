@@ -320,9 +320,30 @@
       "group": "Controls",
       "help": "Tuning preset for Sixaxis steering responsiveness and smoothing.",
       "choices": [
-        { "label": "Smooth", "set": { "Input/SixaxisProfile": "0" } },
-        { "label": "Standard", "set": { "Input/SixaxisProfile": "1" } },
-        { "label": "Fast", "set": { "Input/SixaxisProfile": "2" } },
+        {
+          "label": "Smooth",
+          "set": {
+            "Input/SixaxisProfile": "0", "Input/Deadzone": "0.18",
+            "Input/GyroSensitivity": "0.85", "Input/GyroDeadzone": "0.07",
+            "Input/SixaxisCurve": "0.80", "Input/SixaxisSmoothing": "0.75"
+          }
+        },
+        {
+          "label": "Standard",
+          "set": {
+            "Input/SixaxisProfile": "1", "Input/Deadzone": "0.15",
+            "Input/GyroSensitivity": "1.00", "Input/GyroDeadzone": "0.05",
+            "Input/SixaxisCurve": "0.50", "Input/SixaxisSmoothing": "0.45"
+          }
+        },
+        {
+          "label": "Fast",
+          "set": {
+            "Input/SixaxisProfile": "2", "Input/Deadzone": "0.10",
+            "Input/GyroSensitivity": "1.40", "Input/GyroDeadzone": "0.03",
+            "Input/SixaxisCurve": "0.15", "Input/SixaxisSmoothing": "0.15"
+          }
+        },
         { "label": "Custom (use the sliders below)", "set": { "Input/SixaxisProfile": "3" } }
       ],
       "defaults": { "Input/SixaxisProfile": "1" }
@@ -331,7 +352,8 @@
       "id": "gyro_sensitivity",
       "label": "Sixaxis sensitivity",
       "group": "Controls",
-      "help": "Steering response from the controller's motion sensors.",
+      "help": "Steering response from the controller's motion sensors. Used by the Custom profile.",
+      "when": { "Input/SixaxisProfile": "3" },
       "slider": { "key": "Input/GyroSensitivity", "min": 0.1, "max": 5, "step": 0.05, "format": "%.2f" },
       "defaults": { "Input/GyroSensitivity": "1" }
     },
@@ -339,7 +361,8 @@
       "id": "deadzone",
       "label": "Deadzone",
       "group": "Controls",
-      "help": "Ignore stick movement below this fraction of the axis range.",
+      "help": "Ignore stick movement below this fraction of the axis range. Used by the Custom profile.",
+      "when": { "Input/SixaxisProfile": "3" },
       "slider": { "key": "Input/Deadzone", "min": 0.02, "max": 0.5, "step": 0.01, "format": "%.2f" },
       "defaults": { "Input/Deadzone": "0.15" }
     },
@@ -347,7 +370,8 @@
       "id": "sixaxis_smoothing",
       "label": "Sixaxis smoothing",
       "group": "Controls",
-      "help": "Higher values damp motion jitter but add a little latency.",
+      "help": "Higher values damp motion jitter but add a little latency. Used by the Custom profile.",
+      "when": { "Input/SixaxisProfile": "3" },
       "slider": { "key": "Input/SixaxisSmoothing", "min": 0, "max": 1, "step": 0.05, "format": "%.2f" },
       "defaults": { "Input/SixaxisSmoothing": "0.45" }
     },

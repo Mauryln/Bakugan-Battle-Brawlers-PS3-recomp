@@ -206,8 +206,8 @@ Pendiente de subida; la release se publica solo cuando todos los artefactos dan 
 | `BakuganLauncher.exe` | `79fc9e826bdec86c1e98439f79dc59aa521c9a0092fa7225a9658b19d9d26fe3` | Pendiente |
 | `BakuganSetup.exe` | `ada4e75f92e2e7d196f55d3d4e6164549ee068b812ebed6a44b9f49b95cdec6a` | Pendiente |
 | `Uninstall.exe` | `24143035883ddce08530f3cc2751339d95e0501ff242c162ee49e7e4b7d343a9` | Pendiente |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip` | `e3ff27d98e9707b2991e1b6c3972c5e33e03a5cf515f5dd10ff7874a97c2d718` | Pendiente |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage` | `dcbf676648b59009e3fa430fb893a27e65cc14d294d633108d2300fc97eaa4d8` | Pendiente |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip` | `7496a00c4a54e053985c93f3b199729286a01daa067374b5cd583ad5970ef811` | Pendiente |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage` | `41f7de5790cb778bfa095ab2c8f458820324e629808d474224123d68a373747f` | Pendiente |
 
 ### Verificación de la v1.5.1.1 en VirusTotal
 
@@ -296,7 +296,7 @@ Debes proporcionar tu propia copia legal del disco en formato **archivo ISO (`.i
   ./Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage
   ```
 - En el primer arranque pide tu archivo `.iso` o carpeta `PS3_GAME` (`BLES00758` PAL o `BLUS30356` NTSC-U), permite elegir la versión de Proton (`GE-Proton` mediante `umu-run` por defecto, `UMU-Proton` o cualquier Proton local de Steam/personalizado guardado en `~/.local/share/BakuganRecomp/linux_proton.conf`), guarda los datos, prefijo y partidas en `~/.local/share/BakuganRecomp/` y crea los accesos directos en el escritorio y en el menú de aplicaciones (se omiten automáticamente si usas Gear Lever o AppImageLauncher para evitar duplicados). Flags opcionales: `--play` (iniciar directo), `--proton` / acción **"Select Proton Version"** (cambiar Proton; `PROTONPATH=...` tiene prioridad), `--setup` (reabrir el asistente) y `--check` (mostrar rutas y estado de la instalación). Ejecútalo con `--help` para ver la lista completa.
-- **SHA-256 (`Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage`)**: `dcbf676648b59009e3fa430fb893a27e65cc14d294d633108d2300fc97eaa4d8`
+- **SHA-256 (`Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage`)**: `41f7de5790cb778bfa095ab2c8f458820324e629808d474224123d68a373747f`
 
 ---
 
