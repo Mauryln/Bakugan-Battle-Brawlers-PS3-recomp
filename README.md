@@ -1,31 +1,14 @@
-<div align="center">
+# Bakugan: Battle Brawlers — PS3 Recompilation for Windows and Linux
 
-# Bakugan: Battle Brawlers — Native PS3 Recompilation for Windows
+A static recompilation of the PlayStation 3 game. It runs natively on **Windows x64** with Direct3D 12 and on **Linux** via the AppImage and Proton.
 
-<p><strong>The PlayStation 3 release (<code>BLES00758</code> PAL / <code>BLUS30356</code> NTSC-U), statically recompiled into a native Windows x64 executable — 100% native execution with zero emulators.</strong></p>
+Use your own PS3 disc dump. v1.5.2 supports **PAL (`BLES00758`)** and **NTSC-U (`BLUS30356`)** as an ISO or an extracted `PS3_GAME` folder.
 
-<p>
-<a href="https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.2"><img src="https://img.shields.io/badge/release-v1.5.2-blue.svg?style=flat-square" alt="Release: v1.5.2"></a>
-<img src="https://img.shields.io/badge/platform-Windows%20x64-0078D6?style=flat-square" alt="Platform: Windows x64">
-<img src="https://img.shields.io/badge/graphics-Direct3D%2012-107C10?style=flat-square" alt="Graphics: Direct3D 12">
-<img src="https://img.shields.io/badge/title-BLES00758%20%2F%20BLUS30356-c0392b?style=flat-square" alt="Title: BLES00758 / BLUS30356">
-<img src="https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square" alt="License: MIT">
-<img src="https://img.shields.io/badge/status-playable%20end%20to%20end-brightgreen?style=flat-square" alt="Playable end to end">
-</p>
+[Download v1.5.2](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.2) · [RecompLauncher](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp) · [Versión en español](README.es.md)
 
 [![Verified developer on RecompStore](https://recompstore.com/assets/press/verified-dark.svg)](https://recompstore.com/dev/mauryln)
-<a href="https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-<p>
-<a href="README.es.md"><strong>Versión en Español</strong></a> · 
-<a href="#whats-new-and-fixes-v152">What's New (v1.5.2)</a> ·
-<a href="#system-requirements">System Requirements</a> · 
-<a href="#how-to-install-and-play">Installation Guide</a> · 
-<a href="#controls-and-sixaxis">Controls & Sixaxis</a> · 
-<a href="#credits-and-acknowledgments">Credits</a>
-</p>
-
-</div>
+[What's New](docs/RELEASE_1.5.2.md) · [System Requirements](README.md#system-requirements) · [Installation Guide](README.md#how-to-install-and-play) · [Controls & Sixaxis](README.md#controls-and-sixaxis) · [Credits](README.md#credits-and-acknowledgments)
 
 ---
 
