@@ -8,6 +8,8 @@ Use your own PS3 disc dump. v1.5.2 supports **PAL (`BLES00758`)** and **NTSC-U (
 
 [![Verified developer on RecompStore](https://recompstore.com/assets/press/verified-dark.svg)](https://recompstore.com/dev/mauryln)
 
+[![Get it on RecompLauncher](https://recomplauncher.com/assets/press/launcher/badge-dark.svg)](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp)
+
 [What's New](docs/RELEASE_1.5.2.md) · [System Requirements](README.md#system-requirements) · [Installation Guide](README.md#how-to-install-and-play) · [Controls & Sixaxis](README.md#controls-and-sixaxis) · [Credits](README.md#credits-and-acknowledgments)
 
 ---
