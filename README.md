@@ -203,10 +203,10 @@ Pending upload; the release is published only after every artifact reports zero 
 | `BakuganRecomp.exe` | `50b405a1892dae7b0e8092e2b5403add19561caa8fa744d21ec5abd5fe76c5f3` | Pending |
 | `BakuganRecomp-US.exe` | `6207afad10a7547a11621beb6e36a74f981b12bc70d464a030e4051d8afbfc94` | Pending |
 | `BakuganLauncher.exe` | `cb4722834851ae2fc84b23d76dd37c4c69d47ab0022c574bd8d4c20955b3c7b5` | Pending |
-| `BakuganSetup.exe` | `9c08123d3c02ec1717bbe285eedb1e957c44329078cba32be42cd88827de0718` | Pending |
-| `Uninstall.exe` | `28b2bd5794c51887741961fee175b1add525532268addd1a3495dee6caa180ef` | Pending |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip` | `dec972c806b687943fd706196dcaa18a1a935a424621d17b4d72c297d1a3d97b` | Pending |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage` | `38fb4b9b346f477ee4cc7ac821f77d47225f534b32be0b7e3e950d73404e76f3` | Pending |
+| `BakuganSetup.exe` | `5c629c7813ecbfae69fac1e8bc7aba62dba43df186d8b8b6c40f7f3031c8915a` | Pending |
+| `Uninstall.exe` | `3963db824c4ee7e5ac705d1c533c9fa5909abb2060e3591d0b7c359b6805557c` | Pending |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip` | `504536ad8018dcbf51f5557226eaafdf894fe58f2c257e3d8e17eb2f06f10924` | Pending |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage` | `5fd82d54a980649f88031e2c412764ab48a02935c8566a741ba25977375e2ea5` | Pending |
 
 ### VirusTotal verification for v1.5.1.1
 
@@ -295,7 +295,7 @@ You must provide your own legally dumped disc image as an **ISO file (`.iso`)** 
   ./Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage
   ```
 - On first launch, it asks for your European `.iso` or extracted `PS3_GAME` folder (`BLES00758`), lets you pick a Proton version (`GE-Proton` via `umu-run` by default, `UMU-Proton`, or any local Steam/custom Proton saved in `~/.local/share/BakuganRecomp/linux_proton.conf`), stores game data, prefix, and saves in `~/.local/share/BakuganRecomp/`, and creates Desktop and application menu shortcuts (automatically skipped when managed by Gear Lever or AppImageLauncher). Optional flags: `--play` (launch directly), `--proton` / **"Select Proton Version"** action (change Proton version; `PROTONPATH=...` overrides it), `--setup` (re-run installer) and `--check` (show paths and install state). Run it with `--help` for the full list.
-- **SHA-256 (`Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage`)**: `38fb4b9b346f477ee4cc7ac821f77d47225f534b32be0b7e3e950d73404e76f3`
+- **SHA-256 (`Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage`)**: `5fd82d54a980649f88031e2c412764ab48a02935c8566a741ba25977375e2ea5`
 
 ---
 

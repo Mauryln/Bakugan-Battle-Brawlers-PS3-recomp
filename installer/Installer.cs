@@ -70,8 +70,14 @@ namespace BakuganInstaller
         {
             var log = new StringBuilder();
             // A caller that only wants the optional pack (the portable launcher)
-            // passes --hd-textures-dir and no game source: do not touch game data.
-            bool hdOnly = !string.IsNullOrEmpty(o.HdTexturesDir);
+            // passes --hd-textures-dir with no game source and no {data} profile.
+            // RecompLauncher always passes --data, even on keeps_copy updates
+            // that omit --game, so its pack stays part of the normal setup.
+            bool packOnly = !string.IsNullOrEmpty(o.HdTexturesDir) &&
+                            string.IsNullOrEmpty(o.Iso) && string.IsNullOrEmpty(o.Eboot) &&
+                            string.IsNullOrEmpty(o.Data) &&
+                            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("RECOMPLAUNCHER_DATA"));
+            bool hdOnly = packOnly;
             string dataDir = Installer.NormalizeSourcePath(o.Data);
             if (string.IsNullOrEmpty(dataDir))
                 dataDir = Installer.NormalizeSourcePath(Environment.GetEnvironmentVariable("RECOMPLAUNCHER_DATA"));
