@@ -1,4 +1,4 @@
-"""Generate the RecompLauncher catalog list locally from a BLES00758 trophy pack."""
+"""Generate the RecompLauncher catalog list locally from a BLES00758/BLUS30356 trophy pack."""
 
 import argparse
 import json
@@ -26,7 +26,7 @@ def build_list(pack):
         else:
             raise ValueError("TROP.SFM is missing")
     if trophy_set.findtext("npcommid") != "NPWR00874_00":
-        raise ValueError("Expected the BLES00758 trophy set NPWR00874_00")
+        raise ValueError("Expected the NPWR00874 trophy set (BLES00758 or BLUS30356)")
 
     points = {"B": 5, "S": 10, "G": 25}
     trophies = sorted(trophy_set.findall("trophy"), key=lambda trophy: int(trophy.attrib["id"]))
@@ -37,7 +37,7 @@ def build_list(pack):
         "game": "bakugan-battle-brawlers-ps3-recomp",
         "source": "native",
         "console": "ps3",
-        "copies": ["BLES00758"],
+        "copies": ["BLES00758", "BLUS30356"],
         "achievements": [
             {
                 "id": int(trophy.attrib["id"]),

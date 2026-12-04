@@ -34,6 +34,16 @@ foreach ($name in $runtimeBins) {
     Copy-Item $source $payload -Force
 }
 
+# NTSC-U (BLUS30356) build. The installer picks it from PARAM.SFO and renames
+# it to BakuganRecomp.exe on install; keep both exes in the payload.
+$usBuild = Join-Path $root 'bakugan-recomp\build-us'
+$usExe = Join-Path $usBuild 'BakuganRecomp-US.exe'
+if (Test-Path $usExe) {
+    Copy-Item $usExe $payload -Force
+} else {
+    Write-Warning "No se encontró $usExe; el instalador no podrá instalar discos NTSC-U (BLUS30356). Compila bakugan-recomp\build-us."
+}
+
 # Bundle Microsoft-signed VC++ runtime DLLs so dynamic CRT (/MD) builds run on
 # clean Windows installs without forcing a separate redistributable setup.
 $crtDir = Get-ChildItem 'C:\Program Files*\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT' -Directory -ErrorAction SilentlyContinue |
@@ -102,6 +112,7 @@ if ($ReuseSetupPath) {
     }
     & $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- /highentropyva+ /langversion:5 /codepage:65001 `
         /win32icon:$icon /win32manifest:$manifest /out:$exe /r:System.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll `
+        /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll `
         @setupSources
     if ($LASTEXITCODE -ne 0) { throw "csc falló con $LASTEXITCODE" }
 }
@@ -147,5 +158,8 @@ if (-not $ReuseSetupPath) { [PeChecksumHelper]::Apply($exe) }
 [PeChecksumHelper]::Apply($uninstaller)
 [PeChecksumHelper]::Verify($exe)
 [PeChecksumHelper]::Verify($uninstaller)
+# BakuganLauncher.exe offers the optional HD texture pack and delegates the
+# download to this setup, so keep a copy beside the game executables too.
+Copy-Item -LiteralPath $exe -Destination (Join-Path $payload 'BakuganSetup.exe') -Force
 Write-Host "Instalador: $exe"
 Write-Host "Payload:    $payload"

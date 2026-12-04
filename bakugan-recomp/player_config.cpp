@@ -69,39 +69,53 @@ Config defaults() {
     const int keys[ACTION_COUNT] = {
         VK_TAB, '3', 'R', 'P', VK_UP, VK_RIGHT, VK_DOWN, VK_LEFT, 'Q', 'E', KEY_PREVIOUS, KEY_NEXT, 'T',
         'C',    'X', 'Z', 'F', 'W', 'D', 'S', 'A', 'I', 'L', 'K', 'J'};
-    const int buttons[17] = {SDL_GAMEPAD_BUTTON_BACK,
-                             SDL_GAMEPAD_BUTTON_LEFT_STICK,
-                             SDL_GAMEPAD_BUTTON_RIGHT_STICK,
-                             SDL_GAMEPAD_BUTTON_START,
-                             SDL_GAMEPAD_BUTTON_DPAD_UP,
-                             SDL_GAMEPAD_BUTTON_DPAD_RIGHT,
-                             SDL_GAMEPAD_BUTTON_DPAD_DOWN,
-                             SDL_GAMEPAD_BUTTON_DPAD_LEFT,
-                             -1,
-                             -1,
-                             SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,
-                             SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,
-                             SDL_GAMEPAD_BUTTON_NORTH,
-                             SDL_GAMEPAD_BUTTON_EAST,
-                             SDL_GAMEPAD_BUTTON_SOUTH,
-                             SDL_GAMEPAD_BUTTON_WEST,
-                             SDL_GAMEPAD_BUTTON_RIGHT_STICK};
     for (int a = 0; a < ACTION_COUNT; ++a)
         c.keyboard[a] = {BindingKind::Key, keys[a]};
-    for (int a = 0; a < 17; ++a)
-        if (buttons[a] >= 0)
-            c.gamepad[a] = {BindingKind::Button, buttons[a]};
-    c.gamepad[L2] = {BindingKind::AxisPositive, SDL_GAMEPAD_AXIS_LEFT_TRIGGER};
-    c.gamepad[R2] = {BindingKind::AxisPositive, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER};
-    c.gamepad[L_UP] = {BindingKind::AxisNegative, SDL_GAMEPAD_AXIS_LEFTY};
-    c.gamepad[L_RIGHT] = {BindingKind::AxisPositive, SDL_GAMEPAD_AXIS_LEFTX};
-    c.gamepad[L_DOWN] = {BindingKind::AxisPositive, SDL_GAMEPAD_AXIS_LEFTY};
-    c.gamepad[L_LEFT] = {BindingKind::AxisNegative, SDL_GAMEPAD_AXIS_LEFTX};
-    c.gamepad[R_UP] = {BindingKind::AxisNegative, SDL_GAMEPAD_AXIS_RIGHTY};
-    c.gamepad[R_RIGHT] = {BindingKind::AxisPositive, SDL_GAMEPAD_AXIS_RIGHTX};
-    c.gamepad[R_DOWN] = {BindingKind::AxisPositive, SDL_GAMEPAD_AXIS_RIGHTY};
-    c.gamepad[R_LEFT] = {BindingKind::AxisNegative, SDL_GAMEPAD_AXIS_RIGHTX};
     return c;
+}
+
+const BindingMap &default_gamepad_bindings() {
+    // Xbox and Generic use A/B/X/Y by position. Switch B/A/Y/X use the same SDL positions.
+    static constexpr BindingMap bindings{{
+        {BindingKind::Button, SDL_GAMEPAD_BUTTON_BACK},
+        {BindingKind::Button, SDL_GAMEPAD_BUTTON_LEFT_STICK},
+        {BindingKind::Button, SDL_GAMEPAD_BUTTON_RIGHT_STICK},
+        {BindingKind::Button, SDL_GAMEPAD_BUTTON_START},
+        {BindingKind::Button, SDL_GAMEPAD_BUTTON_DPAD_UP},
+        {BindingKind::Button, SDL_GAMEPAD_BUTTON_DPAD_RIGHT},
+        {BindingKind::Button, SDL_GAMEPAD_BUTTON_DPAD_DOWN},
+        {BindingKind::Button, SDL_GAMEPAD_BUTTON_DPAD_LEFT},
+        {BindingKind::AxisPositive, SDL_GAMEPAD_AXIS_LEFT_TRIGGER},
+        {BindingKind::AxisPositive, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER},
+        {BindingKind::Button, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER},
+        {BindingKind::Button, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER},
+        {BindingKind::Button, SDL_GAMEPAD_BUTTON_NORTH},
+        {BindingKind::Button, SDL_GAMEPAD_BUTTON_EAST},
+        {BindingKind::Button, SDL_GAMEPAD_BUTTON_SOUTH},
+        {BindingKind::Button, SDL_GAMEPAD_BUTTON_WEST},
+        {BindingKind::Button, SDL_GAMEPAD_BUTTON_RIGHT_STICK},
+        {BindingKind::AxisNegative, SDL_GAMEPAD_AXIS_LEFTY},
+        {BindingKind::AxisPositive, SDL_GAMEPAD_AXIS_LEFTX},
+        {BindingKind::AxisPositive, SDL_GAMEPAD_AXIS_LEFTY},
+        {BindingKind::AxisNegative, SDL_GAMEPAD_AXIS_LEFTX},
+        {BindingKind::AxisNegative, SDL_GAMEPAD_AXIS_RIGHTY},
+        {BindingKind::AxisPositive, SDL_GAMEPAD_AXIS_RIGHTX},
+        {BindingKind::AxisPositive, SDL_GAMEPAD_AXIS_RIGHTY},
+        {BindingKind::AxisNegative, SDL_GAMEPAD_AXIS_RIGHTX},
+    }};
+    return bindings;
+}
+
+static constexpr std::array<const wchar_t *, static_cast<int>(GamepadProfile::Count)> gamepad_sections{
+    L"Gamepad.PlayStation", L"Gamepad.Xbox", L"Gamepad.Nintendo", L"Gamepad.Generic"};
+
+const BindingMap &gamepad_bindings(const Config &c, GamepadProfile profile, bool use_legacy) {
+    const auto &bindings = c.gamepad_profiles[static_cast<int>(profile)];
+    if (bindings)
+        return *bindings;
+    if (use_legacy && c.legacy_gamepad)
+        return *c.legacy_gamepad;
+    return default_gamepad_bindings();
 }
 void apply_sixaxis_profile(Config &c, SixaxisProfile profile) {
     c.sixaxis_profile = profile;
@@ -133,9 +147,6 @@ void apply_sixaxis_profile(Config &c, SixaxisProfile profile) {
 }
 bool has_input_overrides(const Config& c) {
     const Config base = defaults();
-    auto equal_binding = [](const Binding& a, const Binding& b) {
-        return a.kind == b.kind && a.code == b.code;
-    };
     return c.input != base.input || c.motion != base.motion ||
            c.sixaxis_profile != base.sixaxis_profile ||
            c.sixaxis_curve != base.sixaxis_curve ||
@@ -147,8 +158,10 @@ bool has_input_overrides(const Config& c) {
            c.mouse_sensitivity != base.mouse_sensitivity || c.deadzone != base.deadzone ||
            c.gyro_sensitivity != base.gyro_sensitivity || c.gyro_deadzone != base.gyro_deadzone ||
            c.gyro_invert_x != base.gyro_invert_x || c.gyro_invert_y != base.gyro_invert_y ||
-           !std::equal(c.keyboard.begin(), c.keyboard.end(), base.keyboard.begin(), equal_binding) ||
-           !std::equal(c.gamepad.begin(), c.gamepad.end(), base.gamepad.begin(), equal_binding);
+           c.keyboard != base.keyboard || c.legacy_gamepad.has_value() ||
+           std::any_of(c.gamepad_profiles.begin(), c.gamepad_profiles.end(), [](const auto &map) {
+               return map && *map != default_gamepad_bindings();
+           });
 }
 std::wstring config_path() {
     wchar_t root[32768];
@@ -211,21 +224,90 @@ bool parse_binding(const std::wstring &s, Binding &out) {
         }
     return false;
 }
-static bool write_keyboard_map(const Config &c, const std::wstring &path) {
-    // Commit the bindings and their version together, leaving other INI sections alone.
-    std::wstring section = L"keymap_version=" + std::to_wstring(c.keymap_version);
-    section.push_back(L'\0');
+static bool write_binding_map(const wchar_t *name, const BindingMap &map, const std::wstring &path,
+                              std::wstring section = {}) {
     for (int i = 0; i < ACTION_COUNT; ++i) {
-        section += std::to_wstring(i) + L"=" + binding_text(c.keyboard[i]);
+        section += std::to_wstring(i) + L"=" + binding_text(map[i]);
         section.push_back(L'\0');
     }
-    return WritePrivateProfileSectionW(L"Keyboard", section.c_str(), path.c_str()) != FALSE;
+    return WritePrivateProfileSectionW(name, section.c_str(), path.c_str()) != FALSE;
+}
+
+static bool write_keyboard_map(const Config &c, const std::wstring &path) {
+    // Commit the bindings and their version together, leaving other INI sections alone.
+    return write_binding_map(L"Keyboard", c.keyboard, path,
+                             L"keymap_version=" + std::to_wstring(c.keymap_version) + L'\0');
+}
+
+static std::optional<BindingMap> load_gamepad_map(const wchar_t *section, const std::wstring &path) {
+    BindingMap map = default_gamepad_bindings();
+    bool found = false;
+    for (int i = 0; i < ACTION_COUNT; ++i) {
+        const auto key = std::to_wstring(i);
+        if (parse_binding(get(section, key.c_str(), L"", path), map[i]))
+            found = true;
+    }
+    return found ? std::optional{map} : std::nullopt;
+}
+
+static int read_keymap_version(const std::wstring &path) {
+    const auto value = get(L"Keyboard", L"keymap_version", L"", path);
+    wchar_t *end = nullptr;
+    const auto version = wcstol(value.c_str(), &end, 10);
+    return *end == L'\0' && version > 0 ? static_cast<int>(version) : 0;
+}
+
+static bool initialize_ini(const std::wstring &path) {
+    // RecompLauncher edits UTF-8 INIs. The standalone Win32 profile uses UTF-16.
+    std::ofstream file(std::filesystem::path(path), std::ios::binary | std::ios::trunc);
+    if (GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", nullptr, 0) == 0)
+        file.write("\xff\xfe", 2);
+    file.close();
+    return static_cast<bool>(file);
+}
+
+static bool replace_legacy_ini(const Config &clean, const std::wstring &path) {
+    const auto parent = std::filesystem::absolute(std::filesystem::path(path)).parent_path();
+    wchar_t temp[MAX_PATH]{};
+    if (!GetTempFileNameW(parent.c_str(), L"bpi", 0, temp))
+        return false;
+
+    // Publish the version only with a complete file on the same volume.
+    bool ok = initialize_ini(temp) && save(clean, temp);
+    if (ok) {
+        WritePrivateProfileStringW(nullptr, nullptr, nullptr, temp);
+        ok = MoveFileExW(temp, path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+    }
+    if (!ok)
+        DeleteFileW(temp);
+    return ok;
+}
+
+static bool upgrade_ini(const Config &clean, const std::wstring &path) {
+    HANDLE lock = CreateMutexW(nullptr, FALSE, L"Local\\BakuganRecomp.PlayerIniUpgrade");
+    if (!lock)
+        return false;
+    const DWORD acquired = WaitForSingleObject(lock, 5000);
+    bool ok = false;
+    if (acquired == WAIT_OBJECT_0 || acquired == WAIT_ABANDONED) {
+        // Another launcher or game may have finished while this process waited.
+        ok = read_keymap_version(path) >= KEYMAP_VERSION || replace_legacy_ini(clean, path);
+        ReleaseMutex(lock);
+    }
+    CloseHandle(lock);
+    return ok;
 }
 
 bool load(Config &c, const std::wstring &path, std::wstring *error) {
     c = defaults();
     if (path.empty() || !std::filesystem::exists(path))
         return true;
+    if (read_keymap_version(path) < KEYMAP_VERSION && !upgrade_ini(c, path)) {
+        if (error)
+            *error = L"No se pudo actualizar player.ini";
+        return false;
+    }
+    c.keymap_version = read_keymap_version(path);
     if (get(L"Player", L"Version", L"1", path) != L"1") {
         if (error)
             *error = L"Versión de configuración desconocida";
@@ -281,6 +363,11 @@ bool load(Config &c, const std::wstring &path, std::wstring *error) {
     else
         a = (int)number(aniso_raw, 16, 1, 16);
     c.aniso = (a == 1 || a == 2 || a == 4 || a == 8 || a == 16) ? a : 16;
+    std::wstring lod_raw = lower_ws(first_set(L"LodBias", L"lod_bias", L"0"));
+    c.lod_bias = choose(lod_raw, {L"0", L"-0.25", L"-0.5", L"-1"}, L"0");
+    std::wstring grade_raw = lower_ws(first_set(L"Grade", L"grade", L"off"));
+    c.grade = choose(grade_raw, {L"off", L"vivid", L"anime"}, L"off");
+    c.hd_textures = first_set(L"HDTextures", L"hd_textures", L"1") != L"0";
     c.input = (InputMode)(int)number(get(L"Input", L"Mode", L"0", path), 0, 0, 2);
     c.motion = (MotionMode)(int)number(get(L"Input", L"Motion", L"0", path), 0, 0, 2);
     const auto profile = static_cast<SixaxisProfile>(static_cast<int>(
@@ -306,22 +393,17 @@ bool load(Config &c, const std::wstring &path, std::wstring *error) {
     auto serial = get(L"Input", L"Serial", L"", path);
     c.device_guid.assign(guid.begin(), guid.end());
     c.device_serial.assign(serial.begin(), serial.end());
-    const auto keyboard_version = get(L"Keyboard", L"keymap_version", L"0", path);
-    wchar_t *version_end = nullptr;
-    const int version = wcstol(keyboard_version.c_str(), &version_end, 10);
-    const bool migrate_keyboard = *version_end != L'\0' || version < KEYMAP_VERSION;
-    if (!migrate_keyboard)
-        c.keymap_version = version;
     for (int i = 0; i < ACTION_COUNT; ++i) {
         auto key = std::to_wstring(i);
         Binding b;
-        if (!migrate_keyboard && parse_binding(get(L"Keyboard", key.c_str(), binding_text(c.keyboard[i]), path), b))
+        if (parse_binding(get(L"Keyboard", key.c_str(), binding_text(c.keyboard[i]), path), b))
             c.keyboard[i] = b;
-        if (parse_binding(get(L"Gamepad", key.c_str(), binding_text(c.gamepad[i]), path), b))
-            c.gamepad[i] = b;
     }
-    if (migrate_keyboard && !write_keyboard_map(c, path) && error)
-        *error = L"No se pudo migrar el mapeo de teclado";
+    c.legacy_gamepad = load_gamepad_map(L"Gamepad", path);
+    if (c.legacy_gamepad == default_gamepad_bindings())
+        c.legacy_gamepad.reset();
+    for (size_t i = 0; i < gamepad_sections.size(); ++i)
+        c.gamepad_profiles[i] = load_gamepad_map(gamepad_sections[i], path);
     return true;
 }
 bool save(const Config &c, const std::wstring &path, std::wstring *error) {
@@ -337,19 +419,10 @@ bool save(const Config &c, const std::wstring &path, std::wstring *error) {
             *error = L"No se pudo crear la carpeta de ajustes";
         return false;
     }
-    if (!std::filesystem::exists(path)) {
-        wchar_t rl_data[8];
-        const bool utf8_ini = GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", rl_data, 8) > 0;
-        std::ofstream f(std::filesystem::path(path), std::ios::binary);
-        if (!utf8_ini) {
-            f.put((char)0xff);
-            f.put((char)0xfe);
-        }
-        if (!f) {
-            if (error)
-                *error = L"No se pudo crear player.ini";
-            return false;
-        }
+    if (!std::filesystem::exists(path) && !initialize_ini(path)) {
+        if (error)
+            *error = L"No se pudo crear player.ini";
+        return false;
     }
     bool ok = true;
     auto put = [&](const wchar_t *section, const wchar_t *key, const std::wstring &value) {
@@ -367,6 +440,9 @@ bool save(const Config &c, const std::wstring &path, std::wstring *error) {
     put(L"Graphics", L"AAMode", c.aa_mode);
     put(L"Graphics", L"Sharpness", std::to_wstring(c.sharpness));
     put(L"Graphics", L"Anisotropy", std::to_wstring(c.aniso));
+    put(L"Graphics", L"LodBias", c.lod_bias);
+    put(L"Graphics", L"Grade", c.grade);
+    put(L"Graphics", L"HDTextures", c.hd_textures ? L"1" : L"0");
     put(L"Input", L"Mode", std::to_wstring((int)c.input));
     put(L"Input", L"Motion", std::to_wstring((int)c.motion));
     put(L"Input", L"SixaxisProfile", std::to_wstring((int)c.sixaxis_profile));
@@ -384,9 +460,18 @@ bool save(const Config &c, const std::wstring &path, std::wstring *error) {
     put(L"Input", L"GyroInvertX", c.gyro_invert_x ? L"1" : L"0");
     put(L"Input", L"GyroInvertY", c.gyro_invert_y ? L"1" : L"0");
     put(L"Input", L"button_prompts", normalize_button_prompts(c.button_prompts, L"auto"));
-    for (int i = 0; i < ACTION_COUNT; ++i) {
-        auto k = std::to_wstring(i);
-        put(L"Gamepad", k.c_str(), binding_text(c.gamepad[i]));
+    if (c.legacy_gamepad) {
+        for (int i = 0; i < ACTION_COUNT; ++i) {
+            const auto key = std::to_wstring(i);
+            put(L"Gamepad", key.c_str(), binding_text((*c.legacy_gamepad)[i]));
+        }
+    }
+    // Keep an unedited profile implicit while legacy P1 bindings might still apply to it.
+    for (size_t i = 0; i < gamepad_sections.size(); ++i) {
+        const auto &map = c.gamepad_profiles[i];
+        if ((map || !c.legacy_gamepad) &&
+            !write_binding_map(gamepad_sections[i], map ? *map : default_gamepad_bindings(), path))
+            ok = false;
     }
     if (!write_keyboard_map(c, path))
         ok = false;
@@ -494,7 +579,8 @@ void apply_environment(const Config &c, const std::wstring &path) {
     env(bakugan::FRAME_GEN_ENV,
         choose(c.frame_gen, {bakugan::FRAME_GEN_OFF, bakugan::FRAME_GEN_FSR3}, L""));
     env(L"PS3_ANISO", std::to_wstring(c.aniso));
-    env(L"PS3_LOD_BIAS", L"0");
+    env(L"PS3_LOD_BIAS", c.lod_bias);
+    env(L"PS3_GRADE", c.grade);
     env(L"PS3_BUTTON_PROMPTS", normalize_button_prompts(c.button_prompts, L"auto"));
     env(L"" PS3_ENV_FPS_CAP, L"" PS3_DEFAULT_FPS_CAP);
     env(L"PS3_TICK_HZ", L"");

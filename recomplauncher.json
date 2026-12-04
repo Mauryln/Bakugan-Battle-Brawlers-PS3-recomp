@@ -7,7 +7,7 @@
     {
       "id": "game",
       "role": "game",
-      "label": "Your European PlayStation 3 copy of Bakugan: Battle Brawlers (BLES00758): a decrypted .iso disc image or an extracted folder containing PS3_GAME.",
+      "label": "Your own PlayStation 3 copy of Bakugan: Battle Brawlers: an .iso disc image or an extracted folder containing PS3_GAME (PAL BLES00758 or NTSC-U BLUS30356). Set Up decrypts EBOOT.BIN from either.",
       "formats": [
         { "type": "file", "extensions": ["iso"] },
         { "type": "folder" }
@@ -15,12 +15,12 @@
       "check": {
         "file": "PS3_GAME/PARAM.SFO",
         "iso9660": "PS3_DISC.SFB",
-        "ids": ["BLES00758"]
+        "ids": ["BLES00758", "BLUS30356"]
       }
     }
   ],
   "prepare": {
-    "program": ["BakuganSetup.exe"],
+    "program": ["Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage", "BakuganSetup.exe"],
     "args": ["--prepare", "--game={input:game}", "--data={data}"],
     "label": "Game data and EBOOT.elf extraction",
     "done": [
@@ -28,11 +28,24 @@
       "{data}/game/PS3_GAME/PARAM.SFO",
       "{data}/game/.prepared-version"
     ],
-    "keeps_copy": true
+    "keeps_copy": true,
+    "options": [
+      {
+        "id": "hd_textures",
+        "label": "HD texture pack (~71 MB, optional)",
+        "note": "Upscaled scenery, HUD and effects, generated from your own copy. Downloaded once; can be turned off in Settings.",
+        "default": false,
+        "args": [
+          "--hd-textures=https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/hd-textures-1.0/bakugan-hd-textures-1.0.zip",
+          "--hd-textures-sha256=16cd78313fa947a9a5502665f57f0bc535f643987c642c814dba493c0d4836ff",
+          "--hd-textures-dir={data}/mods/hd_textures"
+        ]
+      }
+    ]
   },
   "start": {
-    "program": ["payload/BakuganRecomp.exe", "BakuganRecomp.exe"],
-    "args": ["--game", "{data}/game", "--data", "{data}"]
+    "program": ["Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage", "payload/BakuganLauncher.exe", "BakuganLauncher.exe"],
+    "args": ["--play", "--game", "{data}/game", "--data", "{data}"]
   },
   "config": [
     {
@@ -47,6 +60,7 @@
       "new": {
         "Player/Version": "1",
         "Player/Language": "auto",
+        "Player/LauncherLanguage": "auto",
         "Graphics/Output": "1080p",
         "Graphics/display_mode": "borderless",
         "Graphics/FSR": "auto",
@@ -54,10 +68,18 @@
         "Graphics/AAMode": "smaa",
         "Graphics/Sharpness": "0.6",
         "Graphics/Anisotropy": "16",
-        "Keyboard/keymap_version": "2",
+        "Graphics/LodBias": "0",
+        "Graphics/Grade": "off",
+        "Graphics/HDTextures": "1",
+        "Keyboard/keymap_version": "3",
         "Input/PcControls": "0",
         "Input/Motion": "0",
         "Input/SixaxisProfile": "1",
+        "Input/Deadzone": "0.15",
+        "Input/MouseSensitivity": "0.5",
+        "Input/GyroSensitivity": "1",
+        "Input/GyroDeadzone": "0.05",
+        "Input/SixaxisSmoothing": "0.45",
         "Input/button_prompts": "auto"
       }
     }
@@ -77,6 +99,9 @@
     "cache": [
       { "path": "{data}/cache" }
     ],
+    "mods": [
+      { "path": "{data}/mods" }
+    ],
     "logs": [
       { "path": "{data}" }
     ]
@@ -87,13 +112,30 @@
       "graphics": {
         "d3d12": "11_0"
       }
+    },
+    "linux": {
+      "glibc": "2.35",
+      "graphics": {
+        "vulkan": "1.3"
+      }
     }
   },
   "exit_codes": {
-    "1": "The game could not start or could not load EBOOT.elf. Try running Set Up again with your European PS3 copy (BLES00758).",
+    "1": "The game could not start or could not load EBOOT.elf. Try running Set Up again with your own PS3 copy (PAL BLES00758 or NTSC-U BLUS30356).",
     "2": "This build requires a 64-bit CPU with AVX2 and SSE4.1 support, or could not find the prepared game data."
   },
   "settings": [
+    {
+      "id": "hd_textures",
+      "label": "HD texture pack",
+      "group": "Graphics",
+      "help": "Optional upscaled scenery, HUD and effects. Install it from Set Up first; this switch only turns it on or off.",
+      "choices": [
+        { "label": "On", "set": { "Graphics/HDTextures": "1" } },
+        { "label": "Off", "set": { "Graphics/HDTextures": "0" } }
+      ],
+      "defaults": { "Graphics/HDTextures": "1" }
+    },
     {
       "id": "output",
       "label": "Output resolution",
@@ -182,10 +224,35 @@
       "defaults": { "Graphics/Anisotropy": "16" }
     },
     {
+      "id": "lod_bias",
+      "label": "Texture LOD bias",
+      "group": "Graphics",
+      "help": "Negative values sharpen distant textures but can shimmer. 0 keeps the shipping mip selection.",
+      "choices": [
+        { "label": "0 (default)", "set": { "Graphics/LodBias": "0" } },
+        { "label": "-0.25", "set": { "Graphics/LodBias": "-0.25" } },
+        { "label": "-0.5", "set": { "Graphics/LodBias": "-0.5" } },
+        { "label": "-1 (sharpest)", "set": { "Graphics/LodBias": "-1" } }
+      ],
+      "defaults": { "Graphics/LodBias": "0" }
+    },
+    {
+      "id": "grade",
+      "label": "Colour",
+      "group": "Graphics",
+      "help": "Optional final-pass colour grade. Off leaves the original colours untouched.",
+      "choices": [
+        { "label": "Original", "set": { "Graphics/Grade": "off" } },
+        { "label": "Vivid", "set": { "Graphics/Grade": "vivid" } },
+        { "label": "Anime", "set": { "Graphics/Grade": "anime" } }
+      ],
+      "defaults": { "Graphics/Grade": "off" }
+    },
+    {
       "id": "language",
       "label": "Game language",
       "group": "General",
-      "help": "Language used inside the game. Automatic follows Windows.",
+      "help": "Language used inside the game. Automatic follows Windows. The NTSC-U release (BLUS30356) ships only English and French; other choices fall back to English there.",
       "choices": [
         { "label": "Automatic", "set": { "Player/Language": "auto" } },
         { "label": "English", "set": { "Player/Language": "en" } },
@@ -197,6 +264,18 @@
         { "label": "Svenska", "set": { "Player/Language": "sv" } }
       ],
       "defaults": { "Player/Language": "auto" }
+    },
+    {
+      "id": "launcher_language",
+      "label": "Launcher language",
+      "group": "General",
+      "help": "Language of the native launcher window. Automatic follows Windows.",
+      "choices": [
+        { "label": "Automatic", "set": { "Player/LauncherLanguage": "auto" } },
+        { "label": "English", "set": { "Player/LauncherLanguage": "en" } },
+        { "label": "Español", "set": { "Player/LauncherLanguage": "es" } }
+      ],
+      "defaults": { "Player/LauncherLanguage": "auto" }
     },
     {
       "id": "pc_controls",
@@ -241,11 +320,68 @@
       "group": "Controls",
       "help": "Tuning preset for Sixaxis steering responsiveness and smoothing.",
       "choices": [
-        { "label": "Smooth", "set": { "Input/SixaxisProfile": "0" } },
-        { "label": "Standard", "set": { "Input/SixaxisProfile": "1" } },
-        { "label": "Fast", "set": { "Input/SixaxisProfile": "2" } }
+        {
+          "label": "Smooth",
+          "set": {
+            "Input/SixaxisProfile": "0", "Input/Deadzone": "0.18",
+            "Input/GyroSensitivity": "0.85", "Input/GyroDeadzone": "0.07",
+            "Input/SixaxisCurve": "0.80", "Input/SixaxisSmoothing": "0.75"
+          }
+        },
+        {
+          "label": "Standard",
+          "set": {
+            "Input/SixaxisProfile": "1", "Input/Deadzone": "0.15",
+            "Input/GyroSensitivity": "1.00", "Input/GyroDeadzone": "0.05",
+            "Input/SixaxisCurve": "0.50", "Input/SixaxisSmoothing": "0.45"
+          }
+        },
+        {
+          "label": "Fast",
+          "set": {
+            "Input/SixaxisProfile": "2", "Input/Deadzone": "0.10",
+            "Input/GyroSensitivity": "1.40", "Input/GyroDeadzone": "0.03",
+            "Input/SixaxisCurve": "0.15", "Input/SixaxisSmoothing": "0.15"
+          }
+        },
+        { "label": "Custom (use the sliders below)", "set": { "Input/SixaxisProfile": "3" } }
       ],
       "defaults": { "Input/SixaxisProfile": "1" }
+    },
+    {
+      "id": "gyro_sensitivity",
+      "label": "Sixaxis sensitivity",
+      "group": "Controls",
+      "help": "Steering response from the controller's motion sensors. Used by the Custom profile.",
+      "when": { "Input/SixaxisProfile": "3" },
+      "slider": { "key": "Input/GyroSensitivity", "min": 0.1, "max": 5, "step": 0.05, "format": "%.2f" },
+      "defaults": { "Input/GyroSensitivity": "1" }
+    },
+    {
+      "id": "deadzone",
+      "label": "Deadzone",
+      "group": "Controls",
+      "help": "Ignore stick movement below this fraction of the axis range. Used by the Custom profile.",
+      "when": { "Input/SixaxisProfile": "3" },
+      "slider": { "key": "Input/Deadzone", "min": 0.02, "max": 0.5, "step": 0.01, "format": "%.2f" },
+      "defaults": { "Input/Deadzone": "0.15" }
+    },
+    {
+      "id": "sixaxis_smoothing",
+      "label": "Sixaxis smoothing",
+      "group": "Controls",
+      "help": "Higher values damp motion jitter but add a little latency. Used by the Custom profile.",
+      "when": { "Input/SixaxisProfile": "3" },
+      "slider": { "key": "Input/SixaxisSmoothing", "min": 0, "max": 1, "step": 0.05, "format": "%.2f" },
+      "defaults": { "Input/SixaxisSmoothing": "0.45" }
+    },
+    {
+      "id": "mouse_sensitivity",
+      "label": "Mouse sensitivity",
+      "group": "Controls",
+      "help": "Pointer and virtual-stick speed when keyboard and mouse control a player.",
+      "slider": { "key": "Input/MouseSensitivity", "min": 0.05, "max": 2, "step": 0.05, "format": "%.2f" },
+      "defaults": { "Input/MouseSensitivity": "0.5" }
     },
     {
       "id": "mouse_look",
@@ -284,6 +420,18 @@
       "label": "Shader cache",
       "help": "Compiled shaders stored so battles do not stutter. Clear only if graphics look wrong after an update.",
       "clear": "cache/shadercache"
+    },
+    {
+      "id": "mods",
+      "label": "Mods folder",
+      "help": "Optional packs and future mods, stored beside saves and settings.",
+      "open": "mods"
+    },
+    {
+      "id": "hd_textures_clear",
+      "label": "HD textures",
+      "help": "Removes the optional HD texture pack. The game keeps the original textures until you run Set Up again.",
+      "clear": "mods/hd_textures"
     }
   ]
 }

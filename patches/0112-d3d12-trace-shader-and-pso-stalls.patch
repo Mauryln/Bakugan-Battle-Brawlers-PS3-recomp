@@ -1,0 +1,53 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -2973,8 +2973,10 @@
+         }
+     }
+     if (!vb) {
++        const double compile_start = rsx_stall_mark();
+         hr = D3DCompile(hlsl, strlen(hlsl), "guest_vp2", NULL, NULL,
+                         "main", "vs_5_0", 0, 0, &vb, &e);
++        rsx_stall_end("vs-compile", compile_start, hash);
+         if (e) e->lpVtbl->Release(e);
+         if (FAILED(hr) || !vb) {
+             static int _e=0; if (PS3_LOG_FIRST(_e, 4)) printf("[VP] per-draw VS compile FAIL (hash=0x%08X)\n", hash);
+@@ -3892,17 +3894,25 @@
+             ? s_d3d.vp_root_signature_id : s_d3d.root_signature_id;
+         swprintf(name, 40, L"%016llX_%016llX", (unsigned long long)hash_mix64(family, root_id),
+                  (unsigned long long)pso_descriptor_hash(desc));
++        const double load_start = rsx_stall_mark();
+         HRESULT hr = library->lpVtbl->LoadGraphicsPipeline(library, name, desc,
+                                                            &IID_ID3D12PipelineState, (void**)out);
++        rsx_stall_end("pso-load", load_start, (u32)family);
+         if (SUCCEEDED(hr)) {
+             ++s_pso_library_hits;
+             return hr;
+         }
+     }
++    const double create_start = rsx_stall_mark();
+     HRESULT hr = s_d3d.device->lpVtbl->CreateGraphicsPipelineState(s_d3d.device, desc,
+                                                                   &IID_ID3D12PipelineState, (void**)out);
+-    if (SUCCEEDED(hr) && library && SUCCEEDED(library->lpVtbl->StorePipeline(library, name, *out)))
+-        ++s_pso_library_stores;
++    rsx_stall_end("pso-create", create_start, (u32)family);
++    if (SUCCEEDED(hr) && library) {
++        const double store_start = rsx_stall_mark();
++        if (SUCCEEDED(library->lpVtbl->StorePipeline(library, name, *out)))
++            ++s_pso_library_stores;
++        rsx_stall_end("pso-store", store_start, (u32)family);
++    }
+     return hr;
+ }
+ 
+@@ -4354,8 +4364,10 @@
+         memcpy(pb->lpVtbl->GetBufferPointer(pb), ps_disk, ps_disk_size);
+         ps_code = pb->lpVtbl->GetBufferPointer(pb); ps_len = ps_disk_size;
+     } else {
++        const double compile_start = rsx_stall_mark();
+         hr = D3DCompile(hlsl, strlen(hlsl), "guest_fp", NULL, NULL,
+                         "main", "ps_5_0", 0, 0, &pb, &e);
++        rsx_stall_end("fp-compile", compile_start, fp_addr);
+         if (FAILED(hr) || !pb) {
+             static int _e2=0; if (PS3_LOG_FIRST(_e2, 16))
+                 printf("[FP] PS compile FAIL (fp=0x%08X): %s\n", fp_addr,

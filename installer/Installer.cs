@@ -41,6 +41,13 @@ namespace BakuganInstaller
         private static void Main(string[] args)
         {
             SetProcessDPIAware();
+            /* GitHub rejects TLS 1.0/1.1; .NET Framework defaults to them.
+             * Needed by the optional HD texture pack download. */
+            try
+            {
+                System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
+            }
+            catch { }
             var options = Options.Parse(args);
             if (options.Prepare)
             {
@@ -62,18 +69,33 @@ namespace BakuganInstaller
         private static int PrepareRun(Options o)
         {
             var log = new StringBuilder();
+            // A caller that only wants the optional pack (the portable launcher)
+            // passes --hd-textures-dir with no game source and no {data} profile.
+            // RecompLauncher always passes --data, even on keeps_copy updates
+            // that omit --game, so its pack stays part of the normal setup.
+            bool packOnly = !string.IsNullOrEmpty(o.HdTexturesDir) &&
+                            string.IsNullOrEmpty(o.Iso) && string.IsNullOrEmpty(o.Eboot) &&
+                            string.IsNullOrEmpty(o.Data) &&
+                            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("RECOMPLAUNCHER_DATA"));
+            bool hdOnly = packOnly;
             string dataDir = Installer.NormalizeSourcePath(o.Data);
             if (string.IsNullOrEmpty(dataDir))
                 dataDir = Installer.NormalizeSourcePath(Environment.GetEnvironmentVariable("RECOMPLAUNCHER_DATA"));
-            if (string.IsNullOrEmpty(dataDir))
+            if (string.IsNullOrEmpty(dataDir) && !hdOnly)
             {
                 Console.Error.WriteLine("Missing --data or RECOMPLAUNCHER_DATA directory.");
+                return 1;
+            }
+            if (hdOnly && string.IsNullOrEmpty(o.HdTexturesUrl))
+            {
+                Console.Error.WriteLine("Missing --hd-textures URL.");
                 return 1;
             }
 
             try
             {
-                Directory.CreateDirectory(dataDir);
+                if (!string.IsNullOrEmpty(dataDir))
+                    Directory.CreateDirectory(dataDir);
                 int lastPct = -1;
                 string lastText = null;
                 Action<double, string> emitProgress = delegate(double fraction, string text)
@@ -89,8 +111,32 @@ namespace BakuganInstaller
                     Console.Out.Flush();
                 };
 
-                Installer.PrepareGameData(o.Iso, dataDir, o.Eboot, log, emitProgress);
-                TryWritePrepareLog(dataDir, log);
+                if (!hdOnly)
+                    Installer.PrepareGameData(o.Iso, dataDir, o.Eboot, log, emitProgress);
+                if (!string.IsNullOrEmpty(o.HdTexturesUrl))
+                {
+                    // The pack is optional: a failed download must not fail the
+                    // setup step or lose the prepared game data.
+                    if (hdOnly)
+                    {
+                        InstallHdTextures(o, o.HdTexturesDir, emitProgress, log);
+                    }
+                    else
+                    {
+                        try
+                        {
+                            InstallHdTextures(o, Path.Combine(dataDir, "mods", "hd_textures"),
+                                              emitProgress, log);
+                        }
+                        catch (Exception packError)
+                        {
+                            log.AppendLine("WARNING: HD texture pack skipped: " + packError.Message);
+                            emitProgress(0.98, "HD texture pack skipped (run Set Up to retry)");
+                        }
+                    }
+                }
+                if (!hdOnly)
+                    TryWritePrepareLog(dataDir, log);
                 return 0;
             }
             catch (Exception ex)
@@ -112,6 +158,106 @@ namespace BakuganInstaller
                     File.WriteAllText(Path.Combine(dataDir, "prepare.log"), log.ToString());
             }
             catch { }
+        }
+
+        /* Optional HD texture pack: downloaded once into the chosen folder.
+         * RecompLauncher passes {data}/hd_textures; the portable launcher passes
+         * its own assets/hd_textures. Nothing is written to the install tree. */
+        private static void InstallHdTextures(Options o, string target,
+                                              Action<double, string> progress, StringBuilder log)
+        {
+            target = Path.GetFullPath(target);
+            string parent = Path.GetDirectoryName(target);
+            Directory.CreateDirectory(parent);
+            string marker = Path.Combine(target, ".installed");
+            if (File.Exists(marker) && !string.IsNullOrEmpty(o.HdTexturesSha256) &&
+                string.Equals(File.ReadAllText(marker).Trim(), o.HdTexturesSha256,
+                              StringComparison.OrdinalIgnoreCase))
+            {
+                progress(0.97, "HD texture pack already installed");
+                log.AppendLine("HD texture pack already installed: " + target);
+                return;
+            }
+
+            string tmp = Path.Combine(parent, "hd_textures.zip.part");
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+
+            progress(0.70, "Downloading HD texture pack");
+            var request = System.Net.WebRequest.Create(o.HdTexturesUrl);
+            var http = request as System.Net.HttpWebRequest;
+            if (http != null)
+            {
+                http.UserAgent = "BakuganSetup";
+                http.Timeout = 1800000;
+                http.ReadWriteTimeout = 120000;
+            }
+            using (var response = request.GetResponse())
+            using (var input = response.GetResponseStream())
+            using (var output = File.Create(tmp))
+            {
+                long total = response.ContentLength;
+                long done = 0;
+                var buffer = new byte[81920];
+                int read;
+                while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    output.Write(buffer, 0, read);
+                    done += read;
+                    if (total > 0)
+                        progress(0.70 + 0.20 * ((double)done / (double)total),
+                                 "Downloading HD texture pack");
+                }
+            }
+
+            string actual = Sha256File(tmp);
+            if (!string.IsNullOrEmpty(o.HdTexturesSha256) &&
+                !string.Equals(actual, o.HdTexturesSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                File.Delete(tmp);
+                throw new InvalidOperationException(
+                    "HD texture pack download is corrupted (SHA-256 mismatch). Check the connection and run Set Up again.");
+            }
+
+            progress(0.92, "Installing HD texture pack");
+            if (Directory.Exists(target)) Directory.Delete(target, true);
+            Directory.CreateDirectory(target);
+            string root = target + Path.DirectorySeparatorChar;
+            using (var archive = System.IO.Compression.ZipFile.OpenRead(tmp))
+            {
+                foreach (var entry in archive.Entries)
+                {
+                    if (string.IsNullOrEmpty(entry.Name)) continue;   /* folder */
+                    string name = entry.FullName.Replace('\\', '/');
+                    if (name.StartsWith("hd_textures/", StringComparison.OrdinalIgnoreCase))
+                        name = name.Substring("hd_textures/".Length);
+                    else if (name.IndexOf('/') >= 0)
+                        continue;                                     /* readme, other roots */
+                    string dest = Path.GetFullPath(Path.Combine(target, name));
+                    if (!dest.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException(
+                            "HD texture pack contains an invalid path; the download was rejected.");
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                    using (var source = entry.Open())
+                    using (var sink = File.Create(dest))
+                        source.CopyTo(sink);
+                }
+            }
+            File.Delete(tmp);
+            File.WriteAllText(marker, actual);
+            log.AppendLine("HD texture pack installed: " + target + " (sha256 " + actual + ")");
+            progress(0.97, "HD texture pack ready");
+        }
+
+        private static string Sha256File(string path)
+        {
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            using (var stream = File.OpenRead(path))
+            {
+                byte[] hash = sha.ComputeHash(stream);
+                var text = new StringBuilder(hash.Length * 2);
+                for (int i = 0; i < hash.Length; i++) text.Append(hash[i].ToString("x2"));
+                return text.ToString();
+            }
         }
 
         private static int SilentRun(Options o)
@@ -208,6 +354,9 @@ namespace BakuganInstaller
         public string Data;
         public string Eboot;
         public string Out;
+        public string HdTexturesUrl;
+        public string HdTexturesSha256;
+        public string HdTexturesDir;
         public bool Desktop = true;
         public bool StartMenu = true;
         public bool Silent;
@@ -247,6 +396,9 @@ namespace BakuganInstaller
                 else if (TryMatchValue(args, ref i, "--data", out val)) o.Data = val;
                 else if (TryMatchValue(args, ref i, "--eboot", out val)) o.Eboot = val;
                 else if (TryMatchValue(args, ref i, "--out", out val)) o.Out = val;
+                else if (TryMatchValue(args, ref i, "--hd-textures", out val)) o.HdTexturesUrl = val;
+                else if (TryMatchValue(args, ref i, "--hd-textures-sha256", out val)) o.HdTexturesSha256 = val;
+                else if (TryMatchValue(args, ref i, "--hd-textures-dir", out val)) o.HdTexturesDir = val;
                 else if (a == "--desktop" && i + 1 < args.Length) o.Desktop = args[++i] != "0";
                 else if (a == "--startmenu" && i + 1 < args.Length) o.StartMenu = args[++i] != "0";
                 else if (a == "--silent") o.Silent = true;
@@ -557,9 +709,9 @@ namespace BakuganInstaller
             else
             {
                 reason = Loc.T(
-                    "La carpeta seleccionada no es válida o no corresponde a Bakugan: Battle Brawlers (PS3 BLES00758). " +
+                    "La carpeta seleccionada no es válida o no corresponde a Bakugan: Battle Brawlers (PS3 BLES00758/BLUS30356). " +
                     "Debe contener PS3_GAME\\USRDIR\\EBOOT.BIN (o ser directamente la carpeta PS3_GAME).",
-                    "The selected folder is invalid or does not match Bakugan: Battle Brawlers (PS3 BLES00758). " +
+                    "The selected folder is invalid or does not match Bakugan: Battle Brawlers (PS3 BLES00758/BLUS30356). " +
                     "It must contain PS3_GAME\\USRDIR\\EBOOT.BIN (or be the PS3_GAME folder directly).");
                 return false;
             }
@@ -570,9 +722,9 @@ namespace BakuganInstaller
             if (!Directory.Exists(ps3GameDir) || (!File.Exists(elf) && !File.Exists(bin)))
             {
                 reason = Loc.T(
-                    "La carpeta seleccionada no es válida o no corresponde a Bakugan: Battle Brawlers (PS3 BLES00758). " +
+                    "La carpeta seleccionada no es válida o no corresponde a Bakugan: Battle Brawlers (PS3 BLES00758/BLUS30356). " +
                     "No contiene la estructura PS3_GAME\\USRDIR\\EBOOT.BIN.",
-                    "The selected folder is invalid or does not match Bakugan: Battle Brawlers (PS3 BLES00758). " +
+                    "The selected folder is invalid or does not match Bakugan: Battle Brawlers (PS3 BLES00758/BLUS30356). " +
                     "It does not contain PS3_GAME\\USRDIR\\EBOOT.BIN.");
                 return false;
             }
@@ -743,6 +895,7 @@ namespace BakuganInstaller
 
             if (reuseGame)
             {
+                SelectRegionalExecutable(o.Dir, log);
                 log.AppendLine("existing game data reused");
                 return;
             }
@@ -750,6 +903,7 @@ namespace BakuganInstaller
             if (isFolder)
             {
                 InstallGameFromSource(folderSource, folderSfb, o.Dir, o.Eboot, log);
+                SelectRegionalExecutable(o.Dir, log);
                 log.AppendLine("game source: folder (" + folderSource + ")");
                 return;
             }
@@ -761,6 +915,7 @@ namespace BakuganInstaller
                 string source = Path.Combine(letter + ":\\", "PS3_GAME");
                 string sfb = Path.Combine(letter + ":\\", "PS3_DISC.SFB");
                 InstallGameFromSource(source, sfb, o.Dir, o.Eboot, log);
+                SelectRegionalExecutable(o.Dir, log);
                 log.AppendLine("game source: ISO (" + sourceInput + ")");
             }
             finally
@@ -777,9 +932,9 @@ namespace BakuganInstaller
             if (!Directory.Exists(source) || (!File.Exists(sourceElf) && !File.Exists(sourceBin)))
             {
                 throw new Exception(Loc.T(
-                    "El origen seleccionado no es válido o no corresponde a Bakugan: Battle Brawlers (PS3 BLES00758). " +
+                    "El origen seleccionado no es válido o no corresponde a Bakugan: Battle Brawlers (PS3 BLES00758/BLUS30356). " +
                     "No contiene la estructura PS3_GAME\\USRDIR\\EBOOT.BIN.",
-                    "The selected source is invalid or does not match Bakugan: Battle Brawlers (PS3 BLES00758). " +
+                    "The selected source is invalid or does not match Bakugan: Battle Brawlers (PS3 BLES00758/BLUS30356). " +
                     "It does not contain PS3_GAME\\USRDIR\\EBOOT.BIN."));
             }
 
@@ -832,10 +987,10 @@ namespace BakuganInstaller
                 throw new Exception(Loc.T(
                     "No se pudo extraer automáticamente un EBOOT.elf válido desde la ISO o carpeta seleccionada.\n\n" +
                     "Causa: " + (string.IsNullOrEmpty(reason) ? "EBOOT.elf ausente, truncado (< 1 MB) o cabecera ELF inválida" : reason) + "\n\n" +
-                    "Asegúrate de haber descomprimido todo el ZIP (con la carpeta 'payload' junto a BakuganSetup.exe) y de usar una copia válida de PS3 (BLES00758).",
+                    "Asegúrate de haber descomprimido todo el ZIP (con la carpeta 'payload' junto a BakuganSetup.exe) y de usar una copia válida de PS3 (BLES00758/BLUS30356).",
                     "Could not automatically extract a valid EBOOT.elf from the selected ISO or folder.\n\n" +
                     "Cause: " + (string.IsNullOrEmpty(reason) ? "EBOOT.elf missing, truncated (< 1 MB), or invalid ELF header" : reason) + "\n\n" +
-                    "Ensure you extracted the complete ZIP (with the 'payload' folder beside BakuganSetup.exe) and selected a valid European PS3 copy (BLES00758)."));
+                    "Ensure you extracted the complete ZIP (with the 'payload' folder beside BakuganSetup.exe) and selected a valid PS3 copy (BLES00758/BLUS30356)."));
             }
             log.AppendLine("game data copied to " + gameDir);
         }
@@ -844,19 +999,71 @@ namespace BakuganInstaller
 
         private static bool HasExpectedTitleId(string ps3GameDir)
         {
+            return ReadTitleId(ps3GameDir) != null;
+        }
+
+        /* Both supported discs carry their serial in PARAM.SFO. BLES00758 is the
+         * PAL build and BLUS30356 the NTSC-U build; they are the same game with
+         * a 0x70-byte layout delta, so the installer must pick the matching
+         * executable. Returns null when the folder is not a supported dump. */
+        private static string ReadTitleId(string ps3GameDir)
+        {
             string sfo = Path.Combine(ps3GameDir, "PARAM.SFO");
             if (!File.Exists(sfo))
-                return false;
+                return null;
             try
             {
                 byte[] bytes = File.ReadAllBytes(sfo);
                 string ascii = Encoding.ASCII.GetString(bytes);
-                return ascii.IndexOf("BLES00758", StringComparison.OrdinalIgnoreCase) >= 0;
+                int bles = ascii.IndexOf("BLES00758", StringComparison.OrdinalIgnoreCase);
+                int blus = ascii.IndexOf("BLUS30356", StringComparison.OrdinalIgnoreCase);
+                if (blus >= 0 && (bles < 0 || blus < bles))
+                    return "BLUS30356";
+                if (bles >= 0)
+                    return "BLES00758";
             }
-            catch
+            catch { }
+            return null;
+        }
+
+        /* The payload ships BakuganRecomp.exe (PAL) and BakuganRecomp-US.exe
+         * (NTSC-U). Keep only the one matching the installed PARAM.SFO and
+         * leave region.ini so the launcher can limit the language list. */
+        private static void SelectRegionalExecutable(string installDir, StringBuilder log)
+        {
+            string ps3Game = Path.Combine(installDir, "game", "PS3_GAME");
+            string title = ReadTitleId(ps3Game) ?? "BLES00758";
+            bool ntscU = string.Equals(title, "BLUS30356", StringComparison.OrdinalIgnoreCase);
+            string target = Path.Combine(installDir, "BakuganRecomp.exe");
+            string usExe = Path.Combine(installDir, "BakuganRecomp-US.exe");
+            if (ntscU)
             {
-                return false;
+                if (File.Exists(usExe))
+                {
+                    File.Copy(usExe, target, true);
+                    log.AppendLine("regional executable: NTSC-U (" + title + ")");
+                }
+                else
+                {
+                    log.AppendLine("WARNING: regional executable missing: " + usExe);
+                }
             }
+            else
+            {
+                log.AppendLine("regional executable: PAL (" + title + ")");
+            }
+            try
+            {
+                if (!ntscU && File.Exists(usExe))
+                    File.Delete(usExe);
+            }
+            catch { }
+            try
+            {
+                File.WriteAllText(Path.Combine(installDir, "region.ini"),
+                    "region=" + (ntscU ? "us" : "eu") + "\r\ntitle=" + title + "\r\n");
+            }
+            catch { }
         }
 
         private static string BuildSourceFingerprint(string sourceInput)
@@ -906,7 +1113,7 @@ namespace BakuganInstaller
                     log.AppendLine("prepare reused existing game data (keeps_copy)");
                     return;
                 }
-                throw new Exception("Prepared game data is missing. Select your European PS3 copy (BLES00758) and run Set Up again.");
+                throw new Exception("Prepared game data is missing. Select your own PS3 copy (BLES00758 or BLUS30356) and run Set Up again.");
             }
 
             string fingerprint = BuildSourceFingerprint(sourceInput);
@@ -942,7 +1149,7 @@ namespace BakuganInstaller
                 if (!ResolveDirectorySource(sourceInput, out folderSource, out folderSfb, out folderReason))
                     throw new Exception(folderReason);
                 if (!HasExpectedTitleId(folderSource))
-                    throw new Exception("Wrong game edition: this recomp requires the European PS3 release (BLES00758).");
+                    throw new Exception("Wrong game edition: this recomp requires the PS3 release BLES00758 (PAL) or BLUS30356 (NTSC-U).");
                 if (File.Exists(marker)) File.Delete(marker);
                 if (onProgress != null) onProgress(0.05, "Preparing game data from folder...");
                 InstallGameFromSource(folderSource, folderSfb, dataDir, fallbackEboot, log);
@@ -958,7 +1165,7 @@ namespace BakuganInstaller
                     string source = Path.Combine(letter + ":\\", "PS3_GAME");
                     string sfb = Path.Combine(letter + ":\\", "PS3_DISC.SFB");
                     if (!HasExpectedTitleId(source))
-                        throw new Exception("Wrong game edition: this recomp requires the European PS3 release (BLES00758).");
+                        throw new Exception("Wrong game edition: this recomp requires the PS3 release BLES00758 (PAL) or BLUS30356 (NTSC-U).");
                     if (File.Exists(marker)) File.Delete(marker);
                     InstallGameFromSource(source, sfb, dataDir, fallbackEboot, log);
                     log.AppendLine("prepare source: ISO (" + sourceInput + ")");
@@ -974,6 +1181,16 @@ namespace BakuganInstaller
             }
 
             File.WriteAllText(marker, fingerprint);
+            string preparedTitle = ReadTitleId(preparedPs3Game) ?? "BLES00758";
+            try
+            {
+                File.WriteAllText(Path.Combine(dataDir, "region.ini"),
+                    "region=" + (string.Equals(preparedTitle, "BLUS30356", StringComparison.OrdinalIgnoreCase) ? "us" : "eu") +
+                    "\r\ntitle=" + preparedTitle + "\r\n");
+            }
+            catch { }
+            // The launcher starts the regional executable beside itself; a copy
+            // in {data} would have no DLLs, assets or shaders there.
             if (onProgress != null) onProgress(1.0, "Ready to play");
         }
 
@@ -1117,8 +1334,8 @@ namespace BakuganInstaller
 
             var l1 = new Label
             {
-                Text = Loc.T("ISO o carpeta del juego (PS3_GAME, BLES00758). Opcional al actualizar:",
-                             "Game ISO or folder (PS3_GAME, BLES00758). Optional when updating:"),
+                Text = Loc.T("ISO o carpeta del juego (PS3_GAME, BLES00758/BLUS30356). Opcional al actualizar:",
+                             "Game ISO or folder (PS3_GAME, BLES00758/BLUS30356). Optional when updating:"),
                 Location = new Point(18, 18),
                 AutoSize = true
             };

@@ -2,13 +2,13 @@
 
 # Bakugan: Battle Brawlers — Recompilación Nativa de PS3 para Windows
 
-<p><strong>El lanzamiento original de PlayStation 3 (<code>BLES00758</code>), recompilado estáticamente a un ejecutable nativo de Windows x64 — ejecución 100 % nativa sin emuladores.</strong></p>
+<p><strong>El lanzamiento original de PlayStation 3 (<code>BLES00758</code> PAL / <code>BLUS30356</code> NTSC-U), recompilado estáticamente a un ejecutable nativo de Windows x64 — ejecución 100 % nativa sin emuladores.</strong></p>
 
 <p>
-<a href="https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.1"><img src="https://img.shields.io/badge/release-v1.5.1.1-blue.svg?style=flat-square" alt="Lanzamiento: v1.5.1.1"></a>
+<a href="https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.2"><img src="https://img.shields.io/badge/release-v1.5.2-blue.svg?style=flat-square" alt="Lanzamiento: v1.5.2"></a>
 <img src="https://img.shields.io/badge/plataforma-Windows%20x64-0078D6?style=flat-square" alt="Plataforma: Windows x64">
 <img src="https://img.shields.io/badge/gr%C3%A1ficos-Direct3D%2012-107C10?style=flat-square" alt="Gráficos: Direct3D 12">
-<img src="https://img.shields.io/badge/t%C3%ADtulo-BLES00758%20(Europa)-c0392b?style=flat-square" alt="Título: BLES00758 (Europa)">
+<img src="https://img.shields.io/badge/t%C3%ADtulo-BLES00758%20%2F%20BLUS30356-c0392b?style=flat-square" alt="Título: BLES00758 / BLUS30356">
 <img src="https://img.shields.io/badge/licencia-MIT-2ea44f?style=flat-square" alt="Licencia: MIT">
 <img src="https://img.shields.io/badge/estado-jugable%20completo-brightgreen?style=flat-square" alt="Jugable de principio a fin">
 </p>
@@ -18,7 +18,7 @@
 
 <p>
 <a href="README.md"><strong>English Version</strong></a> · Español ·
-<a href="#novedades-y-correcciones-v151">Novedades (v1.5.1)</a> ·
+<a href="#novedades-y-correcciones-v152">Novedades (v1.5.2)</a> ·
 <a href="#requisitos-del-sistema">Requisitos del Sistema</a> · 
 <a href="#instalación-y-cómo-jugar">Guía de Instalación</a> · 
 <a href="#controles-y-sixaxis">Controles y Sixaxis</a> · 
@@ -54,11 +54,18 @@ El juego es **completamente jugable de principio a fin**: modo historia, tutoria
 
 ---
 
-## Novedades y Correcciones (v1.5.1)
+## Novedades y Correcciones (v1.5.2)
 
-[Notas de la v1.5.1](docs/RELEASE_1.5.1.md) · [Notas del hotfix v1.5.1.1](docs/RELEASE_1.5.1.1.md) · [v1.4.0](docs/RELEASE_1.4.0.md) · [v1.3.6](docs/RELEASE_1.3.6.md) · [v1.3.5](docs/RELEASE_1.3.5.md) · [v1.3.0](docs/RELEASE_1.3.0.md)
+[Notas de la v1.5.2](docs/RELEASE_1.5.2.md) · [v1.5.1](docs/RELEASE_1.5.1.md) · [hotfix v1.5.1.1](docs/RELEASE_1.5.1.1.md) · [v1.4.0](docs/RELEASE_1.4.0.md) · [v1.3.6](docs/RELEASE_1.3.6.md) · [v1.3.5](docs/RELEASE_1.3.5.md) · [v1.3.0](docs/RELEASE_1.3.0.md)
 
-Esta versión reúne todo lo preparado para la 1.5.0 (que no llegó a publicarse) y el hotfix de mandos.
+#### v1.5.2
+
+- **NTSC-U `BLUS30356`.** El instalador y el launcher aceptan el disco americano y arrancan el ejecutable correspondiente; `BLES00758` (PAL) sigue funcionando.
+- **Gráficos en el launcher.** Modo de salida, SMAA, anisotropía, sesgo LOD y color se guardan en `player.ini` y aparecen en RecompLauncher. El AA corre después de RCAS a la resolución de salida y la pasada final quita bandas con un dither de medio LSB.
+- **Perfiles de mando y launcher.** Bindeos e iconos por dispositivo para mandos PlayStation, Xbox, Nintendo y genéricos, con keymap v3 y una disposición renovada del launcher.
+- **Menú de pausa.** `Start` abre y cierra el menú con la inclinación Sixaxis activa.
+- **Pack HD opcional.** Escenarios, HUD y efectos se descargan del repositorio de mods, se verifican por SHA-256 y se guardan en el perfil.
+- **Recomp Store.** Easy Setup, soporte del AppImage de Linux y el mismo manifiesto dentro del ZIP y del AppImage.
 
 #### Hotfix v1.5.1.1
 
@@ -188,9 +195,23 @@ Medido con el banco de batalla 4P (`diagnostics/battle4p-bench`, misma ruta grab
 - **Endurecimiento del instalador.** El desinstalador rechaza rutas e hijos que resuelven a través de reparse points o junctions antes de borrar nada.
 - **Documentación.** Ambos README incluyen 17 capturas WebP de la tienda restaurada y los avisos dinámicos.
 
+### Verificación de la v1.5.2 en VirusTotal
+
+Los siete artefactos dan 0/73 detecciones en VirusTotal.
+
+| Archivo | SHA-256 | VirusTotal |
+| --- | --- | --- |
+| `BakuganRecomp.exe` | `ce231873d7544270bc9bb9f0a3ab3938c59efddd12fb2c79f81926d281135565` | [0/73](https://www.virustotal.com/gui/file/ce231873d7544270bc9bb9f0a3ab3938c59efddd12fb2c79f81926d281135565) |
+| `BakuganRecomp-US.exe` | `0c56db8b7136fa0b1bfcc3653fa30a8b89ab7b30aad41e14ad87cb5c09e2f04b` | [0/73](https://www.virustotal.com/gui/file/0c56db8b7136fa0b1bfcc3653fa30a8b89ab7b30aad41e14ad87cb5c09e2f04b) |
+| `BakuganLauncher.exe` | `79fc9e826bdec86c1e98439f79dc59aa521c9a0092fa7225a9658b19d9d26fe3` | [0/73](https://www.virustotal.com/gui/file/79fc9e826bdec86c1e98439f79dc59aa521c9a0092fa7225a9658b19d9d26fe3) |
+| `BakuganSetup.exe` | `ada4e75f92e2e7d196f55d3d4e6164549ee068b812ebed6a44b9f49b95cdec6a` | [0/73](https://www.virustotal.com/gui/file/ada4e75f92e2e7d196f55d3d4e6164549ee068b812ebed6a44b9f49b95cdec6a) |
+| `Uninstall.exe` | `24143035883ddce08530f3cc2751339d95e0501ff242c162ee49e7e4b7d343a9` | [0/73](https://www.virustotal.com/gui/file/24143035883ddce08530f3cc2751339d95e0501ff242c162ee49e7e4b7d343a9) |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip` | `cf42167e9a7b559428a7a656ff24be6dab44be7997db7f16afee29355282b1d8` | [0/73](https://www.virustotal.com/gui/file/cf42167e9a7b559428a7a656ff24be6dab44be7997db7f16afee29355282b1d8) |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage` | `44418e1cef5d514be3815679ffc5409e63c6b9f7540fd6cdbaed34cdfa3b2b71` | [0/73](https://www.virustotal.com/gui/file/44418e1cef5d514be3815679ffc5409e63c6b9f7540fd6cdbaed34cdfa3b2b71) |
+
 ### Verificación de la v1.5.1.1 en VirusTotal
 
-Los cinco artefactos de la release no presentan detecciones.
+Los cinco artefactos de la v1.5.1.1 no presentan detecciones.
 
 | Archivo | SHA-256 | VirusTotal |
 | --- | --- | --- |
@@ -200,7 +221,7 @@ Los cinco artefactos de la release no presentan detecciones.
 | `Uninstall.exe` | `d55960377cdd7f57ee6187f6c30ebb503ea1d4412b705e23d82812072d0070a0` | [0/69](https://www.virustotal.com/gui/file/d55960377cdd7f57ee6187f6c30ebb503ea1d4412b705e23d82812072d0070a0) |
 | `Bakugan-Battle-Brawlers-Recomp-1.5.1.1-win64.zip` | `1be8387531fa7bba8143ed42c68f8a0a2374ae43c3670b5bfe122162f7ae8321` | [0/67](https://www.virustotal.com/gui/file/1be8387531fa7bba8143ed42c68f8a0a2374ae43c3670b5bfe122162f7ae8321) |
 
-Las siguientes capacidades vienen de versiones anteriores y siguen activas en la v1.5.1.1.
+Las siguientes capacidades vienen de versiones anteriores y siguen activas en la v1.5.2.
 
 ### Rendimiento D3D12 y Gráficos
 - **AMD FSR 3.1 Frame Generation (Optical Flow)**: Interpolación de 30 FPS nativos hasta ~60 FPS presentados en arenas compatibles con **separación de HUD (`hudless`)**, manteniendo menús, cartas e interfaz nítidos y sin artefactos.
@@ -235,30 +256,30 @@ Las siguientes capacidades vienen de versiones anteriores y siguen activas en la
 | **Almacenamiento** | 6 GB de espacio disponible (compatible con HDD) | 6 GB de espacio disponible en SSD |
 | **Sonido** | Dispositivo de audio compatible con Windows / WASAPI | Auriculares o altavoces estéreo / multicanal |
 | **Dependencias de Runtime** | **Ninguna** (DLLs `/MD` firmadas por Microsoft incluidas; no requiere VC++ Redistributable) | — |
-| **Copia del Juego** | Copia legal del disco europeo original de PS3 (`BLES00758`) | Imagen `.iso` o carpeta `PS3_GAME` extraída |
+| **Copia del Juego** | Copia legal del disco original de PS3 (PAL `BLES00758` o NTSC-U `BLUS30356`) | Imagen `.iso` o carpeta `PS3_GAME` extraída |
 
 > [!NOTE]
 > Los binarios Release se compilan con **SSE4.1** y **AVX2** activados para los kernels SPU de audio y cómputo. Los procesadores sin soporte para AVX2 o SSE4.1 no son compatibles con los binarios precompilados.
 
 ---
 
-## Requisito de Edición del Juego (Versión Europea)
+## Requisito de Edición del Juego (PAL y NTSC-U)
 
 > [!IMPORTANT]
-> Esta recompilación requiere exclusivamente los archivos de la **versión europea en disco de Bakugan: Battle Brawlers (`BLES00758`)**.
-> Otras ediciones regionales (como la americana `BLUS30409`) tienen direcciones binarias distintas y no son compatibles con esta versión de los lifts.
+> Esta recompilación es compatible con la **versión PAL en disco (`BLES00758`)** y la **versión NTSC-U en disco (`BLUS30356`)** de Bakugan: Battle Brawlers.
+> Ambos discos salen del mismo build; el instalador detecta el serial en `PARAM.SFO` e instala el ejecutable correspondiente. El disco NTSC-U solo incluye audio y textos en inglés y francés.
 
-Debes proporcionar tu propia copia legal del disco europeo en formato **archivo ISO (`.iso`)** o una carpeta extraída que contenga `PS3_GAME/USRDIR/EBOOT.BIN`.
+Debes proporcionar tu propia copia legal del disco en formato **archivo ISO (`.iso`)** o una carpeta extraída que contenga `PS3_GAME/USRDIR/EBOOT.BIN`.
 
 ---
 
 ## Instalación y Cómo Jugar
 
 ### Instalación Nueva
-1. Descarga el paquete completo de la versión **`Bakugan-Battle-Brawlers-Recomp-1.5.1.1-win64.zip`** desde la sección de [lanzamiento en GitHub](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.1).
+1. Descarga el paquete completo de la versión **`Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip`** desde la sección de [lanzamiento en GitHub](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.2).
 2. Descomprime completamente el archivo ZIP en la carpeta que prefieras (mantén `payload` junto a `BakuganSetup.exe`).
 3. Ejecuta **`BakuganSetup.exe`** desde la carpeta descomprimida.
-4. Selecciona tu **archivo ISO europeo (`BLES00758`)** o carpeta **`PS3_GAME`** extraída (mediante **ISO...** o **Carpeta...**).
+4. Selecciona tu **archivo ISO PAL (`BLES00758`)** o **ISO NTSC-U (`BLUS30356`)**, o la carpeta **`PS3_GAME`** extraída (mediante **ISO...** o **Carpeta...**).
 5. Elige la carpeta de destino y accesos directos (Escritorio / Menú Inicio), y pulsa en **Instalar / Actualizar**. `BakuganSetup.exe` copia los datos del juego y extrae `EBOOT.elf` nativamente con `SelfExtract` (sin binarios de emulador).
 6. Abre el juego desde el acceso directo o ejecutando **`BakuganLauncher.exe`**, configura gráficos y controles, y pulsa **Jugar**.
 
@@ -271,11 +292,12 @@ Debes proporcionar tu propia copia legal del disco europeo en formato **archivo 
 - **Requisitos del sistema**: `umu-launcher` (`umu-run`), `zenity`, `7zip` (`7z`) y una GPU compatible con Vulkan 1.3 (para `vkd3d-proton` / Direct3D 12).
 - **Instalación y ejecución**:
   ```bash
-  chmod +x Bakugan-Battle-Brawlers-Recomp-1.5.1.1-x86_64.AppImage
-  ./Bakugan-Battle-Brawlers-Recomp-1.5.1.1-x86_64.AppImage
+  chmod +x Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage
+  ./Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage
   ```
-- En el primer arranque pide tu archivo `.iso` o carpeta `PS3_GAME` europea (`BLES00758`), permite elegir la versión de Proton (`GE-Proton` mediante `umu-run` por defecto, `UMU-Proton` o cualquier Proton local de Steam/personalizado guardado en `~/.local/share/BakuganRecomp/linux_proton.conf`), guarda los datos, prefijo y partidas en `~/.local/share/BakuganRecomp/` y crea los accesos directos en el escritorio y en el menú de aplicaciones (se omiten automáticamente si usas Gear Lever o AppImageLauncher para evitar duplicados). Flags opcionales: `--play` (iniciar directo), `--proton` / acción **"Select Proton Version"** (cambiar Proton; `PROTONPATH=...` tiene prioridad), `--setup` (reabrir el asistente) y `--check` (mostrar rutas y estado de la instalación). Ejecútalo con `--help` para ver la lista completa.
-- **SHA-256 (`Bakugan-Battle-Brawlers-Recomp-1.5.1.1-x86_64.AppImage`)**: `16805c51ce7431380896fc392d587270adbd66e9370e96a402c81cc89866efcb`
+- El Set Up descifra `EBOOT.BIN` con el mismo material de claves que el instalador de Windows; no hace falta un dump previamente descifrado.
+- En el primer arranque pide tu archivo `.iso` o carpeta `PS3_GAME` (`BLES00758` PAL o `BLUS30356` NTSC-U), permite elegir la versión de Proton (`GE-Proton` mediante `umu-run` por defecto, `UMU-Proton` o cualquier Proton local de Steam/personalizado guardado en `~/.local/share/BakuganRecomp/linux_proton.conf`), guarda los datos, prefijo y partidas en `~/.local/share/BakuganRecomp/` y crea los accesos directos en el escritorio y en el menú de aplicaciones (se omiten automáticamente si usas Gear Lever o AppImageLauncher para evitar duplicados). Flags opcionales: `--play` (iniciar directo), `--proton` / acción **"Select Proton Version"** (cambiar Proton; `PROTONPATH=...` tiene prioridad), `--setup` (reabrir el asistente) y `--check` (mostrar rutas y estado de la instalación). Ejecútalo con `--help` para ver la lista completa.
+- **SHA-256 (`Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage`)**: `44418e1cef5d514be3815679ffc5409e63c6b9f7540fd6cdbaed34cdfa3b2b71`
 
 ---
 
@@ -352,4 +374,4 @@ Bakugan: Battle Brawlers es © de Activision, Nowpro, Nelvana, Spin Master y Seg
 Este proyecto es una recreación independiente de código abierto y **no está afiliado, respaldado ni patrocinado por Sony Interactive Entertainment, Activision ni los titulares de los derechos**.
 
 **NO SE DISTRIBUYEN ARCHIVOS PROTEGIDOS POR COPYRIGHT, CÓDIGO PROPIETARIO, CLAVES NI DATOS DEL JUEGO.**  
-Los usuarios deben poseer y proporcionar su propia copia original del disco de PlayStation 3 en su edición europea (`BLES00758`).
+Los usuarios deben poseer y proporcionar su propia copia original del disco de PlayStation 3 (`BLES00758` PAL o `BLUS30356` NTSC-U).

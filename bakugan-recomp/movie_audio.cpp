@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <mutex>
 #include <string_view>
 #include <vector>
@@ -17,6 +18,8 @@
 using Microsoft::WRL::ComPtr;
 
 namespace {
+constexpr int64_t NO_PTS = (std::numeric_limits<int64_t>::min)();
+
 bool av_sync_debug()
 {
     static int enabled=-1;
@@ -56,7 +59,7 @@ struct MovieAudio::Impl {
     std::atomic<bool> output_open{false};
     std::atomic<bool> audio_started{false};
     std::atomic<bool> audio_finished{false};
-    std::atomic<int64_t> first_pts_100ns{-1};
+    std::atomic<int64_t> first_pts_100ns{NO_PTS};
     std::atomic<int64_t> start_delay_us{-1};
     double last_played_sec=0.0;
 
@@ -87,10 +90,10 @@ struct MovieAudio::Impl {
             if (SUCCEEDED(hr)) hr=reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM,nullptr,type.Get());
             if (SUCCEEDED(hr)) play(reader.Get());
             else fprintf(stderr,"[video-audio] no decodable audio: %08X\n",(unsigned)hr);
+            audio_finished.store(true,std::memory_order_release);
         }
         MFShutdown();
         CoUninitialize();
-        audio_finished.store(true,std::memory_order_release);
     }
 
     void play(IMFSourceReader* reader)
@@ -133,8 +136,6 @@ struct MovieAudio::Impl {
             }
             eof=(flags & MF_SOURCE_READERF_ENDOFSTREAM)!=0;
             if (!sample) continue;
-            if (first_pts_100ns.load(std::memory_order_relaxed)<0)
-                first_pts_100ns.store(sample_pts,std::memory_order_relaxed);
             ComPtr<IMFMediaBuffer> buffer;
             hr=sample->ConvertToContiguousBuffer(&buffer);
             if (FAILED(hr)) break;
@@ -148,10 +149,12 @@ struct MovieAudio::Impl {
             if (waveOutPrepareHeader(output,&b.header,sizeof b.header)!=MMSYSERR_NOERROR) break;
             b.prepared=true;
             if (waveOutWrite(output,&b.header,sizeof b.header)!=MMSYSERR_NOERROR) break;
-            audio_started.store(true,std::memory_order_release);
+            if (first_pts_100ns.load(std::memory_order_relaxed)==NO_PTS)
+                first_pts_100ns.store(sample_pts,std::memory_order_relaxed);
             const unsigned block_samples=length/fmt.nBlockAlign;
             samples+=block_samples;
             submitted_samples.fetch_add(block_samples,std::memory_order_relaxed);
+            audio_started.store(true,std::memory_order_release);
             if (start_delay_us.load(std::memory_order_relaxed)<0) {
                 const auto delay=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-start_tp).count();
                 start_delay_us.store(delay,std::memory_order_relaxed);
@@ -202,7 +205,7 @@ void MovieAudio::start(const std::wstring& path)
     impl_->output_open.store(false,std::memory_order_relaxed);
     impl_->audio_started.store(false,std::memory_order_relaxed);
     impl_->audio_finished.store(false,std::memory_order_relaxed);
-    impl_->first_pts_100ns.store(-1,std::memory_order_relaxed);
+    impl_->first_pts_100ns.store(NO_PTS,std::memory_order_relaxed);
     impl_->start_delay_us.store(-1,std::memory_order_relaxed);
     impl_->thread=std::thread([this,path]{ impl_->run(path); });
 }
@@ -217,6 +220,11 @@ void MovieAudio::stop()
     SetEvent(impl_->stopped);
     if (impl_->thread.joinable()) impl_->thread.join();
 }
+bool MovieAudio::finished() const
+{
+    return impl_->audio_finished.load(std::memory_order_acquire);
+}
+
 MovieAudio::SyncStats MovieAudio::sync_stats() const
 {
     SyncStats s{};
@@ -233,9 +241,9 @@ MovieAudio::SyncStats MovieAudio::sync_stats() const
     }
     s.submitted_sec=(double)impl_->submitted_samples.load(std::memory_order_relaxed)/48000.0;
     s.started_output=impl_->audio_started.load(std::memory_order_acquire);
-    s.finished=impl_->audio_finished.load(std::memory_order_acquire);
+    s.finished=finished();
     const int64_t pts=impl_->first_pts_100ns.load(std::memory_order_relaxed);
-    if (pts>=0) s.first_pts_ms=pts/10000.0;
+    if (pts!=NO_PTS) s.first_pts_100ns=pts;
     const int64_t delay=impl_->start_delay_us.load(std::memory_order_relaxed);
     if (delay>=0) s.start_delay_ms=delay/1000.0;
     return s;

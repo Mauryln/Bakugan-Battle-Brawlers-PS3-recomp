@@ -4,25 +4,27 @@
 #include <cstdint>
 #include <cstring>
 
+#include "port_region.h"
+
 namespace bakugan {
 
-constexpr uint32_t kStoreTerrorclawVa = 0x624B64u;
-constexpr uint32_t kStoreManionVa = 0x624B8Cu;
-constexpr uint32_t kStoreRavenoidVa = 0x624BA0u;
-constexpr uint32_t kStoreWariusVa = 0x624BB4u;
-constexpr uint32_t kStoreNagaSlotVa = 0x624C18u;
-constexpr uint32_t kModelManionRowVa = 0x5FE2A8u;
-constexpr uint32_t kNagaParamVa = 0x5FB2A0u;
-constexpr uint32_t kNagaModelRowVa = 0x5FE398u;
-constexpr uint32_t kNagaAudioPasVa = 0x603D0Au;
-constexpr uint32_t kUnlockRule3Va = 0x6810F4u;
-constexpr uint32_t kUnlockRule4Va = 0x681110u;
-constexpr uint32_t kUnlockRule6Va = 0x681148u;
-constexpr uint32_t kUnlockRule7Va = 0x681164u;
-constexpr uint32_t kUnlockPair3Va = 0x624C9Cu;
-constexpr uint32_t kUnlockPair4Va = 0x624CA4u;
-constexpr uint32_t kUnlockPair6Va = 0x624CB4u;
-constexpr uint32_t kUnlockPair7Va = 0x624CBCu;
+constexpr uint32_t kStoreTerrorclawVa = port_va(0x624B64u);
+constexpr uint32_t kStoreManionVa = port_va(0x624B8Cu);
+constexpr uint32_t kStoreRavenoidVa = port_va(0x624BA0u);
+constexpr uint32_t kStoreWariusVa = port_va(0x624BB4u);
+constexpr uint32_t kStoreNagaSlotVa = port_va(0x624C18u);
+constexpr uint32_t kModelManionRowVa = port_va(0x5FE2A8u);
+constexpr uint32_t kNagaParamVa = port_va(0x5FB2A0u);
+constexpr uint32_t kNagaModelRowVa = port_va(0x5FE398u);
+constexpr uint32_t kNagaAudioPasVa = port_va(0x603D0Au);
+constexpr uint32_t kUnlockRule3Va = port_va(0x6810F4u);
+constexpr uint32_t kUnlockRule4Va = port_va(0x681110u);
+constexpr uint32_t kUnlockRule6Va = port_va(0x681148u);
+constexpr uint32_t kUnlockRule7Va = port_va(0x681164u);
+constexpr uint32_t kUnlockPair3Va = port_va(0x624C9Cu);
+constexpr uint32_t kUnlockPair4Va = port_va(0x624CA4u);
+constexpr uint32_t kUnlockPair6Va = port_va(0x624CB4u);
+constexpr uint32_t kUnlockPair7Va = port_va(0x624CBCu);
 constexpr size_t kStorePatchMinVmSize = 0x681164u;
 constexpr size_t kNagaPatchMinVmSize = 0x681180u;
 

@@ -1,6 +1,8 @@
 #include "libs/input/cellPad.h"
 #include "include/ps3emu/host_input.h"
 #include "include/ps3emu/endian.h"
+#include "../../bakugan-recomp/gamepad_devices.h"
+#include "../../bakugan-recomp/input_context.h"
 #include "../../bakugan-recomp/input_model.h"
 #include <array>
 #include <chrono>
@@ -43,6 +45,210 @@ static int record_actuator(u32 port, u16 lo, u16 hi, void *) {
     act_logs[port].calls++;
     return 1;
 }
+
+static bool test_sdl_profiles() {
+    using namespace player;
+    Gamepads pads;
+    std::string error;
+    if (!pads.init(error)) {
+        std::fprintf(stderr, "SDL virtual controller initialization: %s\n", error.c_str());
+        return false;
+    }
+    std::array<SDL_JoystickID, 3> ids{};
+    auto attach = [&](int port, const char *name, SDL_GamepadType type, const char *mapping,
+                      Uint16 vendor = 0, Uint16 product = 0, const char *mapping_name = nullptr) -> Device * {
+        SDL_VirtualJoystickDesc desc{};
+        SDL_INIT_INTERFACE(&desc);
+        desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+        desc.nbuttons = 4;
+        desc.name = name;
+        desc.vendor_id = vendor;
+        desc.product_id = product;
+        const auto id = ids[port] = SDL_AttachVirtualJoystick(&desc);
+        if (!id) {
+            std::fprintf(stderr, "%s attach: %s\n", name, SDL_GetError());
+            return nullptr;
+        }
+        char guid[64];
+        SDL_GUIDToString(SDL_GetJoystickGUIDForID(id), guid, sizeof guid);
+        const std::string sdl_mapping = std::string(guid) + "," + (mapping_name ? mapping_name : name) + "," + mapping +
+            ",type:" + SDL_GetGamepadStringForType(type) + ",";
+        if (!SDL_SetGamepadMapping(id, sdl_mapping.c_str())) {
+            std::fprintf(stderr, "%s mapping: %s\n", name, SDL_GetError());
+            return nullptr;
+        }
+        snapshot_connected[port] = true;
+        pads.refresh();
+        for (size_t i = 0; i < pads.devices().size(); ++i) {
+            auto *device = pads.at(i);
+            if (device->id == id) {
+                if (device->type == type)
+                    return device;
+                std::fprintf(stderr, "%s type: got %d, expected %d\n", name, device->type, type);
+                return nullptr;
+            }
+        }
+        std::fprintf(stderr, "%s not found after refresh: %s\n", name, SDL_GetError());
+        return nullptr;
+    };
+
+    Config config = defaults();
+    config.button_prompts = L"xbox";
+    auto xbox = default_gamepad_bindings();
+    xbox[TRIANGLE] = {BindingKind::Button, SDL_GAMEPAD_BUTTON_EAST};
+    xbox[CIRCLE] = {};
+    config.gamepad_profiles[static_cast<int>(GamepadProfile::Xbox)] = xbox;
+    auto generic = default_gamepad_bindings();
+    generic[SQUARE] = {BindingKind::Button, SDL_GAMEPAD_BUTTON_SOUTH};
+    generic[CROSS] = {};
+    config.gamepad_profiles[static_cast<int>(GamepadProfile::Generic)] = generic;
+
+    auto check_button = [&](int port, int raw_button, SDL_GamepadButtonLabel label, u16 expected) {
+        auto *pad = pads.handle_by_id(ids[port]);
+        auto *stick = SDL_GetGamepadJoystick(pad);
+        for (int i = 0; i < 4; ++i)
+            if (!SDL_SetJoystickVirtualButton(stick, i, i == raw_button)) {
+                std::fprintf(stderr, "P%d virtual input: %s\n", port + 1, SDL_GetError());
+                return false;
+            }
+        SDL_UpdateGamepads();
+        std::array<float, ACTION_COUNT> values{};
+        for (const auto &device : pads.devices()) {
+            if (device.id == ids[port])
+                read_gamepad_actions(config, device, port, values);
+        }
+        if (label != SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN) {
+            bool physical_label_matches = false;
+            for (const auto face : face_buttons)
+                if (SDL_GetGamepadButton(pad, face) && SDL_GetGamepadButtonLabel(pad, face) == label)
+                    physical_label_matches = true;
+            if (!physical_label_matches) {
+                std::fprintf(stderr, "P%d raw button %d did not report SDL label %d\n", port + 1, raw_button, label);
+                return false;
+            }
+        }
+        SixaxisState sixaxis{};
+        MotionPulse pulse{};
+        const auto report = make_gamepad_report(values, config, false, {}, {}, 0.004f, 0, sixaxis, pulse);
+        snapshots[port].buttons = report.buttons;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (cellPadGetData(port, (CellPadData *)0x100) != CELL_OK) {
+            std::fprintf(stderr, "P%d cellPadGetData failed\n", port + 1);
+            return false;
+        }
+        const auto *data = (const CellPadData *)(guest.data() + 0x100);
+        constexpr u16 faces = CELL_PAD_CTRL_CROSS | CELL_PAD_CTRL_CIRCLE |
+                              CELL_PAD_CTRL_SQUARE | CELL_PAD_CTRL_TRIANGLE;
+        const u16 actual = (ps3_bswap16(data->button[CELL_PAD_BTN_OFFSET_DIGITAL2]) << 8) & faces;
+        if (actual != expected)
+            std::fprintf(stderr, "P%d raw button %d: got 0x%02x, expected 0x%02x\n",
+                         port + 1, raw_button, actual, expected);
+        return actual == expected;
+    };
+
+    snapshots = {};
+    snapshot_connected = {};
+    const bool initialized = cellPadInit(7) == CELL_OK;
+    const bool ok = initialized && [&] {
+        const auto *p1 = attach(0, "Virtual Xbox", SDL_GAMEPAD_TYPE_XBOXONE, "a:b0,b:b1,x:b2,y:b3");
+        if (!p1 || gamepad_profile_for_device(*p1) != GamepadProfile::Xbox)
+            return false;
+        const auto p1_style = prompt_style_for_gamepad_profile(gamepad_profile_for_device(*p1));
+        // Switch raw indices follow its printed labels A, B, X, Y. SDL maps by position.
+        const auto *p2 = attach(1, "Virtual Switch", SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO, "a:b1,b:b0,x:b3,y:b2");
+        if (!p2)
+            return false;
+        const auto styles = resolve_port_prompt_styles(
+            {p1_style, prompt_style_for_gamepad_profile(gamepad_profile_for_device(*p2))},
+            resolve_prompt_style(config.button_prompts, p1_style));
+        if (styles[0] != ButtonPromptStyle::Xbox || styles[1] != ButtonPromptStyle::Nintendo)
+            return false;
+        if (!check_button(0, 1, SDL_GAMEPAD_BUTTON_LABEL_B, CELL_PAD_CTRL_TRIANGLE) ||
+            !check_button(1, 0, SDL_GAMEPAD_BUTTON_LABEL_A, CELL_PAD_CTRL_CIRCLE) ||
+            !check_button(1, 1, SDL_GAMEPAD_BUTTON_LABEL_B, CELL_PAD_CTRL_CROSS) ||
+            !check_button(1, 2, SDL_GAMEPAD_BUTTON_LABEL_X, CELL_PAD_CTRL_TRIANGLE) ||
+            !check_button(1, 3, SDL_GAMEPAD_BUTTON_LABEL_Y, CELL_PAD_CTRL_SQUARE))
+            return false;
+        const auto *p3 = attach(2, "Virtual Generic USB", SDL_GAMEPAD_TYPE_STANDARD, "a:b0,b:b1,x:b2,y:b3");
+        return p3 && gamepad_profile_for_device(*p3) == GamepadProfile::Generic &&
+               check_button(2, 0, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, CELL_PAD_CTRL_SQUARE) &&
+               check_button(0, 0, SDL_GAMEPAD_BUTTON_LABEL_A, CELL_PAD_CTRL_CROSS) &&
+               check_button(1, 1, SDL_GAMEPAD_BUTTON_LABEL_B, CELL_PAD_CTRL_CROSS);
+    }();
+    auto detach = [&](int port) {
+        if (ids[port])
+            SDL_DetachVirtualJoystick(ids[port]);
+        ids[port] = 0;
+        snapshots[port] = {};
+        snapshot_connected[port] = false;
+    };
+    for (int port = 0; port < static_cast<int>(ids.size()); ++port)
+        detach(port);
+
+    config = defaults();
+    config.button_prompts = L"nintendo";
+    const bool switch_and_usb_ok = initialized && [&] {
+        const auto *p1 = attach(0, "Virtual Switch Pro", SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO, "a:b1,b:b0,x:b3,y:b2");
+        if (!p1 || gamepad_profile_for_device(*p1) != GamepadProfile::Nintendo)
+            return false;
+        const auto p1_style = prompt_style_for_gamepad_profile(gamepad_profile_for_device(*p1));
+        constexpr u16 expected[] = {CELL_PAD_CTRL_CROSS, CELL_PAD_CTRL_CIRCLE,
+                                    CELL_PAD_CTRL_SQUARE, CELL_PAD_CTRL_TRIANGLE};
+        const auto check_usb = [&](const Device *p2, const std::array<int, 4> &raw, GamepadProfile expected_profile,
+                                   ButtonPromptStyle expected_icons) {
+            if (!p2)
+                return false;
+            const auto profile = gamepad_profile_for_device(*p2);
+            if (profile != expected_profile) {
+                std::fprintf(stderr, "P2 %s profile: got %s, expected %s\n", p2->name.c_str(),
+                             gamepad_profile_name(profile), gamepad_profile_name(expected_profile));
+                return false;
+            }
+            const auto styles = resolve_port_prompt_styles(
+                {p1_style, prompt_style_for_gamepad_profile(profile)},
+                resolve_prompt_style(config.button_prompts, p1_style));
+            if (styles[0] != ButtonPromptStyle::Nintendo || styles[1] != expected_icons)
+                return false;
+            for (size_t i = 0; i < raw.size(); ++i)
+                if (!check_button(1, raw[i], SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, expected[i]))
+                    return false;
+            return check_button(0, 1, SDL_GAMEPAD_BUTTON_LABEL_B, CELL_PAD_CTRL_CROSS);
+        };
+        const auto *usb = attach(1, "Virtual Generic USB", SDL_GAMEPAD_TYPE_STANDARD, "a:b0,b:b1,x:b2,y:b3");
+        if (!check_usb(usb, {0, 1, 2, 3}, GamepadProfile::Generic, ButtonPromptStyle::Xbox))
+            return false;
+        detach(1);
+        // Stock SDL 3.4.20 HIDAPI map and a positional override for the same hardware.
+        for (const char *mapping : {"a:b0,b:b2,x:b1,y:b3", "a:b1,b:b0,x:b3,y:b2"}) {
+            const auto positional_mapping = std::string(mapping) + ",hint:!SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1";
+            const auto *powera = attach(1, "Core (Plus) Wired Controller", SDL_GAMEPAD_TYPE_GAMECUBE,
+                                       positional_mapping.c_str(), 0x20d6, 0xa711);
+            if (!check_usb(powera, {1, 0, 3, 2}, GamepadProfile::Nintendo, ButtonPromptStyle::Nintendo))
+                return false;
+            detach(1);
+        }
+        for (const auto &[name, alias] : {std::pair{"Virtual Wired Pad", "gAmEcUbE USB pad"},
+                                          std::pair{"Game Cube USB pad", "Virtual Wired Pad"},
+                                          std::pair{"USB GC Adapter", "Virtual Wired Pad"},
+                                          std::pair{"USB GC Controller", "Virtual Wired Pad"}}) {
+            const auto *gamecube = attach(1, name, SDL_GAMEPAD_TYPE_STANDARD, "a:b0,b:b1,x:b2,y:b3", 0, 0, alias);
+            if (!check_usb(gamecube, {0, 1, 2, 3}, GamepadProfile::Nintendo, ButtonPromptStyle::Nintendo))
+                return false;
+            detach(1);
+        }
+        return true;
+    }();
+    if (initialized)
+        cellPadEnd();
+    for (int port = 0; port < static_cast<int>(ids.size()); ++port)
+        detach(port);
+    pads.close(true);
+    std::printf("SDL Xbox / Switch A B X Y / Generic USB to cellPad: %s\n", ok ? "PASS" : "FAIL");
+    std::printf("SDL Switch Pro / Generic USB and GameCube profiles and four distinct face bits: %s\n",
+                switch_and_usb_ok ? "PASS" : "FAIL");
+    return ok && switch_and_usb_ok;
+}
+
 int main() {
     for (auto key : {"PAD_RECORD", "PAD_REPLAY", "PAD_FILE", "PAD_AUTOPRESS", "PAD_SCRIPT", "PAD_STICK",
                      "PAD_SWEEP", "YDKJ_INJECT_PAD"})
@@ -283,5 +489,5 @@ int main() {
     ok = ok && set_act(0, 1, 1) == (s32)CELL_PAD_ERROR_NOT_OPENED;
     std::printf("cellPad multi-port provider / GetInfo / GetData / Sixaxis / Actuator: %s\n",
                 ok ? "PASS" : "FAIL");
-    return ok ? 0 : 3;
+    return test_sdl_profiles() && ok ? 0 : 3;
 }

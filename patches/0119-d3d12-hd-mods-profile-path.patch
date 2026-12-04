@@ -1,0 +1,31 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -5507,6 +5507,27 @@
+     const char* env_dir = getenv("BAKUGAN_HD_TEXTURES_DIR");
+     if (env_dir && *env_dir && ui_dir_exists(env_dir)) {
+         snprintf(out, cap, "%s", env_dir);
+         return 1;
+     }
++    /* The game's own profile folder: %LOCALAPPDATA%\BakuganRecomp, or
++     * RECOMPLAUNCHER_DATA under RecompLauncher. Mods live in mods\hd_textures
++     * so a pack sits beside saves and settings and survives reinstalls. */
++    char data_root[1024];
++    const char* rl_data = getenv("RECOMPLAUNCHER_DATA");
++    if (rl_data && *rl_data) {
++        DWORD n = GetEnvironmentVariableA("RECOMPLAUNCHER_DATA", data_root, (DWORD)sizeof data_root);
++        if (n > 0 && n < sizeof data_root) {
++            snprintf(out, cap, "%s\\mods\\hd_textures", data_root);
++            if (ui_dir_exists(out)) return 1;
++            /* Pre-1.5.2 RecompLauncher installs kept the pack in {data}. */
++            snprintf(out, cap, "%s\\hd_textures", data_root);
++            if (ui_dir_exists(out)) return 1;
++        }
++    } else {
++        DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", data_root, (DWORD)sizeof data_root);
++        if (n > 0 && n < sizeof data_root) {
++            snprintf(out, cap, "%s\\BakuganRecomp\\mods\\hd_textures", data_root);
++            if (ui_dir_exists(out)) return 1;
++        }
++    }
+     char exe_dir[MAX_PATH];

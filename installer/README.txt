@@ -1,7 +1,7 @@
-Bakugan: Battle Brawlers (BLES00758) - Port nativo para Windows x64
+Bakugan: Battle Brawlers (BLES00758 / BLUS30356) - Port nativo para Windows x64
 ====================================================================
 
-Versión 1.5.1.1 - Windows x64
+Versión 1.5.2 - Windows x64
 
 QUÉ ES
 ------
@@ -12,7 +12,7 @@ x64 con runtime HLE sobre D3D12, WASAPI y SDL3. El juego en ejecución corre
 REQUISITOS
 ----------
 - Windows 10/11 x64 con Direct3D 12.
-- Tu propia ISO o carpeta extraída del juego (BLES00758). Es un título sólo en disco.
+- Tu propia ISO o carpeta extraída del juego (BLES00758 o BLUS30356). Es un título sólo en disco.
 - ~2 GB libres para los datos del juego y ~100 MB para el instalador.
 
 INSTALACIÓN
@@ -65,6 +65,12 @@ partidas se conservan.
 
 ESTADO Y LÍMITES
 ----------------
+- Pack HD opcional (escenarios, HUD y efectos) en el repositorio de mods
+  https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods. Se instala desde
+  RecompLauncher (casilla del setup) o con el botón "Instalar" de
+  BakuganLauncher.exe (descarga en %LOCALAPPDATA%\BakuganRecomp\mods), y se
+  activa o apaga con la casilla "Texturas HD"; no se incluye en la release del
+  port.
 - Se corrigió el oscurecimiento de los Bakugan en la pantalla de duelo.
 - El cursor se mueve libremente al usar el mouse para Sixaxis.
 - Se corrigió el retrato del jugador en Modo Historia en la primera sesión

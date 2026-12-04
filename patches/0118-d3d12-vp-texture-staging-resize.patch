@@ -1,0 +1,56 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -222,6 +222,10 @@
+ typedef struct {
+     ID3D12Resource* res;
+     ID3D12Resource* up[FRAME_COUNT];
++    u64 up_bytes[FRAME_COUNT]; /* capacity of up[]; a reused slot can need a
++                                * LARGER texture (guest DXT1 -> pack BC7), and
++                                * copying into an undersized staging buffer
++                                * corrupts texels (black dots) */
+     u64 res_id;         /* unique generation id for SRV dirty check */
+     u32 off, w, h, fmt, mips, pitch; /* current resource shape and guest format */
+     u32 res_w, res_h;   /* the RESOURCE's dimensions: an HD pack uploads a
+@@ -6212,6 +6216,7 @@
+                 ps3_gp_end(PS3_GP_TEX, tex_start);
+                 return -1;
+             }
++            t->up_bytes[p] = 0;
+         }
+         t->res_id = 0;
+     }
+@@ -6230,6 +6235,17 @@
+         /* Charged only when the larger resource is actually created; a slot
+          * that re-uploads its own HD image costs nothing new. */
+         if (hd_active) s_hd_tex_budget_used += hd_tex.bytes;
++    }
++    /* A reused slot can need a bigger staging buffer than the texture it held
++     * before (guest DXT1 -> pack BC7 doubles the bytes at the same size).
++     * Copying into the old buffer overruns it and the copyback reads garbage
++     * texels, which showed as black dots on cards, clothes and models. */
++    if (*up && t->up_bytes[s_d3d.vp_parity] < upload_bytes) {
++        if (!retire_frame_resources(NULL, up)) {
++            ps3_gp_end(PS3_GP_TEX, tex_start);
++            return -1;
++        }
++        t->up_bytes[s_d3d.vp_parity] = 0;
+     }
+     if (!*up) {
+         D3D12_HEAP_PROPERTIES hu = {0}; hu.Type = D3D12_HEAP_TYPE_UPLOAD;
+@@ -6244,6 +6260,7 @@
+         s_d3d.device->lpVtbl->CreateCommittedResource(
+             s_d3d.device, &hu, D3D12_HEAP_FLAG_NONE, &bd,
+             D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &IID_ID3D12Resource, (void**)up);
++        if (*up) t->up_bytes[s_d3d.vp_parity] = upload_bytes;
+     }
+ 
+     void* mapped = NULL; D3D12_RANGE nr = {0,0};
+@@ -6251,6 +6268,7 @@
+         if (fresh) {
+             t->res->lpVtbl->Release(t->res); t->res = NULL; t->res_id = 0;
+             if (*up) { (*up)->lpVtbl->Release(*up); *up = NULL; }
++            t->up_bytes[s_d3d.vp_parity] = 0;
+             if (had_res) vp_tex_ht_rebuild();
+         }
+         ps3_gp_end(PS3_GP_TEX, tex_start);

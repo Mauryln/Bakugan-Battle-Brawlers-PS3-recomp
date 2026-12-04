@@ -1,0 +1,207 @@
+"""Bake the HD texture pack from the user's own dump.
+
+Input: a selection file (hash, scale, note) and a dump manifest with the PNGs the
+game wrote (BAKUGAN_DUMP_TEX=1). Output: BC7 DDS files keyed by content hash,
+ready for bakugan-recomp/assets/hd_textures.
+
+The pack is derivative of the game's assets: it is generated locally and never
+distributed. Only this tool and the selection list are shared.
+
+Per row:
+  scale 1            -> BC7 at the original size (no AI)
+  note 'lanczos...'  -> Lanczos 2x (cards/text/masks; no AI redraw)
+  otherwise          -> Real-ESRGAN 2x
+Transparent texels get their colour dilated before scaling so filtering never
+mixes black into the edge; binary alpha is rescaled nearest and re-binarised.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+DEFAULT_LIST = Path("tools/hd_pack_final.tsv")
+DEFAULT_MANIFEST = Path("diagnostics/hd_dump/manifest-union.tsv")
+DILATE_ITERS = 40
+
+
+def find_texconv() -> Path:
+    local = Path(os.environ["LOCALAPPDATA"]) / "Microsoft" / "WinGet" / "Links" / "texconv.exe"
+    if local.is_file():
+        return local
+    found = shutil.which("texconv")
+    if found:
+        return Path(found)
+    raise SystemExit("texconv.exe not found (winget install Microsoft.DirectXTex.Texconv)")
+
+
+def find_realesrgan(explicit: str | None) -> Path | None:
+    if explicit:
+        return Path(explicit)
+    for base in (Path(os.environ.get("TEMP", ".")) / "opencode" / "hd-tools" / "realesrgan",
+                 Path("tools/bin")):
+        exe = base / "realesrgan-ncnn-vulkan.exe"
+        if exe.is_file():
+            return exe
+    return None
+
+
+def dilate(rgb: np.ndarray, alpha: np.ndarray, iters: int = DILATE_ITERS) -> np.ndarray:
+    """Fill a==0 texels with the nearest known colour (iterative 3x3)."""
+    known = alpha > 0
+    if known.all():
+        return rgb
+    out = rgb.copy()
+    for _ in range(iters):
+        missing = ~known
+        if not missing.any():
+            break
+        acc = np.zeros_like(out)
+        cnt = np.zeros(alpha.shape, np.float32)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dy == 0 and dx == 0:
+                    continue
+                k = np.roll(np.roll(known, dy, 0), dx, 1)
+                v = np.roll(np.roll(out, dy, 0), dx, 1)
+                acc += np.where(k[..., None], v, 0.0)
+                cnt += k
+        fill = (cnt > 0) & missing
+        out[fill] = acc[fill] / cnt[fill][..., None]
+        known = known | fill
+    return out
+
+
+def scale_image(src: Path, dst: Path, factor: int, use_ai: np.ndarray | None = None) -> None:
+    im = Image.open(src).convert("RGBA")
+    rgba = np.asarray(im, dtype=np.float32)
+    alpha = rgba[..., 3]
+    binary = bool(np.isin(alpha, (0, 255)).all())
+    rgb = dilate(rgba[..., :3], alpha)
+    size = (im.width * factor, im.height * factor)
+    if factor == 1:
+        out = Image.fromarray(rgb.astype(np.uint8), "RGB").convert("RGBA")
+        out.putalpha(Image.fromarray(alpha.astype(np.uint8), "L"))
+    else:
+        base = Image.fromarray(rgb.astype(np.uint8), "RGB")
+        if use_ai is not None:
+            base = Image.fromarray(use_ai, "RGB")
+        out = base.resize(size, Image.LANCZOS).convert("RGBA")
+        a = Image.fromarray(alpha.astype(np.uint8), "L").resize(size,
+                Image.NEAREST if binary else Image.LANCZOS)
+        out.putalpha(a)
+    out.save(dst)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--list", type=Path, default=DEFAULT_LIST)
+    ap.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
+    ap.add_argument("--work", type=Path, default=Path("build/hd_bake"))
+    ap.add_argument("--install", type=Path, default=None,
+                    help="copy the DDS into this folder (e.g. bakugan-recomp/assets/hd_textures)")
+    ap.add_argument("--realesrgan", default=None, help="path to realesrgan-ncnn-vulkan.exe")
+    ap.add_argument("--skip-ai", action="store_true", help="Lanczos for everything (no GPU)")
+    args = ap.parse_args()
+
+    texconv = find_texconv()
+    rg = None if args.skip_ai else find_realesrgan(args.realesrgan)
+    if not args.skip_ai and rg is None:
+        raise SystemExit("realesrgan-ncnn-vulkan not found; pass --realesrgan or --skip-ai")
+
+    man = {r["hash"]: r for r in csv.DictReader(args.manifest.open(encoding="utf-8"), delimiter="\t")}
+    rows = list(csv.DictReader(args.list.open(encoding="utf-8"), delimiter="\t"))
+    if not rows:
+        raise SystemExit(f"{args.list} is empty")
+
+    one_x = args.work / "1x"
+    two_x = args.work / "2x"
+    ai_in = args.work / "ai_in"
+    ai_out = args.work / "ai_out"
+    dds = args.work / "dds"
+    for d in (one_x, two_x, ai_in, ai_out, dds):
+        shutil.rmtree(d, ignore_errors=True)
+        d.mkdir(parents=True)
+
+    ai_rows = []
+    for r in rows:
+        m = man.get(r["hash"])
+        if not m or not Path(m["png"]).is_file():
+            print(f"skip {r['hash']}: no dump PNG (re-run the tour with BAKUGAN_DUMP_TEX=1)")
+            continue
+        src = Path(m["png"])
+        scale = int(r["scale"])
+        if scale == 1:
+            scale_image(src, one_x / src.name, 1)
+        elif r["note"].startswith("lanczos"):
+            scale_image(src, two_x / src.name, 2)
+        elif args.skip_ai:
+            scale_image(src, two_x / src.name, 2)
+        else:
+            ai_rows.append((r, m, src))
+            scale_image(src, ai_in / src.name, 1)  # dilated RGB, upscaled below
+
+    if ai_rows:
+        cmd = [str(rg), "-i", str(ai_in), "-o", str(ai_out), "-n", "realesr-animevideov3",
+               "-s", "2", "-f", "png", "-t", "64"]
+        print("running", " ".join(cmd), flush=True)
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            print(res.stdout[-1500:])
+            print(res.stderr[-1500:])
+            return 1
+        for r, m, src in ai_rows:
+            raw = ai_out / src.name
+            if not raw.is_file():
+                print(f"missing AI output for {src.name}")
+                continue
+            up = np.asarray(Image.open(raw).convert("RGB"))
+            if up.shape[1] != int(m["w"]) * 2 or up.shape[0] != int(m["h"]) * 2:
+                print(f"AI size mismatch {src.name}")
+                continue
+            scale_image(src, two_x / src.name, 2, use_ai=up)
+
+    # Validate every output against the selection before compressing.
+    bad = 0
+    for r in rows:
+        m = man.get(r["hash"])
+        if not m:
+            continue
+        src = Path(m["png"])
+        dst = (one_x if int(r["scale"]) == 1 else two_x) / src.name
+        if not dst.is_file():
+            continue
+        want = (int(m["w"]) * int(r["scale"]), int(m["h"]) * int(r["scale"]))
+        if Image.open(dst).size != want:
+            print(f"FAIL size {src.name}")
+            bad += 1
+    if bad:
+        raise SystemExit(f"{bad} asset(s) with bad dimensions; not compressing")
+
+    for folder in (one_x, two_x):
+        if any(folder.glob("*.png")):
+            subprocess.run([str(texconv), "-f", "BC7_UNORM", "-m", "0", "-y",
+                            "-o", str(dds)] + [str(p) for p in folder.glob("*.png")],
+                           check=True, capture_output=True)
+
+    produced = sorted(dds.glob("*.dds"))
+    print(f"{len(produced)} DDS in {dds}")
+    if args.install:
+        args.install.mkdir(parents=True, exist_ok=True)
+        for p in produced:
+            shutil.copy2(p, args.install / p.name)
+        print(f"installed into {args.install}")
+    total = sum(p.stat().st_size for p in produced)
+    print(f"pack size {total / 1048576:.1f} MB")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

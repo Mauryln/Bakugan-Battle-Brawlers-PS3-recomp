@@ -168,6 +168,13 @@ constexpr int kMaxPlayerPorts = 4;
 
 using PortPromptStyles = std::array<std::optional<ButtonPromptStyle>, kMaxPlayerPorts>;
 
+inline PortPromptStyles resolve_port_prompt_styles(PortPromptStyles detected,
+                                                   std::optional<ButtonPromptStyle> player_one_override) {
+    if (player_one_override)
+        detected[0] = player_one_override;
+    return detected;
+}
+
 // Guest battle and pause tasks update these observations under the input bridge lock.
 class ButtonPromptTurn {
 public:

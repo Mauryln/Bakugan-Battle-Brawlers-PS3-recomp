@@ -16,6 +16,9 @@ title_id   = "BLES00758"
 region     = "Europe (En,Fr,De,Es,It,Nl,Sv)"
 app_ver    = "01.00"
 category   = "DG"
+# NTSC-U variant: BLUS30356 (En,Fr) is the same build with a -0x70 layout
+# delta. Build it with -DBAKUGAN_REGION=US -DRECOMP_DIR=recompiled-us; see
+# docs/NTSCU_BLUS30356.md.
 # 195 firmware imports across 14 libraries, 98% NIDs resolved by the toolkit.
 # 12,834 OPD functions, 2 PT_LOAD segments (0x10000 .. 0x6da480).
 

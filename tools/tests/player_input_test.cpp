@@ -40,7 +40,8 @@ int main() {
     CHECK(has_input_overrides(c));
     c.button_prompts = L"auto";
     CHECK(!has_input_overrides(c));
-    CHECK(c.gamepad[CROSS].kind == BindingKind::Button && c.gamepad[CROSS].code == SDL_GAMEPAD_BUTTON_SOUTH);
+    const Binding south{BindingKind::Button, SDL_GAMEPAD_BUTTON_SOUTH};
+    CHECK(gamepad_bindings(c, GamepadProfile::Xbox)[CROSS] == south);
     Binding b;
     CHECK(!parse_binding(L"key:999", b));
     CHECK(!parse_binding(L"axis+:6", b));
@@ -58,7 +59,9 @@ int main() {
     c.aniso = 4;
     c.deadzone = 0.22f;
     c.keyboard[CROSS] = {BindingKind::Key, 'B'};
-    c.gamepad[CROSS] = {BindingKind::Button, SDL_GAMEPAD_BUTTON_WEST};
+    auto xbox_bindings = default_gamepad_bindings();
+    xbox_bindings[CROSS] = {BindingKind::Button, SDL_GAMEPAD_BUTTON_WEST};
+    c.gamepad_profiles[static_cast<int>(GamepadProfile::Xbox)] = xbox_bindings;
     c.device_guid = "test-guid";
     c.device_serial = "serial";
     c.motion = MotionMode::RightStick;
@@ -87,7 +90,11 @@ int main() {
     CHECK(load(loaded, path.wstring(), &error) && loaded.frame_gen == L"off");
     CHECK(WritePrivateProfileStringW(L"Graphics", L"frame_gen", L"invalid", path.c_str()));
     CHECK(std::abs(loaded.deadzone - c.deadzone) < 0.001f && loaded.motion == c.motion);
-    CHECK(loaded.keyboard[CROSS].code == 'B' && loaded.gamepad[CROSS].code == SDL_GAMEPAD_BUTTON_WEST);
+    CHECK(loaded.keyboard[CROSS].code == 'B' && gamepad_bindings(loaded, GamepadProfile::Xbox) == xbox_bindings);
+    for (const auto &profile : loaded.gamepad_profiles)
+        CHECK(profile.has_value());
+    CHECK(gamepad_bindings(loaded, GamepadProfile::Nintendo)[CROSS] == south);
+    CHECK(gamepad_bindings(loaded, GamepadProfile::Generic)[CROSS] == south);
     CHECK(loaded.device_guid == c.device_guid && loaded.device_serial == c.device_serial);
     CHECK(WritePrivateProfileStringW(L"Graphics", L"Sharpness", L"nan", path.c_str()));
     CHECK(WritePrivateProfileStringW(L"Graphics", L"Output", L"nonsense", path.c_str()));
@@ -98,62 +105,62 @@ int main() {
     CHECK(loaded.frame_gen == L"off");
     CHECK(loaded.keyboard[CROSS].code == 'X');
 
-    // Migrate only the legacy keyboard section and keep later customizations.
-    const auto legacy_keys_path = std::filesystem::temp_directory_path() / L"bakugan-legacy-keymap-test.ini";
-    std::filesystem::remove(legacy_keys_path);
-    const Config default_keys = defaults();
-    const auto previous = std::to_wstring(L1);
-    const auto next = std::to_wstring(R1);
-    const auto cross = std::to_wstring(CROSS);
-    for (const wchar_t *version : {static_cast<const wchar_t *>(nullptr), L"1"}) {
-        std::filesystem::remove(legacy_keys_path);
+    // The v1.5.2 reset replaces all old settings and stamps the complete new file.
+    const auto upgrade_path = std::filesystem::temp_directory_path() / L"bakugan-player-upgrade-test.ini";
+    const Config clean = defaults();
+    for (const char *old_marker : {"", "keymap_version=1\n", "keymap_version=2\n"}) {
+        std::filesystem::remove(upgrade_path);
         {
-            std::ofstream ini(legacy_keys_path);
-            ini << "[Player]\nLanguage=es\n"
-                   "[Graphics]\nOutput=1440p\nWindow=fullscreen\nFSR=fsr1\n"
-                   "[Input]\nPcControls=1\nSixaxisProfile=0\nDeadzone=0.200\n"
-                   "[User]\nExtra=keep\n"
-                   "[Gamepad]\n14=button:" << SDL_GAMEPAD_BUTTON_WEST << "\n";
+            std::ofstream ini(upgrade_path);
+            ini << "[Player]\nVersion=1\nLanguage=es\n"
+                   "[Graphics]\nOutput=1440p\nWindow=fullscreen\nFSR=fsr1\nHDTextures=0\n"
+                   "[Input]\nPcControls=1\nDeadzone=0.200\nbutton_prompts=nintendo\n"
+                   "[User]\nExtra=discard\n"
+                   "[Gamepad]\n14=button:2\n[Gamepad.Nintendo]\n14=button:3\n"
+                   "[Keyboard]\n14=key:66\n"
+                << old_marker;
         }
-        if (version)
-            CHECK(WritePrivateProfileStringW(L"Keyboard", L"keymap_version", version, legacy_keys_path.c_str()));
-        CHECK(WritePrivateProfileStringW(L"Keyboard", previous.c_str(), L"key:50", legacy_keys_path.c_str()));
-        CHECK(WritePrivateProfileStringW(L"Keyboard", next.c_str(), L"key:49", legacy_keys_path.c_str()));
-        CHECK(WritePrivateProfileStringW(L"Keyboard", cross.c_str(), L"key:49", legacy_keys_path.c_str()));
         Config migrated;
-        CHECK(load(migrated, legacy_keys_path.wstring(), &error));
+        CHECK(load(migrated, upgrade_path.wstring(), &error));
         CHECK(migrated.keymap_version == KEYMAP_VERSION);
-        CHECK(GetPrivateProfileIntW(L"Keyboard", L"keymap_version", 0, legacy_keys_path.c_str()) == KEYMAP_VERSION);
-        std::array<bool, 256> assigned{};
-        for (int i = 0; i < ACTION_COUNT; ++i) {
-            const Binding binding = migrated.keyboard[i];
-            CHECK(binding.kind == default_keys.keyboard[i].kind && binding.code == default_keys.keyboard[i].code);
-            CHECK(binding.kind == BindingKind::Key && binding.code >= 0 && binding.code < 256);
-            CHECK(!assigned.at(binding.code));
-            assigned.at(binding.code) = true;
-        }
-        CHECK(migrated.keyboard[L1].code == '1' && migrated.keyboard[R1].code == '2');
+        CHECK(GetPrivateProfileIntW(L"Keyboard", L"keymap_version", 0, upgrade_path.c_str()) == KEYMAP_VERSION);
+        CHECK(migrated.keyboard == clean.keyboard);
+        CHECK(migrated.language == clean.language && migrated.output == clean.output &&
+              migrated.display_mode == clean.display_mode && migrated.fsr == clean.fsr &&
+              migrated.hd_textures == clean.hd_textures);
+        CHECK(!migrated.pc_controls && migrated.deadzone == clean.deadzone &&
+              migrated.button_prompts == clean.button_prompts && !migrated.legacy_gamepad);
+        for (const auto &profile : migrated.gamepad_profiles)
+            CHECK(profile && *profile == default_gamepad_bindings());
         wchar_t value[16];
-        CHECK(GetPrivateProfileStringW(L"Keyboard", cross.c_str(), L"", value, 16, legacy_keys_path.c_str()) &&
-              std::wstring(value) == L"key:88");
-        CHECK(migrated.gamepad[CROSS].code == SDL_GAMEPAD_BUTTON_WEST);
-        CHECK(migrated.language == L"es" && migrated.output == L"1440p" &&
-              migrated.display_mode == L"fullscreen" && migrated.fsr == L"fsr1");
-        CHECK(migrated.pc_controls && migrated.sixaxis_profile == SixaxisProfile::Smooth &&
-              std::abs(migrated.deadzone - 0.20f) < 0.001f);
-        CHECK(GetPrivateProfileStringW(L"Input", L"Deadzone", L"", value, 16, legacy_keys_path.c_str()) &&
-              std::wstring(value) == L"0.200");
-        CHECK(GetPrivateProfileStringW(L"User", L"Extra", L"", value, 16, legacy_keys_path.c_str()) &&
-              std::wstring(value) == L"keep");
-        CHECK(WritePrivateProfileStringW(L"Keyboard", cross.c_str(), L"key:66", legacy_keys_path.c_str()));
-        CHECK(load(migrated, legacy_keys_path.wstring(), &error) && migrated.keyboard[CROSS].code == 'B');
+        CHECK(!GetPrivateProfileStringW(L"User", L"Extra", L"", value, 16, upgrade_path.c_str()));
+        CHECK(!GetPrivateProfileStringW(L"Gamepad", L"14", L"", value, 16, upgrade_path.c_str()));
     }
-    std::filesystem::remove(legacy_keys_path);
+
+    // A later launch must keep user changes, including a future compatible version number.
+    for (const wchar_t *marker : {L"3", L"4"}) {
+        CHECK(WritePrivateProfileStringW(L"Keyboard", L"keymap_version", marker, upgrade_path.c_str()));
+        CHECK(WritePrivateProfileStringW(L"Graphics", L"Output", L"1440p", upgrade_path.c_str()));
+        CHECK(WritePrivateProfileStringW(L"Keyboard", L"14", L"key:66", upgrade_path.c_str()));
+        CHECK(WritePrivateProfileStringW(L"Gamepad.Nintendo", L"14", L"button:3", upgrade_path.c_str()));
+        CHECK(WritePrivateProfileStringW(L"User", L"Extra", L"keep", upgrade_path.c_str()));
+        Config customized;
+        CHECK(load(customized, upgrade_path.wstring(), &error));
+        CHECK(customized.keymap_version == wcstol(marker, nullptr, 10));
+        CHECK(customized.output == L"1440p" && customized.keyboard[CROSS].code == 'B');
+        CHECK(gamepad_bindings(customized, GamepadProfile::Nintendo)[CROSS].code == SDL_GAMEPAD_BUTTON_NORTH);
+        CHECK(gamepad_bindings(customized, GamepadProfile::Xbox)[CROSS] == south);
+        wchar_t value[16];
+        CHECK(GetPrivateProfileStringW(L"User", L"Extra", L"", value, 16, upgrade_path.c_str()) &&
+              std::wstring(value) == L"keep");
+    }
+    std::filesystem::remove(upgrade_path);
 
     // Aliases for aa_mode, fsr_sharpness, and anisotropic in player.ini
     auto alias_path = std::filesystem::temp_directory_path() / L"bakugan-gfx-alias-test.ini";
     std::filesystem::remove(alias_path);
     CHECK(WritePrivateProfileStringW(L"Player", L"Version", L"1", alias_path.c_str()));
+    CHECK(WritePrivateProfileStringW(L"Keyboard", L"keymap_version", L"3", alias_path.c_str()));
     CHECK(WritePrivateProfileStringW(L"Graphics", L"aa_mode", L"off", alias_path.c_str()));
     CHECK(WritePrivateProfileStringW(L"Graphics", L"fsr_sharpness", L"high", alias_path.c_str()));
     CHECK(WritePrivateProfileStringW(L"Graphics", L"anisotropic", L"off", alias_path.c_str()));
@@ -260,18 +267,26 @@ int main() {
         CHECK(std::string(prompt_style_name(ButtonPromptStyle::Nintendo)) == "nintendo");
         CHECK(std::string(prompt_style_name(ButtonPromptStyle::KeyboardMouse)) == "keyboard_mouse");
 
-        CHECK(prompt_style_from_gamepad_type(SDL_GAMEPAD_TYPE_XBOX360) == ButtonPromptStyle::Xbox);
-        CHECK(prompt_style_from_gamepad_type(SDL_GAMEPAD_TYPE_XBOXONE) == ButtonPromptStyle::Xbox);
-        CHECK(prompt_style_from_gamepad_type(SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO) == ButtonPromptStyle::Nintendo);
-        CHECK(prompt_style_from_gamepad_type(SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT) == ButtonPromptStyle::Nintendo);
-        CHECK(prompt_style_from_gamepad_type(SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT) == ButtonPromptStyle::Nintendo);
-        CHECK(prompt_style_from_gamepad_type(SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR) == ButtonPromptStyle::Nintendo);
-        CHECK(prompt_style_from_gamepad_type(SDL_GAMEPAD_TYPE_GAMECUBE) == ButtonPromptStyle::Nintendo);
-        CHECK(prompt_style_from_gamepad_type(SDL_GAMEPAD_TYPE_PS3) == ButtonPromptStyle::PlayStation);
-        CHECK(prompt_style_from_gamepad_type(SDL_GAMEPAD_TYPE_PS4) == ButtonPromptStyle::PlayStation);
-        CHECK(prompt_style_from_gamepad_type(SDL_GAMEPAD_TYPE_PS5) == ButtonPromptStyle::PlayStation);
-        CHECK(prompt_style_from_gamepad_type(SDL_GAMEPAD_TYPE_STANDARD) == ButtonPromptStyle::PlayStation);
-        CHECK(prompt_style_from_gamepad_type(SDL_GAMEPAD_TYPE_UNKNOWN) == ButtonPromptStyle::PlayStation);
+        const auto style_for_type = [](SDL_GamepadType type) {
+            return prompt_style_for_gamepad_profile(gamepad_profile_from_type(type));
+        };
+        CHECK(style_for_type(SDL_GAMEPAD_TYPE_XBOX360) == ButtonPromptStyle::Xbox);
+        CHECK(style_for_type(SDL_GAMEPAD_TYPE_XBOXONE) == ButtonPromptStyle::Xbox);
+        CHECK(style_for_type(SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO) == ButtonPromptStyle::Nintendo);
+        CHECK(style_for_type(SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT) == ButtonPromptStyle::Nintendo);
+        CHECK(style_for_type(SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT) == ButtonPromptStyle::Nintendo);
+        CHECK(style_for_type(SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR) == ButtonPromptStyle::Nintendo);
+        CHECK(style_for_type(SDL_GAMEPAD_TYPE_GAMECUBE) == ButtonPromptStyle::Nintendo);
+        CHECK(style_for_type(SDL_GAMEPAD_TYPE_PS3) == ButtonPromptStyle::PlayStation);
+        CHECK(style_for_type(SDL_GAMEPAD_TYPE_PS4) == ButtonPromptStyle::PlayStation);
+        CHECK(style_for_type(SDL_GAMEPAD_TYPE_PS5) == ButtonPromptStyle::PlayStation);
+        CHECK(style_for_type(SDL_GAMEPAD_TYPE_STANDARD) == ButtonPromptStyle::Xbox);
+        CHECK(style_for_type(SDL_GAMEPAD_TYPE_UNKNOWN) == ButtonPromptStyle::Xbox);
+        CHECK(gamepad_profile_from_type(SDL_GAMEPAD_TYPE_PS5) == GamepadProfile::PlayStation);
+        CHECK(gamepad_profile_from_type(SDL_GAMEPAD_TYPE_XBOXONE) == GamepadProfile::Xbox);
+        CHECK(gamepad_profile_from_type(SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO) == GamepadProfile::Nintendo);
+        CHECK(gamepad_profile_from_type(SDL_GAMEPAD_TYPE_STANDARD) == GamepadProfile::Generic);
+        CHECK(gamepad_profile_from_type(SDL_GAMEPAD_TYPE_UNKNOWN) == GamepadProfile::Generic);
 
         std::filesystem::remove(prompt_ini);
         SetEnvironmentVariableW(L"PS3_BUTTON_PROMPTS", nullptr);
@@ -419,6 +434,7 @@ int main() {
     auto legacy_path = std::filesystem::temp_directory_path() / L"bakugan-legacy-test.ini";
     std::filesystem::remove(legacy_path);
     CHECK(WritePrivateProfileStringW(L"Player", L"Version", L"1", legacy_path.c_str()));
+    CHECK(WritePrivateProfileStringW(L"Keyboard", L"keymap_version", L"3", legacy_path.c_str()));
     CHECK(WritePrivateProfileStringW(L"Input", L"Deadzone", L"0.22", legacy_path.c_str()));
     Config legacy_cfg;
     CHECK(load(legacy_cfg, legacy_path.wstring(), &error));
@@ -1640,6 +1656,61 @@ int main() {
         const auto single_human = turn.duel_styles(56, styles, false);
         CHECK(single_human && (*single_human)[0] == Style::KeyboardMouse &&
               (*single_human)[1] == Style::KeyboardMouse);
+
+        const PortPromptStyles detected{Style::Xbox, Style::Nintendo, Style::PlayStation, Style::Nintendo};
+        CHECK(resolve_port_prompt_styles(detected, std::nullopt) == detected);
+        for (const auto manual : {Style::Xbox, Style::PlayStation, Style::Nintendo}) {
+            const auto resolved = resolve_port_prompt_styles(detected, manual);
+            CHECK(resolved[0] == manual && resolved[1] == Style::Nintendo &&
+                  resolved[2] == Style::PlayStation && resolved[3] == Style::Nintendo);
+            turn.update_battle_port(1, 60);
+            CHECK(turn.detected_style(60, resolved, false) == Style::Nintendo);
+            CHECK(turn.detected_style(60, resolved, true) == manual);
+            turn.update_duel_ports(0, 1, 60);
+            const auto mixed = turn.duel_styles(60, resolved, false);
+            CHECK(mixed && (*mixed)[0] == manual && (*mixed)[1] == Style::Nintendo);
+        }
+
+        Config cfg = defaults();
+        cfg.button_prompts = L"xbox";
+        auto nintendo_bindings = default_gamepad_bindings();
+        nintendo_bindings[CROSS] = {};
+        cfg.gamepad_profiles[static_cast<int>(GamepadProfile::Nintendo)] = nintendo_bindings;
+        cfg.legacy_gamepad = nintendo_bindings;
+        Device switch_pro;
+        switch_pro.type = SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO;
+        Device usb;
+        usb.name = "Core (Plus) Wired Controller";
+        usb.vendor = 0x20d6;
+        usb.product = 0xa711;
+        const auto p1_profile = gamepad_profile_for_device(switch_pro);
+        const auto p1_icons = prompt_style_for_gamepad_profile(p1_profile);
+        CHECK(p1_profile == GamepadProfile::Nintendo && p1_icons == Style::Nintendo);
+        CHECK(gamepad_bindings_for_device(cfg, switch_pro, 0)[CROSS].kind == BindingKind::None);
+        for (const auto type : {SDL_GAMEPAD_TYPE_STANDARD, SDL_GAMEPAD_TYPE_GAMECUBE}) {
+            usb.type = type;
+            const bool gamecube = type == SDL_GAMEPAD_TYPE_GAMECUBE;
+            const auto p2_profile = gamepad_profile_for_device(usb);
+            CHECK(p2_profile == (gamecube ? GamepadProfile::Nintendo : GamepadProfile::Generic));
+            const auto p2_icons = prompt_style_for_gamepad_profile(p2_profile);
+            const auto expected_icons = gamecube ? Style::Nintendo : Style::Xbox;
+            CHECK(p2_icons == expected_icons);
+            const PortPromptStyles automatic{p1_icons, p2_icons};
+            CHECK(resolve_port_prompt_styles(automatic, std::nullopt) == automatic);
+            const auto mixed = resolve_port_prompt_styles({p1_icons, p2_icons},
+                                                           resolve_prompt_style(cfg.button_prompts, p1_icons));
+            CHECK(mixed[0] == Style::Xbox && mixed[1] == expected_icons);
+            turn.update_duel_ports(0, 1, 70);
+            const auto duel = turn.duel_styles(70, mixed, false);
+            CHECK(duel && (*duel)[0] == Style::Xbox && (*duel)[1] == expected_icons);
+            const auto &bindings = gamepad_bindings_for_device(cfg, usb, 1);
+            constexpr Action faces[] = {CROSS, CIRCLE, SQUARE, TRIANGLE};
+            for (size_t i = 0; i < face_buttons.size(); ++i) {
+                const Binding expected = gamecube && faces[i] == CROSS
+                    ? Binding{} : Binding{BindingKind::Button, face_buttons[i]};
+                CHECK(bindings[faces[i]] == expected);
+            }
+        }
     }
 
     /* --- Hidden Bakugan store patch tests ----------------- */

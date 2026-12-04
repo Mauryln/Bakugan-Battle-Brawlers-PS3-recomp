@@ -79,17 +79,24 @@ void shutdown() {
     if (base_brush) DeleteObject(base_brush);
 }
 
+Layout measure_layout(const RECT &client) {
+    const float scale = std::min(static_cast<float>(client.right) / WIDTH, static_cast<float>(client.bottom) / HEIGHT);
+    return {scale, static_cast<int>((client.right - WIDTH * scale) / 2.f),
+                   static_cast<int>((client.bottom - HEIGHT * scale) / 2.f)};
+}
+
 void paint(HWND window, HDC dc) {
     using namespace Gdiplus;
     RECT client{};
     GetClientRect(window, &client);
-    const float scale = std::min(client.right / 1000.f, client.bottom / 800.f);
+    const auto [scale, x, y] = measure_layout(client);
     if (scale <= 0) return;
     FillRect(dc, &client, base_brush);
 
     if (token) {
         Graphics graphics(dc);
-        graphics.ScaleTransform(scale, scale);
+        const Matrix transform(scale, 0.f, 0.f, scale, static_cast<float>(x), static_cast<float>(y));
+        graphics.SetTransform(&transform);
         const RectF header(16, 18, 968, 92);
         LinearGradientBrush header_fill(header, Color(255, 69, 24, 35), Color(255, 24, 21, 25),
                                         LinearGradientModeHorizontal);
@@ -100,23 +107,23 @@ void paint(HWND window, HDC dc) {
         graphics.DrawRectangle(&outline, header);
         graphics.FillRectangle(&accent, RectF(16, 18, 4, 92));
         graphics.FillRectangle(&panel, RectF(692, 18, 292, 92));
-        for (const RectF &card : {RectF(16, 128, 302, 582), RectF(332, 128, 652, 582)}) {
+        for (const RectF &card : {RectF(16, 128, 302, 641), RectF(332, 128, 652, 641)}) {
             graphics.FillRectangle(&panel, card);
             graphics.DrawRectangle(&outline, card);
         }
         SolidBrush gold(Color(255, 237, 191, 113));
         graphics.FillRectangle(&gold, RectF(32, 156, 24, 2));
         graphics.FillRectangle(&gold, RectF(348, 156, 24, 2));
-        graphics.DrawLine(&outline, 16.f, 723.f, 984.f, 723.f);
+        graphics.DrawLine(&outline, 16.f, 785.f, 984.f, 785.f);
     }
 
-    const auto area = [scale](int left, int top, int right, int bottom) {
-        return RECT{LONG(left * scale), LONG(top * scale), LONG(right * scale), LONG(bottom * scale)};
+    const auto area = [=](int left, int top, int right, int bottom) {
+        return RECT{x + LONG(left * scale), y + LONG(top * scale), x + LONG(right * scale), y + LONG(bottom * scale)};
     };
     int saved = SaveDC(dc);
     SetBkMode(dc, TRANSPARENT);
     draw_text(dc, L"Bakugan: Battle Brawlers", area(36, 32, 676, 74), int(34 * scale), FW_BOLD, TEXT);
-    draw_text(dc, L"v1.5.1.1", area(38, 74, 676, 99), int(15 * scale), FW_SEMIBOLD, GOLD);
+    draw_text(dc, L"v1.5.2", area(38, 74, 676, 99), int(15 * scale), FW_SEMIBOLD, GOLD);
     RestoreDC(dc, saved);
 }
 

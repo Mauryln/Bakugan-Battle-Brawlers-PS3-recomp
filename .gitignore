@@ -10,10 +10,13 @@ game/
 gamedata/
 mods/
 textures_hd/
+textures/
+bakugan-recomp/assets/hd_textures/
 analysis/
 diagnostics/
 dist/
 pictures/
+build/
 bakugan-recomp/recompiled/
 bakugan-recomp/spu/
 bakugan-recomp/build/

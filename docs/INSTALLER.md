@@ -31,7 +31,7 @@ El runtime compila y guarda su caché de shaders en `%LOCALAPPDATA%\BakuganRecom
 
 ## Uso
 
-1. Selecciona tu ISO (**ISO...**) o carpeta extraída (**Carpeta...**, aceptando `PS3_GAME` o la raíz del dump) del disco propio (`BLES00758`).
+1. Selecciona tu ISO (**ISO...**) o carpeta extraída (**Carpeta...**, aceptando `PS3_GAME` o la raíz del dump) del disco propio (`BLES00758` PAL o `BLUS30356` NTSC-U).
 2. Elige la carpeta de instalación (por defecto
    `%LOCALAPPDATA%\Programs\BakuganRecomp`, sin UAC).
 3. El instalador extrae `EBOOT.elf` nativamente en C# mediante `SelfExtract` (con cero emuladores incluidos; en modo silencioso acepta además `--eboot <ruta>` como respaldo opcional si ya tienes un `EBOOT.elf`). Ver [EBOOT_ELF.md](EBOOT_ELF.md).

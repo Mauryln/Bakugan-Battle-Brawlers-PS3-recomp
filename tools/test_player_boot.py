@@ -1,4 +1,5 @@
 """Check player.ini through the real runner before loading any game data."""
+import configparser
 import os
 from pathlib import Path
 import subprocess
@@ -7,7 +8,8 @@ import tempfile
 
 def main():
     root = Path(__file__).resolve().parent.parent
-    exe = root / "bakugan-recomp/build/BakuganRecomp.exe"
+    build = root / "bakugan-recomp/build"
+    exe = build / "BakuganRecomp.exe"
     with tempfile.TemporaryDirectory(prefix="bakugan-player-boot-") as directory:
         work = Path(directory)
         config = work / "BakuganRecomp/player.ini"
@@ -15,7 +17,7 @@ def main():
         contents = (
             "[Player]\nVersion=1\nLanguage=es\n{player_cfg}[Graphics]\n"
             "Output=1080p\nFSR=fsr1\nAAMode=smaa\nSharpness=0.8\nAnisotropy=8\n"
-            "Window=windowed\n{graphics}[Input]\n{input_cfg}[Keyboard]\nkeymap_version=2\n14=key:66\n")
+            "Window=windowed\n{graphics}[Input]\n{input_cfg}[Keyboard]\nkeymap_version=3\n14=key:66\n")
         for player_cfg, graphics, input_cfg, overrides, expected_frame_gen, expected_prompts in (
             ("", "", "", {}, "off", "auto"),
             ("unlock_hidden_bakugan=off\n", "", "", {}, "off", "auto"),
@@ -74,18 +76,65 @@ def main():
                 assert int(report[f"ffx_{effect}_version"]) > 0
             assert int(report["ffx_dx12_scratch_bytes"]) > 0
 
-        config.write_text(contents.format(player_cfg="", graphics="", input_cfg="")
-                          .replace("keymap_version=2\n", ""), encoding="ascii")
-        report_path.unlink()
-        env.pop("PS3_BUTTON_PROMPTS", None)
-        result = subprocess.run([str(exe), str(work / "missing.elf")],
-                                env=env, cwd=work, capture_output=True, timeout=20)
-        assert result.returncode != 0
-        migrated = config.read_text(encoding="ascii")
-        assert "keymap_version=2\n" in migrated and "14=key:88\n" in migrated
-        assert "10=key:49\n" in migrated and "11=key:50\n" in migrated
-        assert "PS3_PLAYER_CONFIG=<unset>" in report_path.read_text()
-    print("PASS: player.ini graphics, keyboard migration, environment precedence, and FidelityFX linkage")
+        def boot(program, args):
+            report_path.unlink(missing_ok=True)
+            env.pop("PS3_BUTTON_PROMPTS", None)
+            result = subprocess.run([str(program), *map(str, args)],
+                                    env=env, cwd=work, capture_output=True, timeout=20)
+            assert result.returncode == 1, (result.args, result.stdout, result.stderr)
+            return dict(line.split("=", 1) for line in report_path.read_text().splitlines() if "=" in line)
+
+        legacy = contents.format(player_cfg="", graphics="display_mode=fullscreen\n",
+                                 input_cfg="button_prompts=nintendo\nPcControls=1\n")
+        legacy += "[Gamepad]\n14=button:2\n[Gamepad.Nintendo]\n14=button:3\n[User]\nExtra=old\n"
+        store_dir = work / "store profile"
+        store_dir.mkdir()
+        for incoming, program, args, old_marker, encoding in (
+            (config, exe, [work / "missing.elf"], "", "utf-16"),
+            (config, exe, [work / "missing.elf"], "keymap_version=2\n", "utf-16"),
+            (store_dir / "player.ini", build / "BakuganLauncher.exe",
+             ["--play", "--game", work / "missing.elf", "--data", store_dir], "keymap_version=2\n", "utf-8"),
+        ):
+            incoming.write_text(legacy.replace("keymap_version=3\n", old_marker), encoding="ascii")
+            data_root = incoming.parent
+            sentinels = {
+                data_root / "dev_hdd0/home/00000001/savedata/test-save": b"savedata",
+                data_root / "trophies/NPWR00874.json": b'{"existing_progress":true}',
+            }
+            for path, data in sentinels.items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            report = boot(program, args)
+            assert report["PS3_WINDOW_MODE"] == "borderless"
+            assert report["PS3_BUTTON_PROMPTS"] == "auto"
+            if program == exe:
+                assert report["PS3_PLAYER_CONFIG"] == "<unset>"
+            migrated = configparser.ConfigParser()
+            migrated.read_string(incoming.read_text(encoding=encoding))
+            assert migrated["Keyboard"]["keymap_version"] == "3"
+            assert migrated["Keyboard"]["14"] == "key:88"
+            assert migrated["Keyboard"]["10"] == "key:49" and migrated["Keyboard"]["11"] == "key:50"
+            assert migrated["Player"]["Language"] == "auto"
+            assert migrated["Graphics"]["display_mode"] == "borderless"
+            assert "User" not in migrated and "Gamepad" not in migrated
+            for profile in ("PlayStation", "Xbox", "Nintendo", "Generic"):
+                bindings = migrated[f"Gamepad.{profile}"]
+                assert len(bindings) == 25 and bindings["14"] == "button:0"
+
+            migrated["Graphics"]["display_mode"] = "fullscreen"
+            migrated["Keyboard"]["14"] = "key:66"
+            migrated["Gamepad.Nintendo"]["14"] = "button:2"
+            migrated["User"] = {"Extra": "keep"}
+            with incoming.open("w", encoding=encoding) as file:
+                migrated.write(file)
+            customized = incoming.read_bytes()
+            report = boot(program, args)
+            assert report["PS3_WINDOW_MODE"] == "fullscreen"
+            assert report["PS3_PLAYER_CONFIG"] == str(incoming)
+            assert incoming.read_bytes() == customized
+            for path, data in sentinels.items():
+                assert path.read_bytes() == data
+    print("PASS: player.ini reset once, v3 overrides, saves and trophies, launcher --data, and FidelityFX linkage")
 
 
 if __name__ == "__main__":

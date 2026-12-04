@@ -261,6 +261,80 @@ No prometer 30 FPS ni mejoras de carga sin A/B con imagen y comportamiento idén
   0.6 y salida 1080p por defecto. Arena con aniso 16: **28,95 FPS** (p95 41,1)
   frente a 28,65 sin aniso; sin regresión. Los mips ya se suben completos.
 
+### Cadena de salida, AA y color (2026-12-03)
+
+- El antialiasing de salida es morfológico propio. La cobertura de un escalón de
+  un píxel pasó de 0,25 a 0,5 texel (el blend aplica `peso * texel`) y el
+  detector combina luma y medio delta de croma, así que los contornos de color
+  sin cambio de brillo también se detectan. `SMAA_LEGACY=1` en el HLSL reproduce
+  el comportamiento anterior para comparar.
+- Con FSR activo el AA corre **después** de EASU y RCAS, sobre píxeles de salida
+  (1920x1080 o el tamaño real de la ventana). `PS3_AA_POST=0` recupera el AA a
+  720p antes de EASU; `PS3_AA=off` sigue igual.
+- `Grade` (`off`/`vivid`/`anime`) y `LodBias` (`0`/`-0.25`/`-0.5`/`-1`) se
+  guardan en `player.ini` y se exponen en el launcher como `PS3_GRADE` y
+  `PS3_LOD_BIAS`. El grading se aplica una sola vez, en el draw final; los pases
+  intermedios de RCAS y del blend 720p lo desactivan. `off` no altera los píxeles.
+- Supersampling de superficies de escena (fase C): **probado y descartado**. El
+  renderer activo de este título es `rsx_d3d12_backend.c`; `rsx_live_draw.c`
+  —el que tiene el escalado `aa_sx/aa_sy` y el box-downsample por superficie— es
+  opt-in (`RSX_LIVE_DRAW`) y no se usa aquí. La sonda C0 en `rsx_live_draw.c` no
+  emitió ninguna fila en la ruta `battle4p`, mientras el log mostraba
+  `[PERF] ... draws 1769` del backend. Escalar allí las superficies exigiría
+  multiplicar el render interno y todos los RT de postproceso del backend, un
+  cambio distinto y sin la cobertura de la sonda; se deja fuera.
+
+### Fase D: GPU ociosa, vídeo y deband (2026-12-03)
+
+- **D1 (cinemáticas)**: `video_present` sube el frame al tamaño nativo
+  (`B8G8R8A8_UNORM`, `memcpy` por fila) y lo escala con un triángulo a pantalla
+  completa y sampler lineal sobre `render_targets[fi]`; el clear del target
+  sustituye al `memset` del buffer de salida. `PS3_VIDEO_CPU=1` conserva el
+  bucle antiguo para A/B. Medido con `PERF=1` en la misma ruta: el bloque de
+  vídeo pasó de **0,439 s a 0,096 s** acumulados en 20 ventanas (~4,6×), y el
+  frame de cine capturado es **idéntico píxel a píxel** al de la ruta CPU para
+  los vídeos 1280x720 incluidos. El letterbox 4:3 usa el viewport ya existente;
+  los assets locales son 16:9, así que ese caso queda sin material de prueba.
+  El cambio vive en `rsx_d3d12_backend.c` y se exporta como
+  `patches/0114-d3d12-video-present-gpu.patch`.
+- **D2 (deband)**: `apply_dither` añade ruido interleaved de ±0,5 LSB después
+  del grading, solo en el draw final (`copy_main`, `smaa_blend_main`,
+  `rcas_main`); los pases intermedios lo desactivan junto con el grading.
+  `PS3_DEBAND=0` lo apaga y reproduce el color anterior sin tocar vecinos.
+- **D3 (texturas 2x)**: no implementado. Sin `textures/tex_ss.txt` no escala
+  nada por diseño, y generar la lista exige un volcado
+  (`BAKUGAN_DUMP_UI_TEX=1`), revisión visual y un presupuesto de VRAM; además
+  solo aplica a formatos sin comprimir. Para el arte DXT la vía sigue siendo el
+  pack offline con BC7, no el runtime.
+- **D4 (HUD 2x)**: bloqueado por C'. En el frame de batalla muestreado hay 54
+  draws con `rt_off == 0` (36 a 1280x720 y 18 a 1024x1024) y **ninguno** de área
+  pequeña; el HUD no se dibuja directamente al backbuffer con un viewport
+  diminuto, pero tampoco existe un frame 2x sobre el que heredarlo.
+- **D5 (vértices en GPU)**: los contadores descartan la idea por volumen:
+  ~20,0 MB de `compact_vb` y ~54,1 MB de constantes VP por cuadro con ~1715
+  draws. Subir esos rangos antes de decodificar costaría más que el `vfetch`
+  actual con `RSX_PACK_WORKERS=2`; no se toca.
+
+### Fase E: pack HD offline (2026-12-03)
+
+Lo único que añade detalle real; D3/D4 seguían sin resolver el arte DXT. El
+backend ya puede volcar texturas y cargar un pack por hash:
+
+- `BAKUGAN_DUMP_TEX=1` vuelca toda textura decodificable a `diagnostics/hd_dump`
+  con `manifest.tsv` (hash, tamaño, formato, mips, binds, wrap, png). Es
+  independiente de `BAKUGAN_DUMP_UI_TEX`, que conserva su alcance de prompts.
+  Parche `patches/0115-d3d12-hd-texture-dump.patch`.
+- `PS3_HD_TEX=0|1|2` (off / PNG / BC7 DDS) indexa `assets/hd_textures` por el
+  mismo hash y sube el reemplazo a su propio tamaño con cadena de mips completa.
+  Presupuesto en `PS3_HD_TEX_BUDGET_MB` (512 por defecto) y ruta explícita en
+  `BAKUGAN_HD_TEXTURES_DIR`. Parche `patches/0116-d3d12-hd-texture-pack.patch`.
+- Pipeline completo (selección con `tools/hd_pack_select.py`, IA, alfa,
+  `texconv -f BC7_UNORM -m 0`, validación A/B, DOF y VRAM) en
+  [HD_PACK.md](HD_PACK.md).
+
+El dump y la carga compilan, pero la validación en ejecución depende del dump del
+usuario y de `realesrgan-ncnn-vulkan`/`texconv`; no se ha medido FPS con pack.
+
 
 ## 8. Diagnóstico y validación para agentes
 
@@ -276,6 +350,8 @@ No prometer 30 FPS ni mejoras de carga sin A/B con imagen y comportamiento idén
 | `VPCHK=1` | Comparación de vértices contra referencia lenta |
 | `VBFULL=1`, `VTX_POS`, `VP_ATTRS`, `RSX_VTXDBG` | Diagnóstico puntual de vértices |
 | `RSX_CAP`, `CELLMARK_DUMP` | Capturas de targets/cuadros |
+| `PS3_DEBAND=0` | Desactiva el dither de la pasada final; `1` (default) lo activa |
+| `PS3_VIDEO_CPU=1` | Fuerza el escalado de vídeo por CPU para comparar con el draw de GPU (D1) |
 | `D3D12_DBG=1`, `D3D12_GPU_VALIDATION=1` | Validación D3D12/GPU, si está instalada |
 
 Secuencia de aceptación antes de medir rendimiento:

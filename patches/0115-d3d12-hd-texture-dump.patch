@@ -1,0 +1,436 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -224,6 +224,7 @@
+     ID3D12Resource* up[FRAME_COUNT];
+     u64 res_id;         /* unique generation id for SRV dirty check */
+     u32 off, w, h, fmt, mips, pitch; /* current resource shape and guest format */
++    u64 chash;          /* content hash of the upload, for the dump's bind count */
+     DXGI_FORMAT srv_fmt; /* actual DXGI format of res (differs when RGBA8 replaces DXT) */
+     u32 csum;           /* sparse checksum of the source bytes last uploaded */
+     u32 gen, p0, pn;    /* guest generation and page range of those bytes */
+@@ -5059,6 +5060,63 @@
+     return mode;
+ }
+ 
++/* One decoded RGBA8 copy of a guest texture, for the dumpers. BC1/2/3 go
++ * through the block decoder because rsx_texture_decode() copies compressed
++ * payloads untouched; B8/G8B8 decode to their own channel widths and are
++ * expanded here. Anything else (float/depth classes) has no image to write. */
++static u8* ui_dump_decode_rgba8(const u8* src, u32 w, u32 h, const rsx_tex_layout* tl)
++{
++    u8* rgba = (u8*)malloc((size_t)w * h * 4u);
++    if (!rgba) return NULL;
++    if (tl->fmt == RSX_TEXFMT_BC1 || tl->fmt == RSX_TEXFMT_BC2 || tl->fmt == RSX_TEXFMT_BC3) {
++        ui_decode_bc_to_rgba8(rgba, src, w, h, tl);
++        return rgba;
++    }
++    if (tl->fmt == RSX_TEXFMT_R8G8B8A8) {
++        rsx_texture_decode(rgba, w * 4u, src, w, h, tl, rsx_texture_argb_is_rgba());
++        return rgba;
++    }
++    const u32 sbpp = (tl->fmt == RSX_TEXFMT_R8)   ? 1u
++                   : (tl->fmt == RSX_TEXFMT_R8G8) ? 2u : 0u;
++    if (!sbpp) {
++        free(rgba);
++        return NULL;
++    }
++    const u32 tight = w * sbpp;
++    u8* tmp = (u8*)malloc((size_t)tight * h);
++    if (!tmp) {
++        free(rgba);
++        return NULL;
++    }
++    rsx_texture_decode(tmp, tight, src, w, h, tl, rsx_texture_argb_is_rgba());
++    for (u32 y = 0; y < h; y++) {
++        const u8* s = tmp + (size_t)y * tight;
++        u8* d = rgba + (size_t)y * w * 4u;
++        for (u32 x = 0; x < w; x++, s += sbpp, d += 4) {
++            d[0] = s[0];
++            d[1] = (sbpp > 1u) ? s[1] : s[0];
++            d[2] = (sbpp > 1u) ? 0u : s[0];
++            d[3] = 255u;
++        }
++    }
++    free(tmp);
++    return rgba;
++}
++
++/* <dir>\<hash>_<w>x<h>_fmt<xx>.png -- the name the offline pack tools key on. */
++static int ui_dump_write_png(const char* dir, u64 hash, const u8* rgba, u32 w, u32 h,
++                             u32 fmt, char* out, size_t cap)
++{
++#if RSX_HAS_STB_IMAGE_WRITE
++    snprintf(out, cap, "%s\\%016llx_%ux%u_fmt%02X.png", dir,
++             (unsigned long long)hash, w, h, fmt & 0xFFu);
++    return stbi_write_png(out, (int)w, (int)h, 4, rgba, (int)(w * 4u)) != 0;
++#else
++    (void)dir; (void)hash; (void)rgba; (void)w; (void)h; (void)fmt; (void)out; (void)cap;
++    return 0;
++#endif
++}
++
+ static void ui_dump_texture_once(u64 ui_hash, const u8* src, u32 w, u32 h,
+                                  u32 fmt, u32 mips, u32 pitch, const rsx_tex_layout* tl)
+ {
+@@ -5073,20 +5131,11 @@
+         CreateDirectoryA("diagnostics\\ui_tex_dump", NULL);
+         s_ui_dump_dir_ready = 1;
+     }
+-    u8* rgba = (u8*)malloc((size_t)w * h * 4u);
++    u8* rgba = ui_dump_decode_rgba8(src, w, h, tl);
+     if (!rgba) return;
+-    if (tl->fmt == RSX_TEXFMT_R8G8B8A8) {
+-        rsx_texture_decode(rgba, w * 4u, src, w, h, tl, rsx_texture_argb_is_rgba());
+-    } else if (tl->fmt == RSX_TEXFMT_BC1 || tl->fmt == RSX_TEXFMT_BC2 || tl->fmt == RSX_TEXFMT_BC3) {
+-        ui_decode_bc_to_rgba8(rgba, src, w, h, tl);
+-    } else {
+-        free(rgba);
+-        return;
+-    }
+     char png_path[MAX_PATH];
+-    snprintf(png_path, sizeof png_path, "diagnostics\\ui_tex_dump\\%016llx_%ux%u_fmt%02X.png",
+-             (unsigned long long)ui_hash, w, h, fmt & 0xFFu);
+-    if (stbi_write_png(png_path, (int)w, (int)h, 4, rgba, (int)(w * 4u))) {
++    if (ui_dump_write_png("diagnostics\\ui_tex_dump", ui_hash, rgba, w, h, fmt,
++                          png_path, sizeof png_path)) {
+         FILE* mf = fopen("diagnostics\\ui_tex_dump\\manifest.tsv", "ab");
+         if (mf) {
+             fprintf(mf, "%016llx\t%u\t%u\t0x%02X\t%u\t%u\t%s\n",
+@@ -5152,6 +5201,223 @@
+     free(nxt);
+ }
+ 
++/* ---------------------------------------------------------------------------
++ * HD texture pack, step 1: full dump with bind counts (H0)
++ *
++ * BAKUGAN_DUMP_TEX=1 writes every distinct colour texture to diagnostics\
++ * hd_dump plus a manifest carrying bind counts, so the offline selection step
++ * ranks assets by how much screen time they get instead of guessing. The dump
++ * is read-only with respect to guest memory: it never feeds back into TEX_CSUM
++ * or the guest page generations. Colour is written as decoded, with no gamma
++ * or band masks, because the pack is generated FROM these bytes and compared
++ * against the original texture, not against the framebuffer.
++ * -----------------------------------------------------------------------*/
++
++/* The UI dump's older seen-list is tiny and sized for one prompt atlas. */
++#define HD_DUMP_MAX           4096u
++#define HD_DUMP_SHAPES        128u
++#define HD_DUMP_SHAPE_VARIANTS 8u    /* an animated surface changes hash every
++                                      * upload; keep a few, then stop dumping */
++
++typedef struct {
++    u64 hash;
++    u32 w, h, fmt, mips, pitch;
++    u32 binds;
++    u8  repeat;     /* sampler wrap mode: 1 = tiles, so not an HD candidate */
++    u8  srgb;
++    u8  dumped;
++} HDDumpEntry;
++
++typedef struct { u32 w, h, fmt, variants; } HDDumpShape;
++typedef struct { u64 hash; u16 idx_plus1; } HDDumpHT;
++
++static HDDumpEntry  s_hd_dump[HD_DUMP_MAX];
++static u32          s_hd_dump_n;
++static HDDumpShape  s_hd_dump_shapes[HD_DUMP_SHAPES];
++static u32          s_hd_dump_shape_n;
++static HDDumpHT     s_hd_dump_ht[8192u];   /* bind counting runs every upload */
++static int          s_hd_dump_dir_ready;
++static int          s_hd_dump_full_reported;
++static int          s_hd_dump_variants_reported;
++static u32          s_hd_dump_binds_pending;
++static u64          s_hd_dump_last_flush;
++
++static int hd_dump_on(void)
++{
++    static int on = -1;
++    if (on < 0) {
++        const char* e = getenv("BAKUGAN_DUMP_TEX");
++        on = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
++    }
++    return on;
++}
++
++/* CELL_GCM_TEXTURE_WRAP is 1; either axis tiling makes the asset unusable for
++ * AI upscaling (invented detail repeats and the model seams at the edges). */
++static int hd_dump_is_repeat(u32 address)
++{
++    return (address & 15u) == 1u || ((address >> 8) & 15u) == 1u;
++}
++
++/* 8-bit colour formats only -- the pack replaces RGBA art. */
++static int hd_dump_srgb(const rsx_tex_layout* tl)
++{
++    u32 bf = tl->base_format;
++    return tl->fmt == RSX_TEXFMT_BC1 || tl->fmt == RSX_TEXFMT_BC2 || tl->fmt == RSX_TEXFMT_BC3 ||
++        (tl->fmt == RSX_TEXFMT_R8G8B8A8 && (bf == 0x85u || bf == 0x94u || bf == 0x95u || bf == 0x9Cu));
++}
++
++/* What the dumpers can turn into a viewable RGBA8 PNG: the 8-bit colour and
++ * luminance classes plus the three block formats. Float/depth textures are
++ * reported, never guessed at. */
++static int hd_dump_decodable(const rsx_tex_layout* tl)
++{
++    switch (tl->fmt) {
++    case RSX_TEXFMT_R8: case RSX_TEXFMT_R8G8: case RSX_TEXFMT_R8G8B8A8:
++    case RSX_TEXFMT_BC1: case RSX_TEXFMT_BC2: case RSX_TEXFMT_BC3:
++        return 1;
++    default:
++        return 0;
++    }
++}
++
++static int hd_dump_index(u64 hash)
++{
++    u32 mask = (u32)(sizeof s_hd_dump_ht / sizeof s_hd_dump_ht[0]) - 1u;
++    u32 i = (u32)(hash ^ (hash >> 32)) & mask;
++    while (s_hd_dump_ht[i].idx_plus1) {
++        if (s_hd_dump_ht[i].hash == hash) return (int)s_hd_dump_ht[i].idx_plus1 - 1;
++        i = (i + 1u) & mask;
++    }
++    return -1;
++}
++
++static void hd_dump_index_insert(u64 hash, u32 idx)
++{
++    u32 mask = (u32)(sizeof s_hd_dump_ht / sizeof s_hd_dump_ht[0]) - 1u;
++    u32 i = (u32)(hash ^ (hash >> 32)) & mask;
++    while (s_hd_dump_ht[i].idx_plus1) {
++        if (s_hd_dump_ht[i].hash == hash) return;
++        i = (i + 1u) & mask;
++    }
++    s_hd_dump_ht[i].hash = hash;
++    s_hd_dump_ht[i].idx_plus1 = (u16)(idx + 1u);
++}
++
++static int hd_dump_shape_slot(u32 w, u32 h, u32 fmt)
++{
++    for (u32 i = 0; i < s_hd_dump_shape_n; i++)
++        if (s_hd_dump_shapes[i].w == w && s_hd_dump_shapes[i].h == h &&
++            s_hd_dump_shapes[i].fmt == fmt) return (int)i;
++    if (s_hd_dump_shape_n >= HD_DUMP_SHAPES) return -1;
++    HDDumpShape* s = &s_hd_dump_shapes[s_hd_dump_shape_n];
++    s->w = w; s->h = h; s->fmt = fmt; s->variants = 0;
++    return (int)s_hd_dump_shape_n++;
++}
++
++static void hd_dump_flush(void)
++{
++    if (!s_hd_dump_n) return;
++    CreateDirectoryA("diagnostics", NULL);
++    CreateDirectoryA("diagnostics\\hd_dump", NULL);
++    FILE* mf = fopen("diagnostics\\hd_dump\\manifest.tsv", "wb");
++    if (!mf) return;
++    fprintf(mf, "hash\tw\th\tfmt\tmips\tpitch\tbinds\taddress\tsrgb\tpng\n");
++    for (u32 i = 0; i < s_hd_dump_n; i++) {
++        const HDDumpEntry* e = &s_hd_dump[i];
++        fprintf(mf, "%016llx\t%u\t%u\t0x%02X\t%u\t%u\t%u\t%s\t%u\t",
++                (unsigned long long)e->hash, e->w, e->h, e->fmt, e->mips, e->pitch,
++                e->binds, e->repeat ? "repeat" : "clamp", e->srgb);
++        if (e->dumped)
++            fprintf(mf, "diagnostics\\hd_dump\\%016llx_%ux%u_fmt%02X.png",
++                    (unsigned long long)e->hash, e->w, e->h, e->fmt);
++        fprintf(mf, "\n");
++    }
++    fclose(mf);
++    s_hd_dump_binds_pending = 0;
++    s_hd_dump_last_flush = GetTickCount64();
++}
++
++/* Bind counter for cache hits, where no content hash is recomputed. */
++static void hd_dump_note(u64 hash)
++{
++    if (!hash) return;
++    int i = hd_dump_index(hash);
++    if (i < 0) return;
++    if (s_hd_dump[i].binds != 0xFFFFFFFFu) s_hd_dump[i].binds++;
++    if (++s_hd_dump_binds_pending >= 65536u &&
++        GetTickCount64() - s_hd_dump_last_flush >= 10000u) hd_dump_flush();
++}
++
++/* Record one texture once: PNG on disk, metadata in the manifest table. */
++static void hd_dump_texture(u64 hash, const u8* src, u32 w, u32 h, u32 fmt, u32 mips,
++                            u32 pitch, const rsx_tex_layout* tl, u32 address)
++{
++#if RSX_HAS_STB_IMAGE_WRITE
++    if (hd_dump_index(hash) >= 0) return;
++    if (!hd_dump_decodable(tl)) {
++        fprintf(stderr, "[hd_dump] skipped fmt=0x%02X %ux%u (not decoded)\n", fmt & 0xFFu, w, h);
++        return;
++    }
++    if (s_hd_dump_n >= HD_DUMP_MAX) {
++        if (!s_hd_dump_full_reported++) fprintf(stderr,
++            "[hd_dump] table full at %u textures; further binds are counted, not dumped\n",
++            HD_DUMP_MAX);
++        return;
++    }
++    int shape = hd_dump_shape_slot(w, h, fmt & 0xFFu);
++    if (shape < 0 || s_hd_dump_shapes[shape].variants >= HD_DUMP_SHAPE_VARIANTS) {
++        if (!s_hd_dump_variants_reported++) fprintf(stderr,
++            "[hd_dump] too many distinct %ux%u fmt=0x%02X images (animated?); "
++            "further variants are not dumped\n", w, h, fmt & 0xFFu);
++        return;
++    }
++    if ((u64)w * h * 4u > (64ull << 20)) {
++        fprintf(stderr, "[hd_dump] skipped fmt=0x%02X %ux%u (too large)\n", fmt & 0xFFu, w, h);
++        return;
++    }
++    u8* rgba = ui_dump_decode_rgba8(src, w, h, tl);
++    if (!rgba) return;
++    if (!s_hd_dump_dir_ready) {
++        CreateDirectoryA("diagnostics", NULL);
++        CreateDirectoryA("diagnostics\\hd_dump", NULL);
++        s_hd_dump_dir_ready = 1;
++    }
++    char png[MAX_PATH];
++    if (!ui_dump_write_png("diagnostics\\hd_dump", hash, rgba, w, h, fmt, png, sizeof png)) {
++        free(rgba);
++        return;
++    }
++    HDDumpEntry* e = &s_hd_dump[s_hd_dump_n++];
++    memset(e, 0, sizeof *e);
++    e->hash = hash; e->w = w; e->h = h; e->fmt = fmt & 0xFFu; e->mips = mips;
++    e->pitch = pitch;
++    e->repeat = (u8)(hd_dump_is_repeat(address) ? 1 : 0);
++    e->srgb = (u8)hd_dump_srgb(tl);
++    e->dumped = 1;
++    hd_dump_index_insert(hash, s_hd_dump_n - 1u);
++    s_hd_dump_shapes[shape].variants++;
++    fprintf(stderr, "[hd_dump] %s (%ux%u fmt=0x%02X mips=%u)\n", png, w, h, fmt & 0xFFu, mips);
++    free(rgba);
++#else
++    (void)hash; (void)src; (void)w; (void)h; (void)fmt; (void)mips; (void)pitch;
++    (void)tl; (void)address;
++#endif
++}
++
++static void hd_dump_shutdown(void)
++{
++    hd_dump_flush();
++    s_hd_dump_n = 0;
++    memset(s_hd_dump_ht, 0, sizeof s_hd_dump_ht);
++    s_hd_dump_shape_n = 0;
++    s_hd_dump_dir_ready = 0;
++    s_hd_dump_full_reported = 0;
++    s_hd_dump_variants_reported = 0;
++    s_hd_dump_binds_pending = 0;
++    s_hd_dump_last_flush = 0;
++}
++
+ static int ui_duel_draw_style(const D3D12DrawRecord* dr, int left, int right)
+ {
+     const u32 width = dr->vp_w, height = dr->vp_h;
+@@ -5193,7 +5459,7 @@
+ }
+ 
+ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips, u32 source_pitch,
+-                             int duel_style)
++                             int duel_style, u32 sampler_address)
+ {
+     /* TEX_BUDGET=<n>: cap texture uploads per frame. Off by default -- it was
+      * tried against the TDR and does not help, because PERF shows the upload
+@@ -5274,7 +5540,10 @@
+                 if (c->res && c->key == key_off && c->w == w && c->h == h && c->fmt == fmt
+                     && c->cube == cube && c->mips == level_count && c->pitch == source_pitch
+                     && c->prompt_variant == variant) {
+-                    if (c->used) return i;                /* already bound this frame */
++                    if (c->used) {                        /* already bound this frame */
++                        if (hd_dump_on()) hd_dump_note(c->chash);
++                        return i;
++                    }
+                     if (c->prompt_eligible && c->prompt_style != prompt_style) {
+                         slot = i; break;                  /* button prompt style changed */
+                     }
+@@ -5286,7 +5555,9 @@
+                     for (u32 p = c->p0; p <= c->pn; p++)
+                         if (g_guest_page_gen[p & ((1u << 20) - 1u)] > c->gen) { changed = 1; break; }
+                     if (!changed && TEX_CSUM(vm_base + c->off, source_bytes) == c->csum) {
+-                        c->used = 1; return i;
++                        c->used = 1;
++                        if (hd_dump_on()) hd_dump_note(c->chash);
++                        return i;
+                     }
+                     slot = i; break;                      /* stale: fall through and redo */
+                 }
+@@ -5410,23 +5681,30 @@
+           fprintf(stderr, "[TEXSRC]    data starts at off%+ld (level0=%u bytes)%c",
+                   start_delta, w * h * bpp, 10); } } }
+     if (slot < 0) slot = freeslot;
++    VPTexSlot* t = &s_d3d.vp_tex[slot];
+     const u8* replaced_rgba = NULL;
+-    if (prompt_eligible && !vpchk_on()) {
++    u64 content_hash = 0;
++    {
+         const int dump_mode = ui_dump_mode();
+         const u32 dump_limit = (dump_mode >= 2) ? 1024u : 512u;
+-        const int want_dump = (dump_mode > 0 && w <= dump_limit && h <= dump_limit);
+-        const int want_replace = ui_prompt_style_has_size(prompt_style, w, h);
+-        if (want_dump || want_replace) {
+-            const u64 ui_hash = ui_tex_content_hash(vm_base + off, w, h, &tl);
+-            if (want_dump) {
+-                ui_dump_texture_once(ui_hash, vm_base + off, w, h, fmt, mips, source_pitch, &tl);
++        const int want_dump = prompt_eligible && dump_mode > 0 && w <= dump_limit && h <= dump_limit;
++        const int want_replace = prompt_eligible && ui_prompt_style_has_size(prompt_style, w, h);
++        const int hd_dump = hd_dump_on();
++        if (!vpchk_on() && (want_dump || want_replace || hd_dump)) {
++            content_hash = ui_tex_content_hash(vm_base + off, w, h, &tl);
++            if (want_dump)
++                ui_dump_texture_once(content_hash, vm_base + off, w, h, fmt, mips, source_pitch, &tl);
++            if (hd_dump && !cube) {
++                hd_dump_texture(content_hash, vm_base + off, w, h, fmt, mips, source_pitch,
++                                &tl, sampler_address);
++                hd_dump_note(content_hash);
+             }
+             if (want_replace) {
+-                replaced_rgba = ui_prompt_lookup(prompt_style, ui_hash, w, h);
++                replaced_rgba = ui_prompt_lookup(prompt_style, content_hash, w, h);
+                 if (!replaced_rgba && prompt_style >= UI_PROMPT_DUEL_MIX) {
+                     // Only the shared font atlas has a paired variant.
+                     const int left_style = (prompt_style - UI_PROMPT_DUEL_MIX) / UI_PROMPT_STYLES;
+-                    replaced_rgba = ui_prompt_lookup(left_style, ui_hash, w, h);
++                    replaced_rgba = ui_prompt_lookup(left_style, content_hash, w, h);
+                 }
+                 if (replaced_rgba) {
+                     dxfmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+@@ -5435,11 +5713,11 @@
+         }
+     }
+     const uint64_t tex_start = ps3_gp_begin(PS3_GP_TEX);
+-    VPTexSlot* t = &s_d3d.vp_tex[slot];
+     const int had_res = (t->res != NULL);
+     const int key_changed = had_res &&
+         (t->key != key_off || t->w != w || t->h != h || t->fmt != fmt ||
+-         t->cube != cube || t->mips != level_count || t->pitch != source_pitch || t->prompt_variant != variant);
++         t->cube != cube || t->mips != level_count || t->pitch != source_pitch ||
++         t->prompt_variant != variant);
+     /* The upload buffer's rows hold the DECODED image, so they are sized from
+      * dst_row_bytes -- w * bpp is the source row, which is narrower for any
+      * format rsx_texture_decode unpacks. */
+@@ -5845,6 +6123,7 @@
+      * cache descriptors overlapped DRAW_SRV_BASE once slot reached 31. */
+     t->off = off; t->key = key_off; t->w = w; t->h = h; t->fmt = fmt;
+     t->srv_fmt = dxfmt;
++    t->chash = content_hash;
+     t->cube = cube; t->mips = level_count; t->pitch = source_pitch; t->used = 1;
+     t->prompt_style = prompt_style;
+     t->prompt_variant = variant;
+@@ -8639,7 +8918,8 @@
+                     int _cube = dr->tex[_u].cube && (dr_cube_mask(dr) & (1u << _u));
+                     int ts = vp_upload_tex_slot(dr->tex[_u].off, dr->tex[_u].w,
+                                                 dr->tex[_u].h, dr->tex[_u].fmt,
+-                                                 _cube, dr->tex[_u].mips, dr->tex[_u].pitch, duel_style);
++                                                 _cube, dr->tex[_u].mips, dr->tex[_u].pitch,
++                                                 duel_style, dr->tex[_u].sampler_address);
+                     if (perf_on()) { s_perf_tex += perf_now() - _tt; s_perf_ntex++;
+                         s_perf_texbytes += (u64)dr->tex[_u].w * dr->tex[_u].h * 4u; }
+                     /* Both forms of the offset are in hand here; the filters
+@@ -12204,6 +12484,8 @@
+     memset(s_vp_tex_ht, 0, sizeof s_vp_tex_ht);
+     s_vp_tex_cursor = 0;
+     s_screen_copy_id = 0;
++    /* The HD dump's manifest is rewritten on close, not appended per bind. */
++    hd_dump_shutdown();
+     if (!s_d3d.initialized) {
+         s_d3d.vp_fp_n = 0;
+         s_d3d.vp_vs_n = 0;

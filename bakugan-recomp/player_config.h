@@ -1,12 +1,14 @@
 #pragma once
 #include <array>
+#include <optional>
 #include <string>
 #include <cstdint>
 #include "graphics_config.h"
 
 namespace player {
 constexpr int ACTION_COUNT = 25;
-constexpr int KEYMAP_VERSION = 2;
+// Version 3 is the one-time full player.ini reset for v1.5.2.
+constexpr int KEYMAP_VERSION = 3;
 constexpr int KEY_PREVIOUS = '1';
 constexpr int KEY_NEXT = '2';
 enum Action {
@@ -40,7 +42,10 @@ enum class BindingKind { None, Key, Mouse, Button, AxisPositive, AxisNegative };
 struct Binding {
     BindingKind kind = BindingKind::None;
     int code = 0;
+    bool operator==(const Binding &) const = default;
 };
+using BindingMap = std::array<Binding, ACTION_COUNT>;
+enum class GamepadProfile { PlayStation, Xbox, Nintendo, Generic, Count };
 enum class InputMode { Auto, KeyboardMouse, Gamepad };
 enum class MotionMode { Auto, Sensors, RightStick };
 enum class SixaxisProfile { Smooth, Standard, Fast, Custom };
@@ -48,6 +53,7 @@ enum class ButtonPromptStyle : int { PlayStation = 0, Xbox = 1, Nintendo = 2, Ke
 struct Config {
     std::wstring output = L"1080p", display_mode = L"borderless";
     std::wstring fsr = L"auto", aa_mode = L"smaa", language = L"auto", ui_language = L"auto";
+    std::wstring lod_bias = L"0", grade = L"off";
     std::wstring frame_gen = bakugan::FRAME_GEN_OFF;
     std::wstring button_prompts = L"auto";
     float sharpness = 0.6f, mouse_sensitivity = 0.5f, deadzone = 0.15f;
@@ -59,16 +65,21 @@ struct Config {
     MotionMode motion = MotionMode::Auto;
     SixaxisProfile sixaxis_profile = SixaxisProfile::Standard;
     std::string device_guid, device_serial;
-    std::array<Binding, ACTION_COUNT> keyboard{}, gamepad{};
+    BindingMap keyboard{};
+    std::array<std::optional<BindingMap>, static_cast<int>(GamepadProfile::Count)> gamepad_profiles;
+    std::optional<BindingMap> legacy_gamepad;
     int keymap_version = KEYMAP_VERSION;
     bool mouse_look = true, mouse_left_cross = true;
     /* Native PC control scheme: per-phase keyboard/mouse routing plus the Wii
      * pointer. Off restores the pre-scheme pad-only behaviour. */
     bool pc_controls = false;
+    bool hd_textures = true;
 };
 void apply_sixaxis_profile(Config &config, SixaxisProfile profile);
 const wchar_t *action_name(int action, bool english = false);
 Config defaults();
+const BindingMap &default_gamepad_bindings();
+const BindingMap &gamepad_bindings(const Config &config, GamepadProfile profile, bool use_legacy = false);
 bool has_input_overrides(const Config& config);
 std::wstring config_path();
 bool load(Config &config, const std::wstring &path, std::wstring *error = nullptr);
