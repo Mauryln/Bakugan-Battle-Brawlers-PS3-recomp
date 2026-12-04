@@ -27,6 +27,10 @@ SOURCE_ISO=""
 SOURCE_FOLDER=""
 EBOOT_OVERRIDE=""
 STAGING=""
+RECOMPLAUNCHER_MODE=0
+HD_TEXTURES_URL=""
+HD_TEXTURES_SHA256=""
+HD_TEXTURES_DIR=""
 
 if [[ -n "${PROTONPATH:-}" ]]; then
     PROTON_USER_SET=1
@@ -74,6 +78,10 @@ Opciones:
   --install-only        Solo instala/valida los datos del juego y sale
   --no-shortcuts        No crear accesos directos .desktop en menú/escritorio
   --check               Muestra rutas, Proton/Wine detectado y estado de instalación
+  --prepare             Prepara los datos del juego sin ventana (RecompLauncher)
+  --game <ruta>         ISO o carpeta PS3_GAME de origen para --prepare
+  --data <ruta>         Perfil de datos para RecompLauncher ({data})
+  --hd-textures <url>   Descarga el pack HD opcional durante --prepare
   -h, --help            Muestra esta ayuda
 
 Variables opcionales:
@@ -138,6 +146,59 @@ while [[ $# -gt 0 ]]; do
             CHECK_ONLY=1
             shift
             ;;
+        --prepare)
+            MODE="prepare"
+            MODE_EXPLICIT=1
+            shift
+            ;;
+        --game)
+            [[ $# -ge 2 ]] || { echo "ERROR: --game requiere una ruta" >&2; exit 2; }
+            if [[ -d "$2" ]]; then SOURCE_FOLDER="$2"; else SOURCE_ISO="$2"; fi
+            shift 2
+            ;;
+        --game=*)
+            _game_arg="${1#*=}"
+            if [[ -d "$_game_arg" ]]; then SOURCE_FOLDER="$_game_arg"; else SOURCE_ISO="$_game_arg"; fi
+            shift
+            ;;
+        --data)
+            [[ $# -ge 2 ]] || { echo "ERROR: --data requiere una ruta" >&2; exit 2; }
+            DATA_DIR="$2"
+            RECOMPLAUNCHER_MODE=1
+            shift 2
+            ;;
+        --data=*)
+            DATA_DIR="${1#*=}"
+            RECOMPLAUNCHER_MODE=1
+            shift
+            ;;
+        --hd-textures)
+            [[ $# -ge 2 ]] || { echo "ERROR: --hd-textures requiere una URL" >&2; exit 2; }
+            HD_TEXTURES_URL="$2"
+            shift 2
+            ;;
+        --hd-textures=*)
+            HD_TEXTURES_URL="${1#*=}"
+            shift
+            ;;
+        --hd-textures-sha256)
+            [[ $# -ge 2 ]] || { echo "ERROR: --hd-textures-sha256 requiere un hash" >&2; exit 2; }
+            HD_TEXTURES_SHA256="$2"
+            shift 2
+            ;;
+        --hd-textures-sha256=*)
+            HD_TEXTURES_SHA256="${1#*=}"
+            shift
+            ;;
+        --hd-textures-dir)
+            [[ $# -ge 2 ]] || { echo "ERROR: --hd-textures-dir requiere una ruta" >&2; exit 2; }
+            HD_TEXTURES_DIR="$2"
+            shift 2
+            ;;
+        --hd-textures-dir=*)
+            HD_TEXTURES_DIR="${1#*=}"
+            shift
+            ;;
         -h|--help)
             usage
             exit 0
@@ -149,6 +210,19 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+if [[ "$RECOMPLAUNCHER_MODE" -eq 1 ]]; then
+    DATA_DIR="$(realpath -m "$DATA_DIR")"
+    GAME_DIR="$DATA_DIR/game"
+    PREFIX_DIR="$DATA_DIR/pfx"
+    SHADERCACHE_DIR="$DATA_DIR/shadercache/vkd3d"
+    ELF_PATH="$GAME_DIR/PS3_GAME/USRDIR/EBOOT.elf"
+    PROTON_CONF="$DATA_DIR/linux_proton.conf"
+    CREATE_SHORTCUTS=0
+    SKIP_PROTON_PROMPT=1
+    export RECOMPLAUNCHER=1
+    export RECOMPLAUNCHER_DATA="$DATA_DIR"
+fi
 
 has_gui() {
     command -v zenity >/dev/null 2>&1 && [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]
@@ -770,6 +844,287 @@ install_game() {
     fi
 }
 
+prepare_progress() {
+    printf 'progress %s %s\n' "$1" "$2"
+}
+
+prepare_fail() {
+    echo "ERROR: $1" >&2
+    exit 1
+}
+
+sfo_title_id() {
+    local sfo="$1"
+    [[ -f "$sfo" ]] || return 1
+    if grep -aq 'BLUS30356' "$sfo"; then
+        printf 'BLUS30356\n'
+        return 0
+    fi
+    if grep -aq 'BLES00758' "$sfo"; then
+        printf 'BLES00758\n'
+        return 0
+    fi
+    return 1
+}
+
+resolve_ps3_source() {
+    local src="$1"
+    local direct_usr direct_sfo nested
+    direct_usr="$(find_ci_child "$src" "USRDIR" "d")"
+    direct_sfo="$(find_ci_child "$src" "PARAM.SFO" "f")"
+    if [[ -n "$direct_usr" && -n "$direct_sfo" ]]; then
+        printf '%s\n' "$src"
+        return 0
+    fi
+    nested="$(find "$src" -mindepth 1 -maxdepth 2 -type d -iname "PS3_GAME" | head -n 1)"
+    [[ -n "$nested" ]] && printf '%s\n' "$nested"
+}
+
+prepare_fingerprint() {
+    local src="$1"
+    if [[ -f "$src" ]]; then
+        printf '1|file|%s|%s|%s\n' "$src" "$(wc -c < "$src")" "$(stat -c %Y "$src" 2>/dev/null || echo 0)"
+    elif [[ -d "$src" ]]; then
+        local ps3 sfo_ticks
+        ps3="$(resolve_ps3_source "$src" || true)"
+        [[ -n "$ps3" ]] || ps3="$src"
+        sfo_ticks="$(stat -c %Y "$ps3/PARAM.SFO" 2>/dev/null || echo 0)"
+        printf '1|dir|%s|%s\n' "$ps3" "$sfo_ticks"
+    else
+        printf '1|raw|%s\n' "$src"
+    fi
+}
+
+install_hd_pack() {
+    [[ -n "$HD_TEXTURES_URL" ]] || return 0
+    local target="${HD_TEXTURES_DIR:-$DATA_DIR/mods/hd_textures}"
+    local parent
+    parent="$(dirname "$target")"
+    mkdir -p "$parent"
+
+    if [[ -n "$HD_TEXTURES_SHA256" && -f "$target/.installed" &&
+          "$(cat "$target/.installed" 2>/dev/null || true)" == "$HD_TEXTURES_SHA256" ]]; then
+        prepare_progress 0.98 "HD texture pack already installed"
+        return 0
+    fi
+
+    local tmp="$parent/hd_textures.zip.part"
+    rm -f "$tmp"
+    prepare_progress 0.90 "Downloading HD texture pack"
+    local downloaded=0
+    if command -v curl >/dev/null 2>&1; then
+        curl -fL --retry 2 --connect-timeout 30 --max-time 1800 -A BakuganSetup \
+            -o "$tmp" "$HD_TEXTURES_URL" >/dev/null 2>&1 && downloaded=1
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q --timeout=120 --tries=2 -U BakuganSetup -O "$tmp" "$HD_TEXTURES_URL" && downloaded=1
+    else
+        echo "WARNING: curl/wget not found; HD texture pack skipped" >&2
+        prepare_progress 0.98 "HD texture pack skipped (missing download tool)"
+        return 0
+    fi
+
+    if [[ "$downloaded" -ne 1 ]]; then
+        rm -f "$tmp"
+        echo "WARNING: HD texture pack download failed; continuing without it" >&2
+        prepare_progress 0.98 "HD texture pack skipped (run Set Up to retry)"
+        return 0
+    fi
+
+    if [[ -n "$HD_TEXTURES_SHA256" ]]; then
+        local actual
+        actual="$(sha256sum "$tmp" | awk '{print $1}')"
+        if [[ "${actual,,}" != "${HD_TEXTURES_SHA256,,}" ]]; then
+            rm -f "$tmp"
+            echo "WARNING: HD texture pack SHA-256 mismatch; continuing without it" >&2
+            prepare_progress 0.98 "HD texture pack skipped (checksum mismatch)"
+            return 0
+        fi
+    fi
+
+    prepare_progress 0.94 "Installing HD texture pack"
+    local extract="$parent/.hd_textures.$$"
+    rm -rf "$extract"
+    mkdir -p "$extract"
+    if command -v unzip >/dev/null 2>&1; then
+        unzip -q "$tmp" -d "$extract" >/dev/null 2>&1 || true
+    elif command -v 7z >/dev/null 2>&1; then
+        7z x -y -o"$extract" "$tmp" >/dev/null 2>&1 || true
+    elif command -v python3 >/dev/null 2>&1; then
+        if ! python3 - "$tmp" "$extract" <<'PY' >/dev/null 2>&1
+import sys
+import zipfile
+from pathlib import Path
+archive, out = Path(sys.argv[1]), Path(sys.argv[2])
+root = out.resolve()
+with zipfile.ZipFile(archive) as zf:
+    for info in zf.infolist():
+        if info.is_dir():
+            continue
+        name = info.filename.replace("\\", "/")
+        dest = (out / name).resolve()
+        if dest != root and root not in dest.parents:
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with zf.open(info) as src, open(dest, "wb") as dst:
+            dst.write(src.read())
+PY
+        then
+            rm -rf "$extract" "$tmp"
+            echo "WARNING: HD texture pack could not be extracted; continuing without it" >&2
+            prepare_progress 0.98 "HD texture pack skipped (extraction failed)"
+            return 0
+        fi
+    else
+        rm -rf "$extract" "$tmp"
+        echo "WARNING: unzip/7z not found; HD texture pack skipped" >&2
+        prepare_progress 0.98 "HD texture pack skipped (missing unzip tool)"
+        return 0
+    fi
+
+    mkdir -p "$target"
+    if [[ -d "$extract/hd_textures" ]]; then
+        cp -f "$extract/hd_textures"/*.dds "$target"/ 2>/dev/null || true
+        if [[ -f "$extract/hd_textures/manifest.json" ]]; then
+            cp -f "$extract/hd_textures/manifest.json" "$target"/ 2>/dev/null || true
+        fi
+    else
+        cp -f "$extract"/*.dds "$target"/ 2>/dev/null || true
+    fi
+    rm -rf "$extract" "$tmp"
+    if ! compgen -G "$target/*.dds" >/dev/null; then
+        echo "WARNING: HD texture pack contained no .dds files; continuing without it" >&2
+        prepare_progress 0.98 "HD texture pack skipped (empty archive)"
+        return 0
+    fi
+    if [[ -n "$HD_TEXTURES_SHA256" ]]; then
+        printf '%s' "$HD_TEXTURES_SHA256" > "$target/.installed"
+    fi
+    prepare_progress 0.98 "HD texture pack installed"
+    return 0
+}
+
+run_prepare() {
+    local marker="$GAME_DIR/.prepared-version"
+    local prepared_sfo="$GAME_DIR/PS3_GAME/PARAM.SFO"
+    mkdir -p "$DATA_DIR"
+    # A cancelled Set Up leaves staging folders behind: clear them before retrying.
+    find "$DATA_DIR" -mindepth 1 -maxdepth 1 -type d \
+        \( -name '.game.prepare.*' -o -name '.hd_textures.*' \) \
+        -exec rm -rf {} + 2>/dev/null || true
+    rm -f "$DATA_DIR/mods/hd_textures.zip.part"
+
+    local already=0
+    if [[ -f "$marker" ]] && is_valid_elf "$ELF_PATH" && sfo_title_id "$prepared_sfo" >/dev/null; then
+        already=1
+    fi
+
+    local source=""
+    if [[ -n "$SOURCE_FOLDER" ]]; then
+        source="$SOURCE_FOLDER"
+    elif [[ -n "$SOURCE_ISO" ]]; then
+        source="$SOURCE_ISO"
+    fi
+
+    if [[ -z "$source" ]]; then
+        if [[ "$already" -eq 0 ]]; then
+            prepare_fail "No se encontraron los datos preparados. Selecciona tu copia PS3 (BLES00758 o BLUS30356) y ejecuta Set Up de nuevo."
+        fi
+        install_hd_pack
+        prepare_progress 1 "Already built"
+        return 0
+    fi
+
+    local fingerprint
+    fingerprint="$(prepare_fingerprint "$source")"
+    if [[ "$already" -eq 1 && "$(cat "$marker" 2>/dev/null || true)" == "$fingerprint" ]]; then
+        install_hd_pack
+        prepare_progress 1 "Already built"
+        return 0
+    fi
+
+    [[ -e "$source" ]] || prepare_fail "No existe la ISO o carpeta indicada: $source"
+
+    local staging="$DATA_DIR/.game.prepare.$$"
+    STAGING="$staging"
+    rm -rf "$staging"
+    mkdir -p "$staging"
+
+    local source_ps3=""
+    if [[ -d "$source" ]]; then
+        prepare_progress 0.05 "Preparing game data from folder..."
+        source_ps3="$(resolve_ps3_source "$source" || true)"
+        [[ -n "$source_ps3" ]] || prepare_fail "La carpeta no contiene PS3_GAME ni PARAM.SFO + USRDIR: $source"
+        prepare_progress 0.10 "Copying game data..."
+        mkdir -p "$staging/PS3_GAME"
+        cp -a "$source_ps3"/. "$staging/PS3_GAME/" || prepare_fail "No se pudo copiar PS3_GAME desde $source_ps3"
+        prepare_progress 0.60 "Game data copied"
+    else
+        prepare_progress 0.05 "Mounting disc image..."
+        command -v 7z >/dev/null 2>&1 || prepare_fail "Falta '7z' (paquete 7zip/p7zip) para extraer imágenes .iso."
+        prepare_progress 0.10 "Extracting PS3_GAME from ISO..."
+        local extract_log="$staging/7z.log"
+        set +e
+        7z x -y -o"$staging" "$source" PS3_GAME >"$extract_log" 2>&1
+        set -e
+        rm -f "$extract_log"
+        prepare_progress 0.60 "Game data extracted"
+    fi
+
+    normalize_ps3_game_tree "$staging" || prepare_fail "Estructura PS3_GAME inválida tras preparar: $source"
+
+    local title
+    title="$(sfo_title_id "$staging/PS3_GAME/PARAM.SFO" || true)"
+    [[ -n "$title" ]] || prepare_fail "Edición incorrecta: se requiere BLES00758 (PAL) o BLUS30356 (NTSC-U)."
+
+    local usrdir="$staging/PS3_GAME/USRDIR"
+    local target_elf="$usrdir/EBOOT.elf"
+    if ! is_valid_elf "$target_elf"; then
+        prepare_progress 0.70 "Decrypting EBOOT.elf..."
+        local existing_elf
+        existing_elf="$(find_ci_child "$usrdir" "EBOOT.elf" "f")"
+        if [[ -n "$existing_elf" && "$existing_elf" != "$target_elf" ]] && is_valid_elf "$existing_elf"; then
+            mv -f "$existing_elf" "$target_elf"
+        else
+            local eboot_bin
+            eboot_bin="$(find_ci_child "$usrdir" "EBOOT.BIN" "f")"
+            [[ -n "$eboot_bin" ]] || prepare_fail "No se encontró EBOOT.elf ni EBOOT.BIN en $usrdir"
+            local key_args=()
+            if [[ -z "${BAKUGAN_KEY_VAULT:-}" ]]; then
+                if [[ -f "$HELPER_DIR/key_vault.json" ]]; then
+                    key_args=(--keys "$HELPER_DIR/key_vault.json")
+                elif [[ -f "$DATA_DIR/key_vault.json" ]]; then
+                    key_args=(--keys "$DATA_DIR/key_vault.json")
+                fi
+            fi
+            if ! env -u PYTHONHOME -u PYTHONPATH python3 "$HELPER_DIR/self_extract.py" \
+                    "${key_args[@]}" "$eboot_bin" "$target_elf" >/dev/null 2>&1; then
+                prepare_fail "No se pudo descifrar EBOOT.BIN. Usa un dump ya descifrado con EBOOT.elf."
+            fi
+        fi
+    fi
+    is_valid_elf "$target_elf" || prepare_fail "EBOOT.elf resultante no es un ELF válido."
+    prepare_progress 0.80 "Validating game data..."
+
+    rm -rf "$GAME_DIR"
+    mkdir -p "$(dirname "$GAME_DIR")"
+    mv "$staging" "$GAME_DIR"
+    STAGING=""
+
+    printf '%s' "$fingerprint" > "$GAME_DIR/.prepared-version"
+    local region="eu"
+    [[ "$title" == "BLUS30356" ]] && region="us"
+    printf 'region=%s\ntitle=%s\n' "$region" "$title" > "$DATA_DIR/region.ini"
+
+    install_hd_pack
+    prepare_progress 1 "Ready to play"
+    return 0
+}
+
+if [[ "$MODE" == "prepare" ]]; then
+    run_prepare
+    exit $?
+fi
+
 if [[ -n "$SET_PROTON_ARG" ]]; then
     if [[ "$SET_PROTON_ARG" != "GE-Proton" && "$SET_PROTON_ARG" != "UMU-Proton" ]]; then
         SET_PROTON_ARG="$(realpath -m "$SET_PROTON_ARG")"
@@ -814,7 +1169,12 @@ if [[ "$PROTON_ONLY" -eq 1 ]]; then
     exit 0
 fi
 
-if [[ "$FORCE_SETUP" -eq 1 || -n "$SOURCE_ISO" || -n "$SOURCE_FOLDER" ]] || ! is_valid_elf "$ELF_PATH"; then
+if [[ "$RECOMPLAUNCHER_MODE" -eq 1 ]]; then
+    if ! is_valid_elf "$ELF_PATH"; then
+        echo "ERROR: RecompLauncher data is not prepared: $ELF_PATH. Run Set Up again with your own PS3 copy (BLES00758 or BLUS30356)." >&2
+        exit 1
+    fi
+elif [[ "$FORCE_SETUP" -eq 1 || -n "$SOURCE_ISO" || -n "$SOURCE_FOLDER" ]] || ! is_valid_elf "$ELF_PATH"; then
     install_game
 fi
 
@@ -828,6 +1188,7 @@ mkdir -p "$DATA_DIR" "$PREFIX_DIR" "$SHADERCACHE_DIR"
 
 WIN_GAME_DIR="$(to_win_path "$GAME_DIR")"
 WIN_ELF_PATH="$(to_win_path "$ELF_PATH")"
+WIN_DATA_DIR="$(to_win_path "$DATA_DIR")"
 
 export WINEPREFIX="$PREFIX_DIR"
 export PROTONPATH
@@ -857,8 +1218,14 @@ cd "$PAYLOAD_DIR"
 TARGET_EXE="$PAYLOAD_DIR/BakuganLauncher.exe"
 TARGET_ARGS=()
 if [[ "$MODE" == "play" ]]; then
-    TARGET_EXE="$PAYLOAD_DIR/BakuganRecomp.exe"
-    TARGET_ARGS=("$WIN_ELF_PATH")
+    if [[ "$RECOMPLAUNCHER_MODE" -eq 1 ]]; then
+        TARGET_ARGS=("--play" "--game" "$WIN_GAME_DIR" "--data" "$WIN_DATA_DIR")
+    else
+        TARGET_EXE="$PAYLOAD_DIR/BakuganRecomp.exe"
+        TARGET_ARGS=("$WIN_ELF_PATH")
+    fi
+elif [[ "$RECOMPLAUNCHER_MODE" -eq 1 ]]; then
+    TARGET_ARGS=("--data" "$WIN_DATA_DIR")
 fi
 
 rc=0

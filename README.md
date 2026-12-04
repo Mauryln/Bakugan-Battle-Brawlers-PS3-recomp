@@ -5,7 +5,7 @@
 <p><strong>The PlayStation 3 release (<code>BLES00758</code> PAL / <code>BLUS30356</code> NTSC-U), statically recompiled into a native Windows x64 executable — 100% native execution with zero emulators.</strong></p>
 
 <p>
-<a href="https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.1"><img src="https://img.shields.io/badge/release-v1.5.1.1-blue.svg?style=flat-square" alt="Release: v1.5.1.1"></a>
+<a href="https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.2"><img src="https://img.shields.io/badge/release-v1.5.2-blue.svg?style=flat-square" alt="Release: v1.5.2"></a>
 <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D6?style=flat-square" alt="Platform: Windows x64">
 <img src="https://img.shields.io/badge/graphics-Direct3D%2012-107C10?style=flat-square" alt="Graphics: Direct3D 12">
 <img src="https://img.shields.io/badge/title-BLES00758%20%2F%20BLUS30356-c0392b?style=flat-square" alt="Title: BLES00758 / BLUS30356">
@@ -18,7 +18,7 @@
 
 <p>
 <a href="README.es.md"><strong>Versión en Español</strong></a> · 
-<a href="#whats-new-and-fixes-v151">What's New (v1.5.1)</a> ·
+<a href="#whats-new-and-fixes-v152">What's New (v1.5.2)</a> ·
 <a href="#system-requirements">System Requirements</a> · 
 <a href="#how-to-install-and-play">Installation Guide</a> · 
 <a href="#controls-and-sixaxis">Controls & Sixaxis</a> · 
@@ -54,11 +54,17 @@ The game is **fully playable from start to finish**: story mode, tutorials, batt
 
 ---
 
-## What's New and Fixes (v1.5.1)
+## What's New and Fixes (v1.5.2)
 
-[v1.5.1 release notes](docs/RELEASE_1.5.1.md) · [v1.5.1.1 hotfix notes](docs/RELEASE_1.5.1.1.md) · [v1.4.0](docs/RELEASE_1.4.0.md) · [v1.3.6](docs/RELEASE_1.3.6.md) · [v1.3.5](docs/RELEASE_1.3.5.md) · [v1.3.0](docs/RELEASE_1.3.0.md)
+[v1.5.2 release notes](docs/RELEASE_1.5.2.md) · [v1.5.1](docs/RELEASE_1.5.1.md) · [v1.5.1.1 hotfix](docs/RELEASE_1.5.1.1.md) · [v1.4.0](docs/RELEASE_1.4.0.md) · [v1.3.6](docs/RELEASE_1.3.6.md) · [v1.3.5](docs/RELEASE_1.3.5.md) · [v1.3.0](docs/RELEASE_1.3.0.md)
 
-This release consolidates everything prepared for the unreleased v1.5.0 and the controller hotfix.
+#### v1.5.2
+
+- **NTSC-U `BLUS30356`.** The installer and launcher accept the American disc and start the matching executable; PAL `BLES00758` keeps working.
+- **Graphics in the launcher.** Output mode, SMAA, anisotropy, texture LOD bias and colour grade persist in `player.ini` and appear in RecompLauncher. AA now runs after RCAS at output resolution, and the final pass removes banding with a half-LSB dither.
+- **Pause menu.** `Start` opens and closes the menu while Sixaxis tilt is active.
+- **Optional HD texture pack.** Scenery, HUD and effects are downloaded from the mods repository, checked by SHA-256 and stored in the game profile.
+- **Recomp Store.** Easy Setup, Linux AppImage support and the same manifest inside the ZIP and the AppImage.
 
 #### Hotfix v1.5.1.1
 
@@ -188,9 +194,23 @@ Measured with the 4P battle bench (`diagnostics/battle4p-bench`, same recorded r
 - **Installer hardening.** The uninstaller rejects install paths and children that resolve through reparse points or junctions before deleting anything.
 - **Documentation.** Both READMEs include 17 WebP screenshots of the restored shop and the dynamic prompts.
 
+### VirusTotal verification for v1.5.2
+
+Pending upload; the release is published only after every artifact reports zero detections.
+
+| File | SHA-256 | VirusTotal |
+| --- | --- | --- |
+| `BakuganRecomp.exe` | `50b405a1892dae7b0e8092e2b5403add19561caa8fa744d21ec5abd5fe76c5f3` | Pending |
+| `BakuganRecomp-US.exe` | `6207afad10a7547a11621beb6e36a74f981b12bc70d464a030e4051d8afbfc94` | Pending |
+| `BakuganLauncher.exe` | `cb4722834851ae2fc84b23d76dd37c4c69d47ab0022c574bd8d4c20955b3c7b5` | Pending |
+| `BakuganSetup.exe` | `9c08123d3c02ec1717bbe285eedb1e957c44329078cba32be42cd88827de0718` | Pending |
+| `Uninstall.exe` | `28b2bd5794c51887741961fee175b1add525532268addd1a3495dee6caa180ef` | Pending |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip` | `dec972c806b687943fd706196dcaa18a1a935a424621d17b4d72c297d1a3d97b` | Pending |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage` | `38fb4b9b346f477ee4cc7ac821f77d47225f534b32be0b7e3e950d73404e76f3` | Pending |
+
 ### VirusTotal verification for v1.5.1.1
 
-All five release artifacts report zero detections.
+The v1.5.1.1 artifacts reported zero detections.
 
 | File | SHA-256 | VirusTotal |
 | --- | --- | --- |
@@ -200,7 +220,7 @@ All five release artifacts report zero detections.
 | `Uninstall.exe` | `d55960377cdd7f57ee6187f6c30ebb503ea1d4412b705e23d82812072d0070a0` | [0/69](https://www.virustotal.com/gui/file/d55960377cdd7f57ee6187f6c30ebb503ea1d4412b705e23d82812072d0070a0) |
 | `Bakugan-Battle-Brawlers-Recomp-1.5.1.1-win64.zip` | `1be8387531fa7bba8143ed42c68f8a0a2374ae43c3670b5bfe122162f7ae8321` | [0/67](https://www.virustotal.com/gui/file/1be8387531fa7bba8143ed42c68f8a0a2374ae43c3670b5bfe122162f7ae8321) |
 
-The capabilities below ship from earlier releases and remain active in v1.5.1.1.
+The capabilities below ship from earlier releases and remain active in v1.5.2.
 
 ### D3D12 Performance & Graphics
 - **AMD FSR 3.1 Frame Generation (Optical Flow)**: Interpolates 30 native FPS to ~60 presented FPS in compatible arenas with **HUD separation (`hudless`)** so menus, cards, and UI elements stay sharp without ghosting.
@@ -255,7 +275,7 @@ You must provide your own legally dumped disc image as an **ISO file (`.iso`)** 
 ## How to Install and Play
 
 ### Fresh Installation
-1. Download the complete release archive **`Bakugan-Battle-Brawlers-Recomp-1.5.1.1-win64.zip`** from the [GitHub release](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.1).
+1. Download the complete release archive **`Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip`** from the [GitHub release](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.2).
 2. Extract the entire ZIP archive into a folder of your choice (keep `payload` beside `BakuganSetup.exe`).
 3. Run **`BakuganSetup.exe`** from the extracted directory.
 4. Select your **PAL Disc ISO (`BLES00758`)** or **NTSC-U Disc ISO (`BLUS30356`)**, or the extracted **`PS3_GAME`** folder (using **ISO...** or **Folder...**).
@@ -271,11 +291,11 @@ You must provide your own legally dumped disc image as an **ISO file (`.iso`)** 
 - **System requirements**: `umu-launcher` (`umu-run`), `zenity`, `7zip` (`7z`), and a Vulkan 1.3-capable GPU (for `vkd3d-proton` / Direct3D 12).
 - **Install and run**:
   ```bash
-  chmod +x Bakugan-Battle-Brawlers-Recomp-1.5.1.1-x86_64.AppImage
-  ./Bakugan-Battle-Brawlers-Recomp-1.5.1.1-x86_64.AppImage
+  chmod +x Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage
+  ./Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage
   ```
 - On first launch, it asks for your European `.iso` or extracted `PS3_GAME` folder (`BLES00758`), lets you pick a Proton version (`GE-Proton` via `umu-run` by default, `UMU-Proton`, or any local Steam/custom Proton saved in `~/.local/share/BakuganRecomp/linux_proton.conf`), stores game data, prefix, and saves in `~/.local/share/BakuganRecomp/`, and creates Desktop and application menu shortcuts (automatically skipped when managed by Gear Lever or AppImageLauncher). Optional flags: `--play` (launch directly), `--proton` / **"Select Proton Version"** action (change Proton version; `PROTONPATH=...` overrides it), `--setup` (re-run installer) and `--check` (show paths and install state). Run it with `--help` for the full list.
-- **SHA-256 (`Bakugan-Battle-Brawlers-Recomp-1.5.1.1-x86_64.AppImage`)**: `16805c51ce7431380896fc392d587270adbd66e9370e96a402c81cc89866efcb`
+- **SHA-256 (`Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage`)**: `38fb4b9b346f477ee4cc7ac821f77d47225f534b32be0b7e3e950d73404e76f3`
 
 ---
 

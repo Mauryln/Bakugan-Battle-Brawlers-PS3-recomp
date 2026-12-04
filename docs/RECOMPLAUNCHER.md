@@ -34,7 +34,9 @@ A partir de esta integración, los desarrollos de **Bakugan: Battle Brawlers —
    - Todos los cambios de integración son **opt-in**: sin los argumentos del lanzador, `BakuganRecomp.exe`, `BakuganLauncher.exe` y `BakuganSetup.exe` deben comportarse igual que siempre.
    - `BakuganRecomp.exe` acepta `--game <ruta>` (archivo `EBOOT.elf` o carpeta con `PS3_GAME`) y `--data <ruta>`.
    - `BakuganSetup.exe --prepare --game=<ruta> --data=<ruta>` se ejecuta sin ventana, emite progreso con `progress 0.xx <texto>` usando punto decimal (`InvariantCulture`), valida `BLES00758`/`BLUS30356` en `PARAM.SFO`, mantiene idempotencia mediante `.prepared-version`, escribe `region.ini` y deja que el launcher elija el ejecutable regional (no copia binarios a `{data}`), y soporta `keeps_copy: true` cuando RecompLauncher omite `--game` al actualizar.
-   - `start.program` es `payload/BakuganLauncher.exe` con `--play`: arranca el `BakuganRecomp.exe`/`BakuganRecomp-US.exe` que corresponde a `region.ini`, sin ventana y esperando al juego. Los placeholders no se expanden en `start.program`.
+   - `start.program` y `prepare.program` listan primero el AppImage de Linux y después `payload/BakuganLauncher.exe`/`BakuganSetup.exe`; así el mismo manifiesto sirve en Windows y Linux. Los placeholders no se expanden en `start.program`.
+   - `AppRun` implementa `--prepare`, `--game=`, `--data=`, `--hd-textures*` y `--play` con `--data`: prepara los datos sin ventana, escribe `.prepared-version` y `region.ini` en `{data}`, y arranca `BakuganLauncher.exe --play --game Z:… --data Z:…` bajo Proton para elegir el ejecutable regional. Sin esos flags conserva el flujo standalone (zenity y `~/.local/share/BakuganRecomp`).
+   - `system.linux` declara glibc 2.35 y Vulkan 1.3; el AppImage lleva `recomplauncher.json` en la raíz del AppDir.
    - `prepare.done` exige `EBOOT.elf`, `PARAM.SFO` y el marcador `.prepared-version`, que se escribe después de terminar la copia.
    - Respetar las variables de entorno del lanzador (`RECOMPLAUNCHER=1`, `RECOMPLAUNCHER_DATA`, `RECOMPLAUNCHER_MODE`, `RECOMPLAUNCHER_PAD`).
 
@@ -50,6 +52,7 @@ A partir de esta integración, los desarrollos de **Bakugan: Battle Brawlers —
    - El pack de texturas **nunca** vive en este repositorio ni en sus releases. Se publica en el repositorio de mods <https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods> (`release hd-textures-1.0`, asset `bakugan-hd-textures-1.0.zip`), generado por el jugador desde su propia copia.
    - `recomplauncher.json` lo ofrece como tick opcional de `prepare.options` (`id: hd_textures`) con `--hd-textures=<url>`, `--hd-textures-sha256=<hash>` y `--hd-textures-dir={data}/mods/hd_textures`; `BakuganSetup.exe` lo descarga, verifica el SHA-256 y lo extrae ahí.
    - `folders.recompdata` (`{data}`) es la base única para este pack y los mods futuros (`{data}/mods`). `Graphics/HDTextures` en `player.ini` (setting "HD texture pack") lo activa o desactiva sin borrar archivos; `0` fuerza `PS3_HD_TEX=0`. El runtime lo encuentra por `RECOMPLAUNCHER_DATA` (`{data}/mods/hd_textures`), sin variables de entorno.
+   - `AppRun` descarga y extrae el mismo pack en Linux dentro de `--prepare`, con la misma verificación SHA-256 y el mismo comportamiento opcional: un fallo de red avisa y termina con código 0.
    - Las acciones "Mods folder" (`open: recompdata/mods`) y "HD textures" (`clear: recompdata/mods/hd_textures`) permiten abrirlo o eliminarlo desde el lanzador. `clear` exige carpeta/subcarpeta resoluble. Un fallo de red no rompe el setup: el paso es opcional y el resto continúa con código 0.
    - El alcance distribuido es el set validado (escenarios, HUD y efectos). Personajes, ropa y cartas quedan fuera: sus shaders no toleran el cambio y generan artefactos.
 

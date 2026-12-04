@@ -1,12 +1,20 @@
 ﻿# Assemble the Windows release without removing previous packages.
-param([string]$BuildDir, [switch]$Preview, [switch]$SkipReleaseNotes, [string]$ReuseSetupPath)
+param([string]$BuildDir, [switch]$Preview, [switch]$SkipReleaseNotes,
+      [string]$ReuseSetupPath, [string]$ReleaseDir)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$version = '1.5.1'
-$stamp = Get-Date -Format 'yyyyMMdd-HHmmssfff'
-$rel = Join-Path $root "diagnostics\release-$version-$stamp"
-& (Join-Path $PSScriptRoot 'build.ps1') -BuildDir $BuildDir -OutputDir $rel -ReuseSetupPath $ReuseSetupPath
+$version = '1.5.2'
+if ($ReleaseDir) {
+    $rel = (Resolve-Path -LiteralPath $ReleaseDir).Path
+    if (-not (Test-Path -LiteralPath $rel -PathType Container)) {
+        throw "No existe la carpeta de release: $ReleaseDir"
+    }
+} else {
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmssfff'
+    $rel = Join-Path $root "diagnostics\release-$version-$stamp"
+    & (Join-Path $PSScriptRoot 'build.ps1') -BuildDir $BuildDir -OutputDir $rel -ReuseSetupPath $ReuseSetupPath
+}
 
 foreach ($binary in @('BakuganSetup.exe', 'payload\BakuganSetup.exe', 'payload\BakuganLauncher.exe', 'payload\BakuganRecomp.exe', 'payload\BakuganRecomp-US.exe', 'payload\Uninstall.exe')) {
     $file = Get-Item -LiteralPath (Join-Path $rel $binary)

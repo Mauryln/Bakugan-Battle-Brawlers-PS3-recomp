@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-VERSION="1.4.0"
+VERSION="1.5.2"
 PAYLOAD_ARG=""
 ZIP_ARG=""
 OUTPUT_ARG=""
@@ -21,7 +21,7 @@ Uso:
 Opciones:
   --payload <dir>        Carpeta payload ya armada
   --zip <ruta.zip>       ZIP de release Windows v1.4.0 con payload/
-  --version <ver>        Versión del paquete (por defecto: 1.4.0)
+  --version <ver>        Versión del paquete (por defecto: 1.5.2)
   --output <ruta>        Ruta final del .AppImage
   --appimagetool <ruta>  Ruta a appimagetool
   --no-local-keys        No incluir keys/key_vault.json aunque exista keys/key_vault.cs
@@ -156,6 +156,13 @@ mkdir -p \
 
 cp -a "$PAYLOAD_SRC"/. "$APPDIR/usr/share/bakugan-recomp/payload/"
 rm -f "$APPDIR/usr/share/bakugan-recomp/payload/Uninstall.exe"
+
+MANIFEST_SRC="$REPO_ROOT/recomplauncher.json"
+if [[ ! -f "$MANIFEST_SRC" ]]; then
+    echo "ERROR: Falta recomplauncher.json en la raíz del repositorio: $MANIFEST_SRC" >&2
+    exit 1
+fi
+install -m 0644 "$MANIFEST_SRC" "$APPDIR/recomplauncher.json"
 
 install -m 0755 "$SCRIPT_DIR/AppRun" "$APPDIR/AppRun"
 install -m 0644 "$SCRIPT_DIR/bakugan-recomp.desktop" "$APPDIR/bakugan-recomp.desktop"
