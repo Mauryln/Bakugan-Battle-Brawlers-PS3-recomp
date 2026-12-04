@@ -7,7 +7,7 @@
     {
       "id": "game",
       "role": "game",
-      "label": "Your own PlayStation 3 copy of Bakugan: Battle Brawlers: a decrypted .iso disc image or an extracted folder containing PS3_GAME (PAL BLES00758 or NTSC-U BLUS30356).",
+      "label": "Your own PlayStation 3 copy of Bakugan: Battle Brawlers: an .iso disc image or an extracted folder containing PS3_GAME (PAL BLES00758 or NTSC-U BLUS30356). Set Up decrypts EBOOT.BIN from either.",
       "formats": [
         { "type": "file", "extensions": ["iso"] },
         { "type": "folder" }

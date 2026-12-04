@@ -198,11 +198,14 @@ cp -f "$ICON_DST" "$APPDIR/usr/share/icons/hicolor/256x256/apps/bakugan-recomp.p
 ln -sfn "bakugan-recomp.png" "$APPDIR/.DirIcon"
 
 if [[ "$INCLUDE_LOCAL_KEYS" -eq 1 && -f "$REPO_ROOT/keys/key_vault.cs" ]]; then
-    echo "Incluyendo keys/key_vault.cs local (gitignored) como key_vault.json en el AppImage local."
+    echo "Incluyendo keys/key_vault.cs local (gitignored) como key_vault.json en el AppImage."
     python3 "$SCRIPT_DIR/self_extract.py" --import-cs-keys \
         "$REPO_ROOT/keys/key_vault.cs" \
         "$APPDIR/usr/lib/bakugan-recomp/key_vault.json" >/dev/null
-    chmod 0600 "$APPDIR/usr/lib/bakugan-recomp/key_vault.json"
+    # The AppImage is run by another user; the helper must be world-readable.
+    chmod 0644 "$APPDIR/usr/lib/bakugan-recomp/key_vault.json"
+elif [[ "$INCLUDE_LOCAL_KEYS" -eq 1 ]]; then
+    echo "AVISO: no se encontró keys/key_vault.cs; el AppImage necesitará un EBOOT.elf ya descifrado." >&2
 fi
 
 APPIMAGETOOL=""

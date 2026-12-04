@@ -15,6 +15,7 @@ Windows x64 build `1.5.2.0` and Linux AppImage. First release with the NTSC-U di
 - **Controller profiles and keymap v3.** Each pad resolves to a PlayStation, Xbox, Nintendo or Generic profile; face buttons, prompts and per-profile bindings follow the device. `player.ini` migrates once to keymap v3, with the new profile sections and binding layout.
 - **Launcher refresh.** New layout and visual pass, per-profile mapping editor, connected device name, HD install button and Sixaxis/mouse sliders.
 - **HD texture pack (optional).** Upscaled scenery, HUD and effects, downloaded from the separate mods repository, verified by SHA-256 and stored in the game profile (`{data}/mods/hd_textures`). The launcher has a checkbox and an Install/Remove button; RecompLauncher offers it as an optional Set Up tick. Characters, clothes and cards stay on the original textures.
+- **Linux decryption parity.** The AppImage carries the same SELF key material as the Windows installer and decrypts `EBOOT.BIN` during Set Up, so a pre-decrypted dump is not required.
 - **Recomp Store / RecompLauncher.** `recomplauncher.json` ships in the Windows ZIP and inside the AppImage, with Easy Setup (`game` input and `prepare`), Windows and Linux start programs, Linux system requirements, saves, cache, mods actions and the graphics settings above.
 
 ### Install / Upgrade
@@ -45,9 +46,10 @@ Builds: clang-cl and Ninja, Release `/O2`, CFG/ASLR/DEP/high-entropy VA; the lau
 | `BakuganLauncher.exe` | `79fc9e826bdec86c1e98439f79dc59aa521c9a0092fa7225a9658b19d9d26fe3` | PENDING |
 | `BakuganSetup.exe` | `ada4e75f92e2e7d196f55d3d4e6164549ee068b812ebed6a44b9f49b95cdec6a` | PENDING |
 | `Uninstall.exe` | `24143035883ddce08530f3cc2751339d95e0501ff242c162ee49e7e4b7d343a9` | PENDING |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage` | `41f7de5790cb778bfa095ab2c8f458820324e629808d474224123d68a373747f` | PENDING |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage` | `44418e1cef5d514be3815679ffc5409e63c6b9f7540fd6cdbaed34cdfa3b2b71` | PENDING |
 
-`Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip` SHA-256: `7496a00c4a54e053985c93f3b199729286a01daa067374b5cd583ad5970ef811`
+`Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip` SHA-256: `cf42167e9a7b559428a7a656ff24be6dab44be7997db7f16afee29355282b1d8`
+
 
 
 
@@ -66,6 +68,7 @@ Compilación `1.5.2.0` para Windows x64 y AppImage de Linux. Primera versión co
 - **Perfiles de mando y keymap v3.** Cada mando se resuelve como perfil PlayStation, Xbox, Nintendo o genérico; los botones, los iconos y los bindeos por perfil siguen al dispositivo. `player.ini` migra una vez a keymap v3, con las nuevas secciones de perfil y el nuevo formato de asignaciones.
 - **Renovación del launcher.** Nueva disposición y pasada visual, editor de mapeo por perfil, nombre del mando conectado, botón de instalación HD y sliders de Sixaxis/ratón.
 - **Pack HD opcional.** Escenarios, HUD y efectos ampliados, descargados del repositorio de mods, verificados por SHA-256 y guardados en el perfil (`{data}/mods/hd_textures`). El launcher tiene casilla y botón Instalar/Quitar; RecompLauncher lo ofrece como tick opcional del Set Up. Personajes, ropa y cartas mantienen las texturas originales.
+- **Descifrado en Linux.** El AppImage lleva el mismo material de claves SELF que el instalador de Windows y descifra `EBOOT.BIN` durante el Set Up, así que no hace falta un dump previamente descifrado.
 - **Recomp Store / RecompLauncher.** `recomplauncher.json` viaja en el ZIP de Windows y dentro del AppImage, con Easy Setup (input `game` y `prepare`), programas de arranque para Windows y Linux, requisitos de Linux, partidas, caché, acciones de mods y los ajustes gráficos anteriores.
 
 ### Instalar / Actualizar
@@ -96,6 +99,6 @@ Compilación: clang-cl y Ninja, Release `/O2`, CFG/ASLR/DEP/high-entropy VA; el 
 | `BakuganLauncher.exe` | `79fc9e826bdec86c1e98439f79dc59aa521c9a0092fa7225a9658b19d9d26fe3` | PENDING |
 | `BakuganSetup.exe` | `ada4e75f92e2e7d196f55d3d4e6164549ee068b812ebed6a44b9f49b95cdec6a` | PENDING |
 | `Uninstall.exe` | `24143035883ddce08530f3cc2751339d95e0501ff242c162ee49e7e4b7d343a9` | PENDING |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage` | `41f7de5790cb778bfa095ab2c8f458820324e629808d474224123d68a373747f` | PENDING |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage` | `44418e1cef5d514be3815679ffc5409e63c6b9f7540fd6cdbaed34cdfa3b2b71` | PENDING |
 
-`Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip` SHA-256: `7496a00c4a54e053985c93f3b199729286a01daa067374b5cd583ad5970ef811`
+`Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip` SHA-256: `cf42167e9a7b559428a7a656ff24be6dab44be7997db7f16afee29355282b1d8`

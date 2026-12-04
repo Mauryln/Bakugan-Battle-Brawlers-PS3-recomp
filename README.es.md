@@ -206,8 +206,8 @@ Pendiente de subida; la release se publica solo cuando todos los artefactos dan 
 | `BakuganLauncher.exe` | `79fc9e826bdec86c1e98439f79dc59aa521c9a0092fa7225a9658b19d9d26fe3` | Pendiente |
 | `BakuganSetup.exe` | `ada4e75f92e2e7d196f55d3d4e6164549ee068b812ebed6a44b9f49b95cdec6a` | Pendiente |
 | `Uninstall.exe` | `24143035883ddce08530f3cc2751339d95e0501ff242c162ee49e7e4b7d343a9` | Pendiente |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip` | `7496a00c4a54e053985c93f3b199729286a01daa067374b5cd583ad5970ef811` | Pendiente |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage` | `41f7de5790cb778bfa095ab2c8f458820324e629808d474224123d68a373747f` | Pendiente |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip` | `cf42167e9a7b559428a7a656ff24be6dab44be7997db7f16afee29355282b1d8` | Pendiente |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage` | `44418e1cef5d514be3815679ffc5409e63c6b9f7540fd6cdbaed34cdfa3b2b71` | Pendiente |
 
 ### Verificación de la v1.5.1.1 en VirusTotal
 
@@ -295,8 +295,9 @@ Debes proporcionar tu propia copia legal del disco en formato **archivo ISO (`.i
   chmod +x Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage
   ./Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage
   ```
+- El Set Up descifra `EBOOT.BIN` con el mismo material de claves que el instalador de Windows; no hace falta un dump previamente descifrado.
 - En el primer arranque pide tu archivo `.iso` o carpeta `PS3_GAME` (`BLES00758` PAL o `BLUS30356` NTSC-U), permite elegir la versión de Proton (`GE-Proton` mediante `umu-run` por defecto, `UMU-Proton` o cualquier Proton local de Steam/personalizado guardado en `~/.local/share/BakuganRecomp/linux_proton.conf`), guarda los datos, prefijo y partidas en `~/.local/share/BakuganRecomp/` y crea los accesos directos en el escritorio y en el menú de aplicaciones (se omiten automáticamente si usas Gear Lever o AppImageLauncher para evitar duplicados). Flags opcionales: `--play` (iniciar directo), `--proton` / acción **"Select Proton Version"** (cambiar Proton; `PROTONPATH=...` tiene prioridad), `--setup` (reabrir el asistente) y `--check` (mostrar rutas y estado de la instalación). Ejecútalo con `--help` para ver la lista completa.
-- **SHA-256 (`Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage`)**: `41f7de5790cb778bfa095ab2c8f458820324e629808d474224123d68a373747f`
+- **SHA-256 (`Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage`)**: `44418e1cef5d514be3815679ffc5409e63c6b9f7540fd6cdbaed34cdfa3b2b71`
 
 ---
 

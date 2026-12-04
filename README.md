@@ -206,8 +206,8 @@ Pending upload; the release is published only after every artifact reports zero 
 | `BakuganLauncher.exe` | `79fc9e826bdec86c1e98439f79dc59aa521c9a0092fa7225a9658b19d9d26fe3` | Pending |
 | `BakuganSetup.exe` | `ada4e75f92e2e7d196f55d3d4e6164549ee068b812ebed6a44b9f49b95cdec6a` | Pending |
 | `Uninstall.exe` | `24143035883ddce08530f3cc2751339d95e0501ff242c162ee49e7e4b7d343a9` | Pending |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip` | `7496a00c4a54e053985c93f3b199729286a01daa067374b5cd583ad5970ef811` | Pending |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage` | `41f7de5790cb778bfa095ab2c8f458820324e629808d474224123d68a373747f` | Pending |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip` | `cf42167e9a7b559428a7a656ff24be6dab44be7997db7f16afee29355282b1d8` | Pending |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage` | `44418e1cef5d514be3815679ffc5409e63c6b9f7540fd6cdbaed34cdfa3b2b71` | Pending |
 
 ### VirusTotal verification for v1.5.1.1
 
@@ -295,8 +295,9 @@ You must provide your own legally dumped disc image as an **ISO file (`.iso`)** 
   chmod +x Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage
   ./Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage
   ```
+- Set Up decrypts `EBOOT.BIN` with the same key material as the Windows installer; a pre-decrypted dump is not required.
 - On first launch, it asks for your `.iso` or extracted `PS3_GAME` folder (`BLES00758` PAL or `BLUS30356` NTSC-U), lets you pick a Proton version (`GE-Proton` via `umu-run` by default, `UMU-Proton`, or any local Steam/custom Proton saved in `~/.local/share/BakuganRecomp/linux_proton.conf`), stores game data, prefix, and saves in `~/.local/share/BakuganRecomp/`, and creates Desktop and application menu shortcuts (automatically skipped when managed by Gear Lever or AppImageLauncher). Optional flags: `--play` (launch directly), `--proton` / **"Select Proton Version"** action (change Proton version; `PROTONPATH=...` overrides it), `--setup` (re-run installer) and `--check` (show paths and install state). Run it with `--help` for the full list.
-- **SHA-256 (`Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage`)**: `41f7de5790cb778bfa095ab2c8f458820324e629808d474224123d68a373747f`
+- **SHA-256 (`Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage`)**: `44418e1cef5d514be3815679ffc5409e63c6b9f7540fd6cdbaed34cdfa3b2b71`
 
 ---
 
