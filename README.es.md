@@ -135,21 +135,6 @@ Conservan modelos, animaciones y audio; las variantes de elemento reutilizan el 
 
 </details>
 
-### Naga — adelanto experimental
-
-Naga se incluye como un adelanto aparte, no como una incorporación terminada. El disco retail contiene el modelo real del monstruo, texturas, audio y su fila de parámetros, y esta versión los restaura en la tienda, pero el resto sigue siendo provisional:
-
-- **Sin modelo de esfera.** La forma de esfera reutiliza la malla de Dragonoid con texturas de Naga, y el retrato pequeño de la tienda es provisional.
-- **Clips de combate reutilizados.** El idle y la pose se ven aceptables, pero las animaciones de ataque son clips de Dragonoid y no encajan con las proporciones de Naga.
-- **Balance de prueba.** 470 G, stats 4/4/4/3/4, Darkus, 500 P.
-- **Overlay opcional.** Solo aparece con el overlay local `mods/naga/` (`PS3_MOD_NAGA=1`); el overlay no se incluye en el instalador ni en el archivo de la release.
-
-Es un adelanto del siguiente paso: añadir más Bakugan especiales como mods sin tocar el ejecutable. El plan técnico está en [Naga Fase 2](docs/NAGA_FASE2.md).
-
-![Naga en la tienda con el overlay local opcional](docs/images/v1.5.1/shop-naga-optional.webp)
-
-*Naga en la tienda restaurada con el overlay local opcional.*
-
 ### Iconos de botones dinámicos
 
 Con **Iconos de botones → Automático**, cada aviso usa el dispositivo del jugador que lo recibe. En la captura, J1 juega con mando de PlayStation y J2 con mando de Nintendo en el mismo duelo de sincronización. En los menús manda J1. Al conectar o desconectar un mando, los iconos cambian sin reiniciar, y los estilos manuales cubren PlayStation, Xbox, Nintendo y teclado y ratón. Las cartas de inicio, cartas de habilidades, la pantalla de preparación y los duelos locales muestran los iconos de cada participante, mientras que la guía compartida inferior lista ambos dispositivos en el orden de los retratos.

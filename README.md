@@ -135,21 +135,6 @@ They keep their models, animations and audio; the element variants reuse the spe
 
 </details>
 
-### Naga — experimental preview
-
-Naga is included as a separate preview, not as a finished roster addition. The retail disc contains Naga's real monster model, textures, audio and parameter row, and this build restores them in the shop, but the rest is still provisional:
-
-- **No sphere model yet.** The ball form reuses Dragonoid's mesh with Naga textures, and the small shop portrait is a placeholder.
-- **Reused combat clips.** Idle and stance read acceptably, but the attack animations are Dragonoid clips and do not match Naga's proportions.
-- **Test balance.** 470 G, stats 4/4/4/3/4, Darkus, 500 P.
-- **Optional overlay.** It only appears with the local `mods/naga/` overlay (`PS3_MOD_NAGA=1`); the overlay is not included in the installer or the release archive.
-
-It is a preview of the next step: adding more special Bakugan as mods without touching the executable. The technical plan is in [Naga Phase 2](docs/NAGA_FASE2.md).
-
-![Naga in the shop with the optional local overlay](docs/images/v1.5.1/shop-naga-optional.webp)
-
-*Naga in the restored shop with the optional local overlay.*
-
 ### Dynamic button prompts
 
 With **Button icons → Auto**, every prompt uses the device of the player who receives it. In the capture, P1 plays with a PlayStation pad and P2 with a Nintendo pad in the same timing duel. In menus the style follows J1. Plugging or unplugging a pad updates the prompts without restarting, and the manual styles cover PlayStation, Xbox, Nintendo and keyboard and mouse. Gate Cards, Ability Cards, the ready screen and local timing duels show each participant's icons, while the shared hint bar lists both devices in portrait order.
