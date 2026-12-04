@@ -42,16 +42,23 @@ publica como mod opcional en el repositorio separado
 Integración con RecompLauncher (`recomplauncher.json`):
 
 - tick opcional del setup (`prepare.options`, `id: hd_textures`) que descarga el
-  zip del repo de mods, verifica SHA-256 y lo extrae en `{data}/hd_textures`;
-- `start.env` con `BAKUGAN_HD_TEXTURES_DIR = {data}/hd_textures`;
-- ajuste "HD texture pack" (`Graphics/HDTextures`) para activarlo o apagarlo;
-- acción "HD textures" que borra el pack del perfil.
+  zip del repo de mods, verifica SHA-256 y lo extrae en `{data}/mods/hd_textures`;
+- carpeta `mods` (`{data}/mods`) para este pack y los mods futuros, con acciones
+  "Mods folder" y "HD textures";
+- ajuste "HD texture pack" (`Graphics/HDTextures`) para activarlo o apagarlo.
 
 Sin RecompLauncher, `BakuganLauncher.exe` ofrece lo mismo en "Pantalla y
 gráficos": la casilla "Texturas HD" y el botón "Instalar", que delega en el
 `BakuganSetup.exe` contiguo (`--hd-textures-dir`) y extrae en
-`assets\hd_textures` junto al ejecutable. El mismo botón pasa a "Quitar" cuando
-el pack está instalado. Si el setup no está, abre la página del release.
+`%LOCALAPPDATA%\BakuganRecomp\mods\hd_textures`, junto a partidas y ajustes. El
+mismo botón pasa a "Quitar" cuando el pack está instalado; al instalar se borra
+la copia antigua de `assets\hd_textures`. Si el setup no está, abre la página del
+release.
+
+El runtime busca el pack, por este orden, en `BAKUGAN_HD_TEXTURES_DIR`,
+`%LOCALAPPDATA%\BakuganRecomp\mods\hd_textures` (o `{data}/mods/hd_textures` con
+`RECOMPLAUNCHER_DATA`), `{data}/hd_textures` (instalaciones anteriores),
+`assets\hd_textures` junto al ejecutable y el directorio de trabajo.
 
 Herramientas:
 
@@ -249,9 +256,11 @@ Variables:
 | `BAKUGAN_HD_TEXTURES_DIR` | ruta explícita del pack |
 | `PS3_HD_TEX_BUDGET_MB` | presupuesto de VRAM del pack, por defecto 512 |
 
-Rutas buscadas sin `BAKUGAN_HD_TEXTURES_DIR`: `assets\hd_textures`,
-`..\assets\hd_textures` y `..\..\bakugan-recomp\assets\hd_textures` relativas al
-ejecutable, más las mismas desde el directorio de trabajo.
+Rutas buscadas sin `BAKUGAN_HD_TEXTURES_DIR`, en orden: `mods\hd_textures` dentro
+del perfil del juego (`%LOCALAPPDATA%\BakuganRecomp`), `{data}\mods\hd_textures` y
+`{data}\hd_textures` con `RECOMPLAUNCHER_DATA`, `assets\hd_textures` y
+`..\assets\hd_textures` relativas al ejecutable, más las variantes desde el
+directorio de trabajo.
 
 Al arrancar se registra `[hd_tex] N asset(s) in <ruta> (P PNG, B BC7 DDS, S skipped)`
 y el modo elegido. Luego, por asset rechazado una sola vez:

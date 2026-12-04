@@ -108,7 +108,7 @@ namespace BakuganInstaller
                 if (!hdOnly)
                     Installer.PrepareGameData(o.Iso, dataDir, o.Eboot, log, emitProgress);
                 if (!string.IsNullOrEmpty(o.HdTexturesUrl))
-                    InstallHdTextures(o, hdOnly ? o.HdTexturesDir : Path.Combine(dataDir, "hd_textures"),
+                    InstallHdTextures(o, hdOnly ? o.HdTexturesDir : Path.Combine(dataDir, "mods", "hd_textures"),
                                       emitProgress, log);
                 if (!hdOnly)
                     TryWritePrepareLog(dataDir, log);

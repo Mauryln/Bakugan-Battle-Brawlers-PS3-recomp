@@ -68,8 +68,9 @@ ESTADO Y LÍMITES
 - Pack HD opcional (escenarios, HUD y efectos) en el repositorio de mods
   https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods. Se instala desde
   RecompLauncher (casilla del setup) o con el botón "Instalar" de
-  BakuganLauncher.exe (descarga en assets\hd_textures), y se activa o apaga con
-  la casilla "Texturas HD"; no se incluye en la release del port.
+  BakuganLauncher.exe (descarga en %LOCALAPPDATA%\BakuganRecomp\mods), y se
+  activa o apaga con la casilla "Texturas HD"; no se incluye en la release del
+  port.
 - Se corrigió el oscurecimiento de los Bakugan en la pantalla de duelo.
 - El cursor se mueve libremente al usar el mouse para Sixaxis.
 - Se corrigió el retrato del jugador en Modo Historia en la primera sesión

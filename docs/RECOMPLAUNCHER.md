@@ -47,9 +47,9 @@ A partir de esta integración, los desarrollos de **Bakugan: Battle Brawlers —
 
 6. **Pack HD opcional (mod separado)**
    - El pack de texturas **nunca** vive en este repositorio ni en sus releases. Se publica en el repositorio de mods <https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods> (`release hd-textures-1.0`, asset `bakugan-hd-textures-1.0.zip`), generado por el jugador desde su propia copia.
-   - `recomplauncher.json` lo ofrece como tick opcional de `prepare.options` (`id: hd_textures`) con `--hd-textures=<url>` y `--hd-textures-sha256=<hash>`; `BakuganSetup.exe` lo descarga, verifica el SHA-256 y lo extrae en `{data}/hd_textures`.
-   - `start.env` define `BAKUGAN_HD_TEXTURES_DIR = {data}/hd_textures`. `Graphics/HDTextures` en `player.ini` (setting "HD texture pack") lo activa o desactiva sin borrar archivos; `0` fuerza `PS3_HD_TEX=0`.
-   - `folders.hd_textures` + la acción "HD textures" (`clear: hd_textures`) permiten eliminarlo desde el lanzador. Un fallo de red no debe romper el setup: el paso es opcional.
+   - `recomplauncher.json` lo ofrece como tick opcional de `prepare.options` (`id: hd_textures`) con `--hd-textures=<url>`, `--hd-textures-sha256=<hash>` y `--hd-textures-dir={data}/mods/hd_textures`; `BakuganSetup.exe` lo descarga, verifica el SHA-256 y lo extrae ahí.
+   - `folders.mods` (`{data}/mods`) es el lugar único para este pack y los mods futuros. `Graphics/HDTextures` en `player.ini` (setting "HD texture pack") lo activa o desactiva sin borrar archivos; `0` fuerza `PS3_HD_TEX=0`. El runtime lo encuentra por `RECOMPLAUNCHER_DATA` (`{data}/mods/hd_textures`), sin variables de entorno.
+   - Las acciones "Mods folder" (`open: mods`) y "HD textures" (`clear: mods/hd_textures`) permiten abrirlo o eliminarlo desde el lanzador. Un fallo de red no debe romper el setup: el paso es opcional.
    - El alcance distribuido es el set validado (escenarios, HUD y efectos). Personajes, ropa y cartas quedan fuera: sus shaders no toleran el cambio y generan artefactos.
 
 ## Validación antes de cada release

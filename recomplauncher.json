@@ -37,17 +37,15 @@
         "default": false,
         "args": [
           "--hd-textures=https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/hd-textures-1.0/bakugan-hd-textures-1.0.zip",
-          "--hd-textures-sha256=16cd78313fa947a9a5502665f57f0bc535f643987c642c814dba493c0d4836ff"
+          "--hd-textures-sha256=16cd78313fa947a9a5502665f57f0bc535f643987c642c814dba493c0d4836ff",
+          "--hd-textures-dir={data}/mods/hd_textures"
         ]
       }
     ]
   },
   "start": {
     "program": ["{data}/BakuganRecomp.exe", "payload/BakuganRecomp.exe", "BakuganRecomp.exe"],
-    "args": ["--game", "{data}/game", "--data", "{data}"],
-    "env": {
-      "BAKUGAN_HD_TEXTURES_DIR": "{data}/hd_textures"
-    }
+    "args": ["--game", "{data}/game", "--data", "{data}"]
   },
   "config": [
     {
@@ -93,8 +91,8 @@
     "cache": [
       { "path": "{data}/cache" }
     ],
-    "hd_textures": [
-      { "path": "{data}/hd_textures" }
+    "mods": [
+      { "path": "{data}/mods" }
     ],
     "logs": [
       { "path": "{data}" }
@@ -316,10 +314,16 @@
       "clear": "cache/shadercache"
     },
     {
+      "id": "mods",
+      "label": "Mods folder",
+      "help": "Optional packs and future mods, stored beside saves and settings.",
+      "open": "mods"
+    },
+    {
       "id": "hd_textures_clear",
       "label": "HD textures",
       "help": "Removes the optional HD texture pack. The game keeps the original textures until you run Set Up again.",
-      "clear": "hd_textures"
+      "clear": "mods/hd_textures"
     }
   ]
 }

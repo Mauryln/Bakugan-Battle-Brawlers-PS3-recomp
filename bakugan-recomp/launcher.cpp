@@ -446,18 +446,26 @@ void fill_controls() {
 }
 
 std::wstring hd_texture_directory() {
+    return (std::filesystem::path(path).parent_path() / L"mods" / L"hd_textures").wstring();
+}
+
+std::wstring legacy_hd_texture_directory() {
     return (std::filesystem::path(directory) / L"assets" / L"hd_textures").wstring();
 }
 
-bool hd_pack_installed() {
+bool hd_dir_has_pack(const std::wstring &dir) {
     std::error_code ec;
-    std::filesystem::directory_iterator it(hd_texture_directory(), ec);
+    std::filesystem::directory_iterator it(dir, ec);
     if (ec)
         return false;
     for (const auto &entry : it)
         if (entry.path().extension() == L".dds")
             return true;
     return false;
+}
+
+bool hd_pack_installed() {
+    return hd_dir_has_pack(hd_texture_directory()) || hd_dir_has_pack(legacy_hd_texture_directory());
 }
 
 void update_hd_button() {
@@ -575,6 +583,8 @@ void toggle_hd_pack() {
     }
     std::error_code ec;
     std::filesystem::remove_all(hd_texture_directory(), ec);
+    std::error_code legacy_ec;
+    std::filesystem::remove_all(legacy_hd_texture_directory(), legacy_ec);
     update_hd_button();
     if (ec)
         message(S(L"No se pudo borrar el pack HD: ", L"Could not remove the HD pack: ") + player::utf8_wide(ec.message()));
@@ -1543,6 +1553,9 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         EnableWindow(GetDlgItem(window, ID_HD_TEX), TRUE);
         update_hd_button();
         if (code == 0) {
+            /* Consolidate: the pack now lives under the profile's mods folder. */
+            std::error_code legacy_ec;
+            std::filesystem::remove_all(legacy_hd_texture_directory(), legacy_ec);
             check(ID_HD_TEX, true);
             config.hd_textures = true;
             message(S(L"Pack HD instalado. Marca «Texturas HD» y pulsa Jugar.",
