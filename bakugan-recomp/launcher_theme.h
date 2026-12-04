@@ -6,6 +6,12 @@
 namespace Gdiplus { class Bitmap; }
 
 namespace launcher_theme {
+inline constexpr int WIDTH = 1000, HEIGHT = 860;
+struct Layout {
+    float scale;
+    int x, y;
+};
+Layout measure_layout(const RECT &client);
 void initialize(const std::wstring &directory);
 void shutdown();
 void paint(HWND window, HDC dc);

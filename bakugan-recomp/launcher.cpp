@@ -34,8 +34,6 @@ enum {
     ID_GYRO_SENS,
     ID_DEADZONE,
     ID_SENSITIVITY,
-    ID_MOUSE_LOOK,
-    ID_MOUSE_CROSS,
     ID_MAP_MODE,
     ID_DEFAULTS,
     ID_SAVE,
@@ -68,8 +66,8 @@ constexpr wchar_t HD_PACK_SHA256[] =
     L"16cd78313fa947a9a5502665f57f0bc535f643987c642c814dba493c0d4836ff";
 constexpr wchar_t HD_PACK_PAGE[] =
     L"https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/hd-textures-1.0";
-constexpr int MAP_CONTROLLER = 0, MAP_KEYBOARD = 1;
-constexpr int WIDTH = 1000, HEIGHT = 800;
+constexpr int MAP_KEYBOARD = static_cast<int>(GamepadProfile::Count);
+constexpr DWORD WINDOW_STYLE = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
 constexpr int CANVAS_WIDTH = 628, CANVAS_HEIGHT = 364;
 struct Control {
     HWND hwnd;
@@ -78,8 +76,11 @@ struct Control {
 };
 std::vector<Control> controls;
 HWND window = nullptr, status = nullptr, gamepad_canvas = nullptr;
+bool fullscreen = false;
+WINDOWPLACEMENT windowed_placement{sizeof(windowed_placement)};
+LONG_PTR windowed_style = 0;
 std::wstring sensor_status;
-HFONT font = nullptr;
+HFONT font = nullptr, emphasis_font = nullptr;
 Config config;
 Gamepads pads;
 std::wstring path, directory;
@@ -88,6 +89,7 @@ int capture = -1;
 int selected_action = player::CROSS;
 int hover_action = -1;
 bool capture_armed = false;
+int mapping_to_edit = -1;
 ULONGLONG capture_start = 0;
 bool ui_english = false;
 bool hd_busy = false;
@@ -105,8 +107,8 @@ std::wstring localized(const std::wstring &error) {
         return L"Could not create the settings folder";
     if (error == L"No se pudo crear player.ini")
         return L"Could not create player.ini";
-    if (error == L"No se pudo migrar el mapeo de teclado")
-        return L"Could not migrate the keyboard mapping";
+    if (error == L"No se pudo actualizar player.ini")
+        return L"Could not upgrade player.ini";
     if (error == L"No se pudieron escribir todos los ajustes")
         return L"Could not write all settings";
     return error;
@@ -169,13 +171,16 @@ const wchar_t *lod_bias_values[] = {L"0", L"-0.25", L"-0.5", L"-1"};
 const wchar_t *grade_values[] = {L"off", L"vivid", L"anime"};
 ButtonPromptStyle last_prompt_style = ButtonPromptStyle::PlayStation;
 
+Device *primary_gamepad() {
+    if (auto *preferred = pads.selected(config))
+        return preferred;
+    return pads.at(0);
+}
+
 ButtonPromptStyle detected_prompt_style() {
     if (config.input != InputMode::KeyboardMouse) {
-        Device *device = pads.selected(config);
-        if (!device)
-            device = pads.at(0);
-        if (device)
-            return prompt_style_from_gamepad_type(device->type);
+        if (const auto *device = primary_gamepad())
+            return prompt_style_for_gamepad_profile(gamepad_profile_for_device(*device));
     }
     return config.input != InputMode::Gamepad && config.pc_controls
         ? ButtonPromptStyle::KeyboardMouse : ButtonPromptStyle::PlayStation;
@@ -207,7 +212,7 @@ void update_prompt_style_label() {
     const wchar_t *name = prompt_style_display_name(active);
     const bool automatic = config.button_prompts == L"auto";
     const std::wstring text = std::wstring(automatic ? S(L"J1 (Auto): ", L"P1 (Auto): ")
-                                                   : S(L"Estilo activo: ", L"Active style: ")) + name;
+                                                   : S(L"J1 (Manual): ", L"P1 (Manual): ")) + name;
     SetWindowTextW(lbl, text.c_str());
 }
 
@@ -272,17 +277,48 @@ void update_bindings() {
 }
 
 bool editing_keyboard() {
-    return config.pc_controls && selected(ID_MAP_MODE) == MAP_KEYBOARD;
+    return mapping_to_edit == MAP_KEYBOARD;
+}
+
+GamepadProfile edited_gamepad_profile() {
+    return static_cast<GamepadProfile>(mapping_to_edit);
+}
+
+Device *capture_gamepad() {
+    const auto profile = edited_gamepad_profile();
+    if (auto *primary = primary_gamepad(); primary && gamepad_profile_for_device(*primary) == profile)
+        return primary;
+    for (size_t i = 0; i < pads.devices().size(); ++i) {
+        auto *device = pads.at(i);
+        if (gamepad_profile_for_device(*device) == profile)
+            return device;
+    }
+    return nullptr;
+}
+
+const BindingMap &edited_bindings() {
+    if (editing_keyboard())
+        return config.keyboard;
+    const auto profile = edited_gamepad_profile();
+    const auto *primary = primary_gamepad();
+    if (primary && gamepad_profile_for_device(*primary) == profile)
+        return gamepad_bindings_for_device(config, *primary, 0);
+    return gamepad_bindings(config, profile);
 }
 
 void sync_mapping_modes() {
-    const int selection = selected(ID_MAP_MODE);
     HWND box = GetDlgItem(window, ID_MAP_MODE);
     SendMessageW(box, CB_RESETCONTENT, 0, 0);
-    SendMessageW(box, CB_ADDSTRING, 0, (LPARAM)S(L"Mando", L"Controller"));
+    for (const wchar_t *name : {L"PlayStation", L"Xbox", L"Nintendo Switch", S(L"USB genérico", L"Generic USB")})
+        SendMessageW(box, CB_ADDSTRING, 0, (LPARAM)name);
     if (config.pc_controls)
         SendMessageW(box, CB_ADDSTRING, 0, (LPARAM)S(L"Teclado y ratón", L"Keyboard and mouse"));
-    choose(ID_MAP_MODE, config.pc_controls && selection != MAP_CONTROLLER ? MAP_KEYBOARD : MAP_CONTROLLER);
+    if (mapping_to_edit < 0 || (!config.pc_controls && editing_keyboard())) {
+        const auto *primary = primary_gamepad();
+        const auto profile = primary ? gamepad_profile_for_device(*primary) : GamepadProfile::PlayStation;
+        mapping_to_edit = config.pc_controls ? MAP_KEYBOARD : static_cast<int>(profile);
+    }
+    choose(ID_MAP_MODE, mapping_to_edit);
     update_bindings();
 }
 
@@ -302,7 +338,7 @@ void refresh_devices(bool force = false) {
     pads.refresh();
     std::string signature;
     for (const auto &d : pads.devices())
-        signature += std::to_string(d.id) + d.name + d.guid + d.serial;
+        signature += std::to_string(d.id) + d.name + d.guid + d.serial + std::to_string(d.type);
     if (force || signature != device_signature) {
         device_signature = signature;
         HWND box = GetDlgItem(window, ID_DEVICE);
@@ -326,6 +362,7 @@ void refresh_devices(bool force = false) {
                                   L"Saved pad (offline)"));
         }
         choose(ID_DEVICE, index);
+        update_bindings();
     }
     Device *device = pads.selected(config);
     std::wstring info = S(L"Sin mando (Stick R / I J K L)",
@@ -389,8 +426,6 @@ void read_controls() {
     read_slider(ID_DEADZONE, config.deadzone);
     read_slider(ID_SIXAXIS_SMOOTH, config.sixaxis_smoothing);
     read_slider(ID_SENSITIVITY, config.mouse_sensitivity);
-    config.mouse_look = checked(ID_MOUSE_LOOK);
-    config.mouse_left_cross = checked(ID_MOUSE_CROSS);
     config.pc_controls = checked(ID_PC_CONTROLS);
     config.hd_textures = checked(ID_HD_TEX);
     read_device();
@@ -438,8 +473,6 @@ void fill_controls() {
     choose(ID_BUTTON_PROMPTS, button_prompt_values, normalize_button_prompts(config.button_prompts, L"auto"));
     sync_sixaxis_sliders();
     SendMessageW(GetDlgItem(window, ID_SENSITIVITY), TBM_SETPOS, TRUE, (int)std::lround(config.mouse_sensitivity * 100.f));
-    check(ID_MOUSE_LOOK, config.mouse_look);
-    check(ID_MOUSE_CROSS, config.mouse_left_cross);
     check(ID_PC_CONTROLS, config.pc_controls);
     check(ID_HD_TEX, config.hd_textures);
     update_hd_button();
@@ -596,17 +629,26 @@ void toggle_hd_pack() {
 }
 
 void layout() {
-    RECT client;
+    RECT client{};
     GetClientRect(window, &client);
-    double scale = std::min((double)client.right / WIDTH, (double)client.bottom / HEIGHT);
+    const auto [scale, x, y] = launcher_theme::measure_layout(client);
+    if (scale <= 0)
+        return;
     HFONT previous_font = font;
-    font =
-        CreateFontW(-(int)std::lround(15 * scale), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                    OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    HFONT previous_emphasis_font = emphasis_font;
+    const auto create_font = [scale](int weight) {
+        return CreateFontW(-(int)std::lround(15 * scale), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    };
+    font = create_font(FW_NORMAL);
+    emphasis_font = create_font(FW_SEMIBOLD);
+    const HWND pc_controls = GetDlgItem(window, ID_PC_CONTROLS);
     for (const auto &c : controls) {
-        SendMessageW(c.hwnd, WM_SETFONT, (WPARAM)font, FALSE);
-        MoveWindow(c.hwnd, (int)std::lround(c.x * scale), (int)std::lround(c.y * scale),
-                   (int)std::lround(c.w * scale), (int)std::lround(c.h * scale), TRUE);
+        const HFONT control_font = c.hwnd == pc_controls && emphasis_font ? emphasis_font : font;
+        SendMessageW(c.hwnd, WM_SETFONT, (WPARAM)control_font, FALSE);
+        SetWindowPos(c.hwnd, nullptr, x + (int)std::lround(c.x * scale), y + (int)std::lround(c.y * scale),
+                     (int)std::lround(c.w * scale), (int)std::lround(c.h * scale),
+                     SWP_NOCOPYBITS | SWP_NOREDRAW | SWP_NOZORDER | SWP_NOACTIVATE);
         if (c.is_combo) {
             const int height = static_cast<int>(std::lround(24 * scale));
             SendMessageW(c.hwnd, CB_SETITEMHEIGHT, -1, height);
@@ -614,21 +656,55 @@ void layout() {
         }
     }
     if (previous_font) DeleteObject(previous_font);
+    if (previous_emphasis_font) DeleteObject(previous_emphasis_font);
+    // Moving the controls together can expose pixels from their old positions.
+    RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
 
-void fit_window(UINT dpi, const RECT *suggested = nullptr) {
+void fit_window(UINT dpi) {
     MONITORINFO info{sizeof(info)};
     GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &info);
-    RECT r{0, 0, MulDiv(WIDTH, dpi, 96), MulDiv(HEIGHT, dpi, 96)};
-    AdjustWindowRectExForDpi(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE, 0, dpi);
+    RECT r{0, 0, MulDiv(launcher_theme::WIDTH, dpi, 96), MulDiv(launcher_theme::HEIGHT, dpi, 96)};
+    AdjustWindowRectExForDpi(&r, WINDOW_STYLE, FALSE, 0, dpi);
     int w = std::min(r.right - r.left, info.rcWork.right - info.rcWork.left);
     int h = std::min(r.bottom - r.top, info.rcWork.bottom - info.rcWork.top);
-    int x = suggested ? suggested->left : info.rcWork.left + (info.rcWork.right - info.rcWork.left - w) / 2;
-    int y = suggested ? suggested->top : info.rcWork.top + (info.rcWork.bottom - info.rcWork.top - h) / 2;
-    x = std::clamp<long>(x, info.rcWork.left, info.rcWork.right - w);
-    y = std::clamp<long>(y, info.rcWork.top, info.rcWork.bottom - h);
+    int x = info.rcWork.left + (info.rcWork.right - info.rcWork.left - w) / 2;
+    int y = info.rcWork.top + (info.rcWork.bottom - info.rcWork.top - h) / 2;
     SetWindowPos(window, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-    layout();
+}
+
+void size_fullscreen_window(const RECT &monitor) {
+    SetWindowPos(window, nullptr, monitor.left, monitor.top, monitor.right - monitor.left,
+                 monitor.bottom - monitor.top, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void toggle_fullscreen() {
+    if (fullscreen) {
+        fullscreen = false;
+        SetWindowLongPtrW(window, GWL_STYLE, windowed_style & ~WS_MAXIMIZE);
+        SetWindowPlacement(window, &windowed_placement);
+        SetWindowPos(window, nullptr, 0, 0, 0, 0,
+                     SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        return;
+    }
+    MONITORINFO monitor{sizeof(monitor)};
+    if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor) ||
+        !GetWindowPlacement(window, &windowed_placement))
+        return;
+
+    windowed_style = GetWindowLongPtrW(window, GWL_STYLE);
+    fullscreen = true;
+    SetWindowLongPtrW(window, GWL_STYLE, (windowed_style & ~(WS_OVERLAPPEDWINDOW | WS_MAXIMIZE)) | WS_POPUP);
+    size_fullscreen_window(monitor.rcMonitor);
+}
+
+bool window_shortcut(const MSG &msg) {
+    if (capture >= 0 || msg.message != WM_KEYDOWN ||
+        (msg.wParam != VK_F11 && !(fullscreen && msg.wParam == VK_ESCAPE)))
+        return false;
+    if ((msg.lParam & (1L << 30)) == 0)
+        toggle_fullscreen();
+    return true;
 }
 
 bool save_settings() {
@@ -754,8 +830,14 @@ void launch() {
 
 void finish_capture(Binding binding, bool cancel = false) {
     if (!cancel && capture >= 0 && capture < ACTION_COUNT) {
-        auto &map = editing_keyboard() ? config.keyboard : config.gamepad;
-        map[capture] = binding;
+        if (editing_keyboard()) {
+            config.keyboard[capture] = binding;
+        } else {
+            auto &profile = config.gamepad_profiles[static_cast<int>(edited_gamepad_profile())];
+            BindingMap map = edited_bindings();
+            map[capture] = binding;
+            profile = map;
+        }
     }
     capture = -1;
     capture_armed = false;
@@ -774,15 +856,15 @@ void poll_capture() {
         finish_capture({}, true);
         return;
     }
-    Device *device = pads.selected(config);
-    SDL_Gamepad *pad = device ? device->handle : nullptr;
+    Device *device = editing_keyboard() ? nullptr : capture_gamepad();
+    SDL_Gamepad *pad = device && SDL_GamepadConnected(device->handle) ? device->handle : nullptr;
     bool gamepad = !editing_keyboard(), held = false;
     for (int key = 1; key < 256; ++key)
         if (GetKeyState(key) & 0x8000)
             held = true;
     if (gamepad && pad) {
         for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; ++b)
-            if (SDL_GetGamepadButton(pad, (SDL_GamepadButton)b))
+            if (gamepad_button_down(*device, static_cast<SDL_GamepadButton>(b)))
                 held = true;
         for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; ++a)
             if (std::abs((int)SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)a)) > 16000)
@@ -805,7 +887,7 @@ void poll_capture() {
         if (!pad)
             return;
         for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; ++b)
-            if (SDL_GetGamepadButton(pad, (SDL_GamepadButton)b)) {
+            if (gamepad_button_down(*device, static_cast<SDL_GamepadButton>(b))) {
                 finish_capture({BindingKind::Button, b});
                 return;
             }
@@ -995,9 +1077,8 @@ struct ConflictResult {
     int other_action = -1;
 };
 
-ConflictResult check_conflict(int action, bool is_gamepad) {
+ConflictResult check_conflict(int action, bool is_gamepad, const BindingMap &map) {
     ConflictResult res{};
-    const auto &map = is_gamepad ? config.gamepad : config.keyboard;
     const auto &target = map[action];
     if (target.kind == BindingKind::None)
         return res;
@@ -1064,8 +1145,9 @@ void draw_gamepad(Gdiplus::Graphics &g, int width, int height) {
     }
 
     const bool is_gamepad = !editing_keyboard();
-    const auto &bindings = is_gamepad ? config.gamepad : config.keyboard;
-    const ButtonPromptStyle prompt_style = active_prompt_style();
+    const auto &bindings = edited_bindings();
+    const auto prompt_style = is_gamepad ? prompt_style_for_gamepad_profile(edited_gamepad_profile())
+                                        : ButtonPromptStyle::KeyboardMouse;
 
     Font sym_font(L"Segoe UI", 12.f, FontStyleBold, UnitPixel);
     Font small_sym_font(L"Segoe UI", 10.5f, FontStyleBold, UnitPixel);
@@ -1078,7 +1160,7 @@ void draw_gamepad(Gdiplus::Graphics &g, int width, int height) {
         bool is_sel = (selected_action == b.action);
         bool is_hov = (hover_action == b.action);
         bool is_cap = (capture == b.action);
-        ConflictResult cr = check_conflict(b.action, is_gamepad);
+        ConflictResult cr = check_conflict(b.action, is_gamepad, bindings);
 
         Color fill_col = is_cap ? Color(255, 95, 75, 20)
                        : is_sel ? Color(255, 70, 52, 16)
@@ -1166,7 +1248,7 @@ void draw_gamepad(Gdiplus::Graphics &g, int width, int height) {
 
     int cur_act = (selected_action >= 0 && selected_action < ACTION_COUNT) ? selected_action : player::CROSS;
     const auto &cur_b = kButtons[cur_act];
-    ConflictResult cur_cr = check_conflict(cur_act, is_gamepad);
+    ConflictResult cur_cr = check_conflict(cur_act, is_gamepad, bindings);
 
     Font head_font(L"Segoe UI", 11.f, FontStyleBold);
     Font sub_font(L"Segoe UI", 9.f, FontStyleRegular);
@@ -1181,15 +1263,24 @@ void draw_gamepad(Gdiplus::Graphics &g, int width, int height) {
                          (ui_english ? cur_b.desc_en : cur_b.desc_es);
     g.DrawString(title.c_str(), -1, &head_font, PointF(24.f, 290.f), &gold_txt);
 
-    std::wstring b_text = binding_name(bindings[cur_act], ui_english);
-    const wchar_t *binding_caption = !is_gamepad
-        ? S(L"Mapa editable (PcControls=0): [ ", L"Editable map (PcControls=0): [ ")
-        : S(L"Asignación actual: [ ", L"Current binding: [ ");
+    const auto binding = bindings[cur_act];
+    std::wstring b_text = binding_name(binding, ui_english);
+    if (is_gamepad && binding.kind == BindingKind::Button) {
+        for (const auto action : {TRIANGLE, CIRCLE, CROSS, SQUARE}) {
+            if (binding == default_gamepad_bindings()[action]) {
+                b_text = prompt_button_label(kButtons[action], prompt_style);
+                break;
+            }
+        }
+    }
+    const wchar_t *binding_caption = S(L"Asignación actual: [ ", L"Current binding: [ ");
     std::wstring bind_label = binding_caption + b_text + L" ]";
     g.DrawString(bind_label.c_str(), -1, &val_font, PointF(24.f, 315.f), &white_txt);
 
-    std::wstring dev_mode_str = is_gamepad ? S(L"Editando Mando (SDL3)", L"Editing Gamepad (SDL3)")
-                                           : S(L"Editando Teclado y Ratón", L"Editing Keyboard & Mouse");
+    const auto *device = is_gamepad ? capture_gamepad() : nullptr;
+    std::wstring dev_mode_str = device ? utf8_wide(device->name)
+        : is_gamepad ? S(L"Conecta un mando de este perfil", L"Connect a controller for this profile")
+                     : S(L"Editando teclado y ratón", L"Editing keyboard and mouse");
     g.DrawString(dev_mode_str.c_str(), -1, &sub_font, PointF(24.f, 336.f), &dim_txt);
 
     // Right status / alert sub-box (x = 336 .. 608)
@@ -1319,29 +1410,19 @@ void create_controls() {
         BS_AUTOCHECKBOX | WS_TABSTOP);
     add(L"BUTTON", S(L"Instalar", L"Install"), ID_HD_INSTALL, 188, 381, 112, 26, WS_TABSTOP);
 
-    label(S(L"Filtro anisotrópico", L"Anisotropic filter"), 32, 439, 131);
-    combo(ID_ANISO, 168, 435, 132, {L"1×", L"2×", L"4×", L"8×", L"16×"});
-    label(S(L"Antialiasing", L"Antialiasing"), 32, 473, 131);
-    combo(ID_AA_MODE, 168, 469, 132, {L"SMAA", S(L"Desactivado", L"Off")});
-    label(S(L"Nitidez FSR", L"FSR sharpness"), 32, 507, 131);
-    combo(ID_SHARPNESS, 168, 503, 132,
+    label(S(L"Filtro anisotrópico", L"Anisotropic filter"), 32, 429, 131);
+    combo(ID_ANISO, 168, 425, 132, {L"1×", L"2×", L"4×", L"8×", L"16×"});
+    label(S(L"Antialiasing", L"Antialiasing"), 32, 469, 131);
+    combo(ID_AA_MODE, 168, 465, 132, {L"SMAA", S(L"Desactivado", L"Off")});
+    label(S(L"Nitidez FSR", L"FSR sharpness"), 32, 509, 131);
+    combo(ID_SHARPNESS, 168, 505, 132,
           {S(L"Baja", L"Low"), S(L"Media", L"Medium"), S(L"Alta", L"High"), S(L"Personalizada", L"Custom")});
-    label(S(L"Sesgo LOD", L"LOD bias"), 32, 530, 131);
-    combo(ID_LOD_BIAS, 168, 526, 132, {L"0", L"-0.25", L"-0.5", L"-1"});
-    label(S(L"Color", L"Colour"), 32, 564, 131);
-    combo(ID_GRADE, 168, 560, 132, {S(L"Original", L"Original"), S(L"Vivo", L"Vivid"), L"Anime"});
-
-    label(S(L"Ratón", L"Mouse"), 32, 590, 270);
-    add(L"BUTTON", S(L"Mantener clic derecho: apuntar", L"Hold right click: aim"), ID_MOUSE_LOOK, 32, 612,
-        268, 24, BS_AUTOCHECKBOX | WS_TABSTOP);
-    add(L"BUTTON", S(L"Clic izquierdo: Cruz (X)", L"Left click: Cross (X)"), ID_MOUSE_CROSS, 32, 639,
-        268, 24, BS_AUTOCHECKBOX | WS_TABSTOP);
-    label(S(L"Sensibilidad del ratón", L"Mouse sensitivity"), 32, 667, 270);
-    slider(ID_SENSITIVITY, 28, 687, 274, 5, 200, 50);
+    label(S(L"Sesgo LOD", L"LOD bias"), 32, 549, 131);
+    combo(ID_LOD_BIAS, 168, 545, 132, {L"0", L"-0.25", L"-0.5", L"-1"});
+    label(S(L"Color", L"Colour"), 32, 589, 131);
+    combo(ID_GRADE, 168, 585, 132, {S(L"Original", L"Original"), S(L"Vivo", L"Vivid"), L"Anime"});
 
     label(S(L"Controles", L"Controls"), 348, 136, 285);
-    add(L"BUTTON", S(L"Usar teclado y ratón como control", L"Use keyboard and mouse as a controller"),
-        ID_PC_CONTROLS, 649, 134, 319, 24, BS_AUTOCHECKBOX | WS_TABSTOP);
     label(S(L"Idioma del juego", L"Game language"), 348, 173, 112);
     if (region_is_ntscu())
         combo(ID_LANG, 465, 169, 163,
@@ -1352,29 +1433,34 @@ void create_controls() {
                L"Français", L"Deutsch", L"Italiano", L"Nederlands", L"Svenska"});
     label(S(L"Mando", L"Controller"), 646, 173, 103);
     combo(ID_DEVICE, 751, 169, 217, {S(L"Buscando mandos…", L"Searching for controllers…")});
-    label(S(L"Perfil Sixaxis", L"Sixaxis profile"), 348, 205, 112);
-    combo(ID_SIXAXIS_PROFILE, 465, 201, 163,
+    label(S(L"Perfil Sixaxis", L"Sixaxis profile"), 348, 213, 112);
+    combo(ID_SIXAXIS_PROFILE, 465, 209, 163,
           {S(L"Suave / Preciso", L"Smooth / Precise"), S(L"Estándar (por defecto)", L"Standard (default)"),
            S(L"Rápido", L"Fast"), S(L"Personalizado", L"Custom")});
-    label(S(L"Modo Sixaxis", L"Sixaxis mode"), 646, 205, 103);
-    combo(ID_MOTION_MODE, 751, 201, 217,
+    label(S(L"Modo Sixaxis", L"Sixaxis mode"), 646, 213, 103);
+    combo(ID_MOTION_MODE, 751, 209, 217,
           {S(L"Híbrido (Auto)", L"Hybrid (Auto)"), S(L"Solo sensores", L"Sensors only"),
            S(L"Solo stick R", L"Right stick only")});
-    label(S(L"Iconos de botones", L"Button icons"), 348, 237, 115);
-    combo(ID_BUTTON_PROMPTS, 465, 233, 163,
+    label(S(L"Iconos de J1", L"P1 button icons"), 348, 253, 115);
+    combo(ID_BUTTON_PROMPTS, 465, 249, 163,
           {S(L"Automático", L"Auto"), L"PlayStation", L"Xbox", L"Nintendo",
            prompt_style_display_name(ButtonPromptStyle::KeyboardMouse)});
-    label(S(L"Mapeo a editar", L"Mapping to edit"), 646, 237, 103);
-    combo(ID_MAP_MODE, 751, 233, 217, {});
+    label(S(L"Mapeo a editar", L"Mapping to edit"), 646, 253, 103);
+    combo(ID_MAP_MODE, 751, 249, 217, {});
 
-    label(S(L"Sensibilidad Sixaxis", L"Sixaxis sensitivity"), 348, 265, 143);
-    slider(ID_GYRO_SENS, 344, 282, 147, 10, 500, 100);
-    label(S(L"Zona muerta", L"Deadzone"), 507, 265, 143);
-    slider(ID_DEADZONE, 503, 282, 147, 2, 50, 15);
-    label(S(L"Suavizado Sixaxis", L"Sixaxis smoothing"), 666, 265, 143);
-    slider(ID_SIXAXIS_SMOOTH, 662, 282, 147, 0, 100, 45);
-    add(L"STATIC", L"", ID_BUTTON_PROMPTS_STATUS, 348, 314, 390, 20);
-    add(L"BUTTON", S(L"Restaurar mapeo", L"Reset mapping"), ID_DEFAULTS, 751, 311, 217, 25, WS_TABSTOP);
+    label(S(L"Sensibilidad Sixaxis", L"Sixaxis sensitivity"), 348, 291, 143);
+    slider(ID_GYRO_SENS, 344, 310, 147, 10, 500, 100);
+    label(S(L"Zona muerta", L"Deadzone"), 507, 291, 143);
+    slider(ID_DEADZONE, 503, 310, 147, 2, 50, 15);
+    label(S(L"Suavizado Sixaxis", L"Sixaxis smoothing"), 666, 291, 143);
+    slider(ID_SIXAXIS_SMOOTH, 662, 310, 147, 0, 100, 45);
+    label(S(L"Sensibilidad del ratón", L"Mouse sensitivity"), 825, 291, 148);
+    slider(ID_SENSITIVITY, 821, 310, 147, 5, 200, 50);
+
+    add(L"STATIC", L"", ID_BUTTON_PROMPTS_STATUS, 348, 348, 225, 40);
+    add(L"BUTTON", S(L"Usar teclado y ratón\ncomo mando", L"Use keyboard and mouse\nas a controller"),
+        ID_PC_CONTROLS, 590, 344, 218, 44, BS_AUTOCHECKBOX | BS_MULTILINE | WS_TABSTOP);
+    add(L"BUTTON", S(L"Restaurar mapeo", L"Reset mapping"), ID_DEFAULTS, 822, 350, 146, 32, WS_TABSTOP);
 
     WNDCLASSW canvas_class{};
     canvas_class.lpfnWndProc = canvas_wndproc;
@@ -1383,7 +1469,7 @@ void create_controls() {
     canvas_class.lpszClassName = L"bakugan_gamepad_canvas";
     RegisterClassW(&canvas_class);
 
-    constexpr int canvas_x = 344, canvas_y = 340;
+    constexpr int canvas_x = 344, canvas_y = 395;
     gamepad_canvas = CreateWindowExW(0, canvas_class.lpszClassName, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
                                      canvas_x, canvas_y, CANVAS_WIDTH, CANVAS_HEIGHT, window,
                                      (HMENU)ID_GAMEPAD_CANVAS, GetModuleHandleW(nullptr), nullptr);
@@ -1392,9 +1478,9 @@ void create_controls() {
     status = add(L"STATIC",
                  S(L"Haz clic en un botón del mando para editar su asignación.",
                    L"Click a controller button to edit its binding."),
-                 0, 24, 744, 620, 42);
-    add(L"BUTTON", S(L"Guardar ajustes", L"Save settings"), ID_SAVE, 660, 736, 150, 42, WS_TABSTOP);
-    add(L"BUTTON", S(L"Jugar", L"Play"), ID_PLAY, 824, 736, 150, 42, BS_DEFPUSHBUTTON | WS_TABSTOP);
+                 0, 24, 806, 608, 42);
+    add(L"BUTTON", S(L"Guardar ajustes", L"Save settings"), ID_SAVE, 650, 798, 155, 44, WS_TABSTOP);
+    add(L"BUTTON", S(L"Jugar", L"Play"), ID_PLAY, 825, 798, 149, 44, BS_DEFPUSHBUTTON | WS_TABSTOP);
 
     fill_controls();
     SetTimer(window, 1, 16, nullptr);
@@ -1451,9 +1537,32 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (!controls.empty() && wp != SIZE_MINIMIZED)
             layout();
         return 0;
-    case WM_DPICHANGED:
-        fit_window(HIWORD(wp), (RECT *)lp);
+    case WM_GETMINMAXINFO: {
+        auto *bounds = reinterpret_cast<MINMAXINFO *>(lp);
+        MONITORINFO monitor{sizeof(monitor)};
+        if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) {
+            const UINT dpi = GetDpiForWindow(hwnd);
+            RECT minimum{0, 0, MulDiv(750, dpi, 96), MulDiv(645, dpi, 96)};
+            AdjustWindowRectExForDpi(&minimum, WINDOW_STYLE, FALSE, 0, dpi);
+            bounds->ptMinTrackSize.x = std::min(minimum.right - minimum.left, monitor.rcWork.right - monitor.rcWork.left);
+            bounds->ptMinTrackSize.y = std::min(minimum.bottom - minimum.top, monitor.rcWork.bottom - monitor.rcWork.top);
+        }
         return 0;
+    }
+    case WM_DPICHANGED: {
+        const auto &suggested = *reinterpret_cast<const RECT *>(lp);
+        if (!fullscreen) {
+            SetWindowPos(hwnd, nullptr, suggested.left, suggested.top, suggested.right - suggested.left,
+                         suggested.bottom - suggested.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        return 0;
+    }
+    case WM_DISPLAYCHANGE: {
+        MONITORINFO monitor{sizeof(monitor)};
+        if (fullscreen && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor))
+            size_fullscreen_window(monitor.rcMonitor);
+        return 0;
+    }
     case WM_TIMER: {
         static ULONGLONG next = 0;
         if (GetTickCount64() >= next) {
@@ -1479,6 +1588,9 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (id == ID_MAP_MODE && HIWORD(wp) == CBN_SELCHANGE) {
             if (capture >= 0)
                 finish_capture({}, true);
+            const int selection = selected(ID_MAP_MODE);
+            if (selection >= 0)
+                mapping_to_edit = selection;
             update_bindings();
         } else if (id == ID_SIXAXIS_PROFILE && HIWORD(wp) == CBN_SELCHANGE) {
             int p = std::clamp(selected(ID_SIXAXIS_PROFILE), 0, 3);
@@ -1490,6 +1602,8 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             config.motion = (MotionMode)std::clamp(selected(ID_MOTION_MODE), 0, 2);
             refresh_devices();
         } else if (id == ID_DEVICE && HIWORD(wp) == CBN_SELCHANGE) {
+            if (capture >= 0)
+                finish_capture({}, true);
             read_device();
             refresh_devices();
             update_bindings();
@@ -1523,11 +1637,10 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             read_controls();
             PostMessageW(window, WM_APP_REBUILD, 0, 0);
         } else if (id == ID_DEFAULTS) {
-            auto d = defaults();
             if (editing_keyboard())
-                config.keyboard = d.keyboard;
+                config.keyboard = defaults().keyboard;
             else
-                config.gamepad = d.gamepad;
+                config.gamepad_profiles[static_cast<int>(edited_gamepad_profile())] = default_gamepad_bindings();
             update_bindings();
             message(S(L"Mapeo predeterminado restaurado. Guarda para conservarlo.",
                       L"Default mapping restored. Save to preserve it."));
@@ -1579,6 +1692,8 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         pads.close(true);
         if (font)
             DeleteObject(font);
+        if (emphasis_font)
+            DeleteObject(emphasis_font);
         PostQuitMessage(0);
         return 0;
     }
@@ -1753,8 +1868,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
     RegisterClassW(&wc);
     HWND hwnd =
         CreateWindowW(wc.lpszClassName, L"Bakugan: Battle Brawlers — Launcher",
-                      WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
-                      CW_USEDEFAULT, CW_USEDEFAULT, WIDTH, HEIGHT, nullptr, nullptr, instance, nullptr);
+                      WINDOW_STYLE, CW_USEDEFAULT, CW_USEDEFAULT, launcher_theme::WIDTH,
+                      launcher_theme::HEIGHT, nullptr, nullptr, instance, nullptr);
     if (!hwnd) {
         pads.close(true);
         launcher_theme::shutdown();
@@ -1768,7 +1883,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
         message(L"SDL3: " + player::utf8_wide(input_error));
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        if (!capture_message(msg) && !activate_button(msg) && !IsDialogMessageW(hwnd, &msg)) {
+        if (!capture_message(msg) && !window_shortcut(msg) && !activate_button(msg) && !IsDialogMessageW(hwnd, &msg)) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

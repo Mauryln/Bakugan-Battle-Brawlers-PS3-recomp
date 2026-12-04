@@ -7,6 +7,7 @@
 #include "input_model.h"
 #include <algorithm>
 #include <cmath>
+#include <string_view>
 namespace player {
 std::wstring utf8_wide(const std::string &s) {
     if (s.empty())
@@ -43,6 +44,75 @@ static bool enable_device_sensors(Device &d) {
     d.sensors_enabled = accel && gyro;
     return true;
 }
+static SDL_GamepadType detected_gamepad_type(SDL_Gamepad *handle) {
+    const auto type = SDL_GetGamepadType(handle);
+    if (type == SDL_GAMEPAD_TYPE_UNKNOWN || type == SDL_GAMEPAD_TYPE_STANDARD) {
+        const auto real_type = SDL_GetRealGamepadType(handle);
+        if (real_type != SDL_GAMEPAD_TYPE_UNKNOWN)
+            return real_type;
+    }
+    return type;
+}
+
+static bool is_gamecube_name(const char *name) {
+    if (!name)
+        return false;
+    // Treat separators such as spaces, dashes and underscores alike.
+    std::string words = " ";
+    for (const unsigned char c : std::string_view(name)) {
+        if (SDL_isalnum(c))
+            words += static_cast<char>(SDL_tolower(c));
+        else if (words.back() != ' ')
+            words += ' ';
+    }
+    constexpr std::string_view markers[] = {
+        "gamecube", "game cube", " gc adapter", " gc controller", " gc gamepad", " gc pad",
+        " gcn adapter", " gcn controller"};
+    return std::any_of(std::begin(markers), std::end(markers), [&](std::string_view marker) {
+        return words.find(marker) != std::string::npos;
+    });
+}
+
+static bool uses_powera_core_layout(const Device &d) {
+    // The GameCube-shaped PowerA also uses this VID:PID.
+    return d.vendor == 0x20d6 && d.product == 0xa711 && d.type == SDL_GAMEPAD_TYPE_GAMECUBE &&
+           d.name == "Core (Plus) Wired Controller";
+}
+
+std::array<int, 4> gamepad_raw_face_buttons(const Device &d) {
+    std::array<int, 4> raw{-1, -1, -1, -1};
+    int count = 0;
+    SDL_GamepadBinding **bindings = SDL_GetGamepadBindings(d.handle, &count);
+    for (int i = 0; bindings && i < count; ++i) {
+        const auto &binding = *bindings[i];
+        if (binding.output_type != SDL_GAMEPAD_BINDTYPE_BUTTON ||
+            binding.output.button < SDL_GAMEPAD_BUTTON_SOUTH || binding.output.button > SDL_GAMEPAD_BUTTON_NORTH)
+            continue;
+        auto &source = raw[binding.output.button - SDL_GAMEPAD_BUTTON_SOUTH];
+        source = source == -1 && binding.input_type == SDL_GAMEPAD_BINDTYPE_BUTTON ? binding.input.button : -2;
+    }
+    SDL_free(bindings);
+    return raw;
+}
+
+static void refresh_gamepad_layout(Device &d) {
+    d.type = detected_gamepad_type(d.handle);
+    d.face_sources = face_buttons;
+    // SDL's stock HIDAPI map for the Core Plus uses the shared GameCube PID.
+    // Its raw SDL button numbers for bottom/right/left/top are 1/0/3/2.
+    // Match the stock sources so a corrected SDL mapping is used as-is.
+    if (uses_powera_core_layout(d) && gamepad_raw_face_buttons(d) == std::array{0, 2, 1, 3}) {
+        d.face_sources = {SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_SOUTH,
+                          SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_EAST};
+    }
+}
+
+bool gamepad_button_down(const Device &d, SDL_GamepadButton position) {
+    if (position >= SDL_GAMEPAD_BUTTON_SOUTH && position <= SDL_GAMEPAD_BUTTON_NORTH)
+        position = d.face_sources[position - SDL_GAMEPAD_BUTTON_SOUTH];
+    return SDL_GetGamepadButton(d.handle, position);
+}
+
 void Gamepads::refresh() {
     if (!initialized)
         return;
@@ -57,6 +127,7 @@ void Gamepads::refresh() {
             SDL_CloseGamepad(it->handle);
             it = items.erase(it);
         } else {
+            refresh_gamepad_layout(*it);
             ++it;
         }
     }
@@ -69,15 +140,13 @@ void Gamepads::refresh() {
         Device d;
         d.id = ids[i];
         d.handle = handle;
-        SDL_GamepadType gp_type = SDL_GetGamepadType(handle);
-        if (gp_type == SDL_GAMEPAD_TYPE_UNKNOWN || gp_type == SDL_GAMEPAD_TYPE_STANDARD) {
-            SDL_GamepadType real_type = SDL_GetRealGamepadType(handle);
-            if (real_type != SDL_GAMEPAD_TYPE_UNKNOWN)
-                gp_type = real_type;
-        }
-        d.type = gp_type;
+        d.vendor = SDL_GetGamepadVendor(handle);
+        d.product = SDL_GetGamepadProduct(handle);
         const char *name = SDL_GetGamepadName(handle);
         d.name = name ? name : "Mando";
+        d.gamecube_by_name = is_gamecube_name(name) ||
+                             is_gamecube_name(SDL_GetJoystickName(SDL_GetGamepadJoystick(handle)));
+        refresh_gamepad_layout(d);
         const char *serial = SDL_GetGamepadSerial(handle);
         d.serial = serial ? serial : "";
         char guid[64];
@@ -92,11 +161,14 @@ void Gamepads::refresh() {
     }
     SDL_free(ids);
 }
+static bool matches_preferred_device(const Config &c, const Device &d) {
+    return d.guid == c.device_guid && (c.device_serial.empty() || d.serial == c.device_serial);
+}
 Device *Gamepads::selected(const Config &c) {
     if (c.device_guid.empty())
         return items.empty() ? nullptr : &items[0];
     for (auto &d : items)
-        if (d.guid == c.device_guid && (c.device_serial.empty() || d.serial == c.device_serial))
+        if (matches_preferred_device(c, d))
             return &d;
     return nullptr; // A different controller must not silently receive this mapping.
 }
@@ -168,22 +240,27 @@ static float raw_axis_component(Binding b, SDL_Gamepad *pad) {
     float value = b.kind == BindingKind::AxisNegative ? -(float)raw / 32768.f : (float)raw / 32767.f;
     return std::clamp(value, 0.f, 1.f);
 }
-static void sample_stick_2d(const Config &config, SDL_Gamepad *pad,
+static float gamepad_binding_strength(Binding binding, const Device &device, float deadzone) {
+    if (binding.kind == BindingKind::Button)
+        return gamepad_button_down(device, static_cast<SDL_GamepadButton>(binding.code)) ? 1.f : 0.f;
+    return binding_strength(binding, device.handle, false, deadzone);
+}
+static void sample_stick_2d(const BindingMap &bindings, float deadzone, const Device &device,
                             int neg_x, int pos_x, int neg_y, int pos_y,
                             std::array<float, ACTION_COUNT> &out) {
     auto is_axis = [](Binding b) {
         return b.kind == BindingKind::AxisPositive || b.kind == BindingKind::AxisNegative;
     };
-    const Binding bx0 = config.gamepad[neg_x], bx1 = config.gamepad[pos_x];
-    const Binding by0 = config.gamepad[neg_y], by1 = config.gamepad[pos_y];
+    const Binding bx0 = bindings[neg_x], bx1 = bindings[pos_x];
+    const Binding by0 = bindings[neg_y], by1 = bindings[pos_y];
     if (is_axis(bx0) && is_axis(bx1) && is_axis(by0) && is_axis(by1)) {
         float sx = 0.f, sy = 0.f;
-        const float x = raw_axis_component(bx1, pad) - raw_axis_component(bx0, pad);
-        const float y = raw_axis_component(by1, pad) - raw_axis_component(by0, pad);
+        const float x = raw_axis_component(bx1, device.handle) - raw_axis_component(bx0, device.handle);
+        const float y = raw_axis_component(by1, device.handle) - raw_axis_component(by0, device.handle);
         if (neg_x == L_LEFT)
-            shape_aim_stick(x, y, config.deadzone, sx, sy);
+            shape_aim_stick(x, y, deadzone, sx, sy);
         else
-            shape_stick_2d(x, y, config.deadzone, sx, sy);
+            shape_stick_2d(x, y, deadzone, sx, sy);
         out[neg_x] = std::max(0.f, -sx);
         out[pos_x] = std::max(0.f, sx);
         out[neg_y] = std::max(0.f, -sy);
@@ -191,33 +268,66 @@ static void sample_stick_2d(const Config &config, SDL_Gamepad *pad,
         return;
     }
     for (int a : {neg_x, pos_x, neg_y, pos_y})
-        out[a] = binding_strength(config.gamepad[a], pad, false, config.deadzone);
+        out[a] = gamepad_binding_strength(bindings[a], device, deadzone);
 }
-void read_gamepad_actions(const Config &config, SDL_Gamepad *pad, std::array<float, ACTION_COUNT> &out) {
+void read_gamepad_actions(const Config &config, const Device &device, int port,
+                          std::array<float, ACTION_COUNT> &out) {
     out.fill(0.f);
-    if (!pad)
+    if (!device.handle)
         return;
+    const auto &bindings = gamepad_bindings_for_device(config, device, port);
     for (int i = 0; i < L_UP; ++i) {
         float dz = (i == L2 || i == R2) ? 0.0f : config.deadzone;
-        out[i] = binding_strength(config.gamepad[i], pad, false, dz);
+        out[i] = gamepad_binding_strength(bindings[i], device, dz);
     }
-    sample_stick_2d(config, pad, L_LEFT, L_RIGHT, L_UP, L_DOWN, out);
-    sample_stick_2d(config, pad, R_LEFT, R_RIGHT, R_UP, R_DOWN, out);
+    sample_stick_2d(bindings, config.deadzone, device, L_LEFT, L_RIGHT, L_UP, L_DOWN, out);
+    sample_stick_2d(bindings, config.deadzone, device, R_LEFT, R_RIGHT, R_UP, R_DOWN, out);
 }
-ButtonPromptStyle prompt_style_from_gamepad_type(SDL_GamepadType type) {
+GamepadProfile gamepad_profile_from_type(SDL_GamepadType type) {
     switch (type) {
     case SDL_GAMEPAD_TYPE_XBOX360:
     case SDL_GAMEPAD_TYPE_XBOXONE:
-        return ButtonPromptStyle::Xbox;
+        return GamepadProfile::Xbox;
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
     case SDL_GAMEPAD_TYPE_GAMECUBE:
-        return ButtonPromptStyle::Nintendo;
+        return GamepadProfile::Nintendo;
     case SDL_GAMEPAD_TYPE_PS3:
     case SDL_GAMEPAD_TYPE_PS4:
     case SDL_GAMEPAD_TYPE_PS5:
+        return GamepadProfile::PlayStation;
+    default:
+        return GamepadProfile::Generic;
+    }
+}
+const BindingMap &gamepad_bindings_for_device(const Config &config, const Device &device, int port) {
+    // Older INIs have no family information. Preserve the map for the preferred P1 device.
+    const bool use_legacy = port == 0 &&
+        (config.device_guid.empty() || matches_preferred_device(config, device));
+    return gamepad_bindings(config, gamepad_profile_for_device(device), use_legacy);
+}
+GamepadProfile gamepad_profile_for_device(const Device &device) {
+    if (device.gamecube_by_name)
+        return GamepadProfile::Nintendo;
+    return gamepad_profile_from_type(device.type);
+}
+const char *gamepad_profile_name(GamepadProfile profile) {
+    switch (profile) {
+    case GamepadProfile::PlayStation: return "PlayStation";
+    case GamepadProfile::Xbox:        return "Xbox";
+    case GamepadProfile::Nintendo:    return "Nintendo";
+    default:                         return "Generic";
+    }
+}
+ButtonPromptStyle prompt_style_for_gamepad_profile(GamepadProfile profile) {
+    switch (profile) {
+    case GamepadProfile::Xbox:
+    case GamepadProfile::Generic:
+        return ButtonPromptStyle::Xbox;
+    case GamepadProfile::Nintendo:
+        return ButtonPromptStyle::Nintendo;
     default:
         return ButtonPromptStyle::PlayStation;
     }

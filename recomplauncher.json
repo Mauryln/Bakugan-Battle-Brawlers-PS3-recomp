@@ -60,6 +60,7 @@
       "new": {
         "Player/Version": "1",
         "Player/Language": "auto",
+        "Player/LauncherLanguage": "auto",
         "Graphics/Output": "1080p",
         "Graphics/display_mode": "borderless",
         "Graphics/FSR": "auto",
@@ -70,10 +71,15 @@
         "Graphics/LodBias": "0",
         "Graphics/Grade": "off",
         "Graphics/HDTextures": "1",
-        "Keyboard/keymap_version": "2",
+        "Keyboard/keymap_version": "3",
         "Input/PcControls": "0",
         "Input/Motion": "0",
         "Input/SixaxisProfile": "1",
+        "Input/Deadzone": "0.15",
+        "Input/MouseSensitivity": "0.5",
+        "Input/GyroSensitivity": "1",
+        "Input/GyroDeadzone": "0.05",
+        "Input/SixaxisSmoothing": "0.45",
         "Input/button_prompts": "auto"
       }
     }
@@ -93,8 +99,8 @@
     "cache": [
       { "path": "{data}/cache" }
     ],
-    "recompdata": [
-      { "path": "{data}" }
+    "mods": [
+      { "path": "{data}/mods" }
     ],
     "logs": [
       { "path": "{data}" }
@@ -260,6 +266,18 @@
       "defaults": { "Player/Language": "auto" }
     },
     {
+      "id": "launcher_language",
+      "label": "Launcher language",
+      "group": "General",
+      "help": "Language of the native launcher window. Automatic follows Windows.",
+      "choices": [
+        { "label": "Automatic", "set": { "Player/LauncherLanguage": "auto" } },
+        { "label": "English", "set": { "Player/LauncherLanguage": "en" } },
+        { "label": "Español", "set": { "Player/LauncherLanguage": "es" } }
+      ],
+      "defaults": { "Player/LauncherLanguage": "auto" }
+    },
+    {
       "id": "pc_controls",
       "label": "Use keyboard and mouse as a controller",
       "group": "Controls",
@@ -304,9 +322,42 @@
       "choices": [
         { "label": "Smooth", "set": { "Input/SixaxisProfile": "0" } },
         { "label": "Standard", "set": { "Input/SixaxisProfile": "1" } },
-        { "label": "Fast", "set": { "Input/SixaxisProfile": "2" } }
+        { "label": "Fast", "set": { "Input/SixaxisProfile": "2" } },
+        { "label": "Custom (use the sliders below)", "set": { "Input/SixaxisProfile": "3" } }
       ],
       "defaults": { "Input/SixaxisProfile": "1" }
+    },
+    {
+      "id": "gyro_sensitivity",
+      "label": "Sixaxis sensitivity",
+      "group": "Controls",
+      "help": "Steering response from the controller's motion sensors.",
+      "slider": { "key": "Input/GyroSensitivity", "min": 0.1, "max": 5, "step": 0.05, "format": "%.2f" },
+      "defaults": { "Input/GyroSensitivity": "1" }
+    },
+    {
+      "id": "deadzone",
+      "label": "Deadzone",
+      "group": "Controls",
+      "help": "Ignore stick movement below this fraction of the axis range.",
+      "slider": { "key": "Input/Deadzone", "min": 0.02, "max": 0.5, "step": 0.01, "format": "%.2f" },
+      "defaults": { "Input/Deadzone": "0.15" }
+    },
+    {
+      "id": "sixaxis_smoothing",
+      "label": "Sixaxis smoothing",
+      "group": "Controls",
+      "help": "Higher values damp motion jitter but add a little latency.",
+      "slider": { "key": "Input/SixaxisSmoothing", "min": 0, "max": 1, "step": 0.05, "format": "%.2f" },
+      "defaults": { "Input/SixaxisSmoothing": "0.45" }
+    },
+    {
+      "id": "mouse_sensitivity",
+      "label": "Mouse sensitivity",
+      "group": "Controls",
+      "help": "Pointer and virtual-stick speed when keyboard and mouse control a player.",
+      "slider": { "key": "Input/MouseSensitivity", "min": 0.05, "max": 2, "step": 0.05, "format": "%.2f" },
+      "defaults": { "Input/MouseSensitivity": "0.5" }
     },
     {
       "id": "mouse_look",
@@ -350,13 +401,13 @@
       "id": "mods",
       "label": "Mods folder",
       "help": "Optional packs and future mods, stored beside saves and settings.",
-      "open": "recompdata/mods"
+      "open": "mods"
     },
     {
       "id": "hd_textures_clear",
       "label": "HD textures",
       "help": "Removes the optional HD texture pack. The game keeps the original textures until you run Set Up again.",
-      "clear": "recompdata/mods/hd_textures"
+      "clear": "mods/hd_textures"
     }
   ]
 }

@@ -12,6 +12,8 @@ Windows x64 build `1.5.2.0` and Linux AppImage. First release with the NTSC-U di
 - **Graphics settings in the launcher.** Output resolution, display mode, SMAA, anisotropy, **texture LOD bias** (`0` to `-1`) and **colour grade** (`off`/`vivid`/`anime`) are saved in `player.ini` and exposed in RecompLauncher.
 - **Cleaner image.** Morphological AA now detects chroma-only edges and runs after RCAS at output resolution without the post-upscale viewport offset. The final pass optionally adds a half-LSB dither to remove banding (`PS3_DEBAND=0` restores the old colour). Native video frames are scaled on the GPU.
 - **Pause menu fix.** `Start` opens and closes the pause menu even while Sixaxis tilt is moving the right stick; the pending edge is written as exactly `0x800` only when the pause task polls it.
+- **Controller profiles and keymap v3.** Each pad resolves to a PlayStation, Xbox, Nintendo or Generic profile; face buttons, prompts and per-profile bindings follow the device. `player.ini` migrates once to keymap v3, with the new profile sections and binding layout.
+- **Launcher refresh.** New layout and visual pass, per-profile mapping editor, connected device name, HD install button and Sixaxis/mouse sliders.
 - **HD texture pack (optional).** Upscaled scenery, HUD and effects, downloaded from the separate mods repository, verified by SHA-256 and stored in the game profile (`{data}/mods/hd_textures`). The launcher has a checkbox and an Install/Remove button; RecompLauncher offers it as an optional Set Up tick. Characters, clothes and cards stay on the original textures.
 - **Recomp Store / RecompLauncher.** `recomplauncher.json` ships in the Windows ZIP and inside the AppImage, with Easy Setup (`game` input and `prepare`), Windows and Linux start programs, Linux system requirements, saves, cache, mods actions and the graphics settings above.
 
@@ -38,14 +40,15 @@ Builds: clang-cl and Ninja, Release `/O2`, CFG/ASLR/DEP/high-entropy VA; the lau
 
 | File | SHA-256 | VirusTotal |
 | --- | --- | --- |
-| `BakuganRecomp.exe` | `50b405a1892dae7b0e8092e2b5403add19561caa8fa744d21ec5abd5fe76c5f3` | PENDING |
-| `BakuganRecomp-US.exe` | `6207afad10a7547a11621beb6e36a74f981b12bc70d464a030e4051d8afbfc94` | PENDING |
-| `BakuganLauncher.exe` | `cb4722834851ae2fc84b23d76dd37c4c69d47ab0022c574bd8d4c20955b3c7b5` | PENDING |
-| `BakuganSetup.exe` | `5c629c7813ecbfae69fac1e8bc7aba62dba43df186d8b8b6c40f7f3031c8915a` | PENDING |
-| `Uninstall.exe` | `3963db824c4ee7e5ac705d1c533c9fa5909abb2060e3591d0b7c359b6805557c` | PENDING |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage` | `0c31caac497ea82d57b358d1662bf1e9f093c9e31b52cc4267641d916d2808d8` | PENDING |
+| `BakuganRecomp.exe` | `ce231873d7544270bc9bb9f0a3ab3938c59efddd12fb2c79f81926d281135565` | PENDING |
+| `BakuganRecomp-US.exe` | `0c56db8b7136fa0b1bfcc3653fa30a8b89ab7b30aad41e14ad87cb5c09e2f04b` | PENDING |
+| `BakuganLauncher.exe` | `79fc9e826bdec86c1e98439f79dc59aa521c9a0092fa7225a9658b19d9d26fe3` | PENDING |
+| `BakuganSetup.exe` | `ada4e75f92e2e7d196f55d3d4e6164549ee068b812ebed6a44b9f49b95cdec6a` | PENDING |
+| `Uninstall.exe` | `24143035883ddce08530f3cc2751339d95e0501ff242c162ee49e7e4b7d343a9` | PENDING |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage` | `dcbf676648b59009e3fa430fb893a27e65cc14d294d633108d2300fc97eaa4d8` | PENDING |
 
-`Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip` SHA-256: `9fbf43312805fc8e06698a33112ff248b861817e383d002af78ccc27a5f6ceda`
+`Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip` SHA-256: `e3ff27d98e9707b2991e1b6c3972c5e33e03a5cf515f5dd10ff7874a97c2d718`
+
 
 
 
@@ -59,6 +62,8 @@ Compilación `1.5.2.0` para Windows x64 y AppImage de Linux. Primera versión co
 - **Ajustes gráficos en el launcher.** Resolución de salida, modo de ventana, SMAA, anisotropía, **sesgo LOD** (`0` a `-1`) y **color** (`off`/`vivid`/`anime`) se guardan en `player.ini` y se exponen en RecompLauncher.
 - **Imagen más limpia.** El AA morfológico detecta bordes solo de croma y corre después de RCAS a la resolución de salida, sin el desplazamiento del viewport tras el upscale. La pasada final añade un dither de medio LSB para quitar bandas (`PS3_DEBAND=0` recupera el color anterior). El vídeo nativo se escala en la GPU.
 - **Arreglo del menú de pausa.** `Start` abre y cierra la pausa aunque la inclinación Sixaxis mueva el stick derecho; el flanco pendiente se escribe como `0x800` exacto solo cuando la tarea de pausa lo consulta.
+- **Perfiles de mando y keymap v3.** Cada mando se resuelve como perfil PlayStation, Xbox, Nintendo o genérico; los botones, los iconos y los bindeos por perfil siguen al dispositivo. `player.ini` migra una vez a keymap v3, con las nuevas secciones de perfil y el nuevo formato de asignaciones.
+- **Renovación del launcher.** Nueva disposición y pasada visual, editor de mapeo por perfil, nombre del mando conectado, botón de instalación HD y sliders de Sixaxis/ratón.
 - **Pack HD opcional.** Escenarios, HUD y efectos ampliados, descargados del repositorio de mods, verificados por SHA-256 y guardados en el perfil (`{data}/mods/hd_textures`). El launcher tiene casilla y botón Instalar/Quitar; RecompLauncher lo ofrece como tick opcional del Set Up. Personajes, ropa y cartas mantienen las texturas originales.
 - **Recomp Store / RecompLauncher.** `recomplauncher.json` viaja en el ZIP de Windows y dentro del AppImage, con Easy Setup (input `game` y `prepare`), programas de arranque para Windows y Linux, requisitos de Linux, partidas, caché, acciones de mods y los ajustes gráficos anteriores.
 
@@ -85,13 +90,14 @@ Compilación: clang-cl y Ninja, Release `/O2`, CFG/ASLR/DEP/high-entropy VA; el 
 
 | Archivo | SHA-256 | VirusTotal |
 | --- | --- | --- |
-| `BakuganRecomp.exe` | `50b405a1892dae7b0e8092e2b5403add19561caa8fa744d21ec5abd5fe76c5f3` | PENDING |
-| `BakuganRecomp-US.exe` | `6207afad10a7547a11621beb6e36a74f981b12bc70d464a030e4051d8afbfc94` | PENDING |
-| `BakuganLauncher.exe` | `cb4722834851ae2fc84b23d76dd37c4c69d47ab0022c574bd8d4c20955b3c7b5` | PENDING |
-| `BakuganSetup.exe` | `5c629c7813ecbfae69fac1e8bc7aba62dba43df186d8b8b6c40f7f3031c8915a` | PENDING |
-| `Uninstall.exe` | `3963db824c4ee7e5ac705d1c533c9fa5909abb2060e3591d0b7c359b6805557c` | PENDING |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage` | `0c31caac497ea82d57b358d1662bf1e9f093c9e31b52cc4267641d916d2808d8` | PENDING |
+| `BakuganRecomp.exe` | `ce231873d7544270bc9bb9f0a3ab3938c59efddd12fb2c79f81926d281135565` | PENDING |
+| `BakuganRecomp-US.exe` | `0c56db8b7136fa0b1bfcc3653fa30a8b89ab7b30aad41e14ad87cb5c09e2f04b` | PENDING |
+| `BakuganLauncher.exe` | `79fc9e826bdec86c1e98439f79dc59aa521c9a0092fa7225a9658b19d9d26fe3` | PENDING |
+| `BakuganSetup.exe` | `ada4e75f92e2e7d196f55d3d4e6164549ee068b812ebed6a44b9f49b95cdec6a` | PENDING |
+| `Uninstall.exe` | `24143035883ddce08530f3cc2751339d95e0501ff242c162ee49e7e4b7d343a9` | PENDING |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage` | `dcbf676648b59009e3fa430fb893a27e65cc14d294d633108d2300fc97eaa4d8` | PENDING |
 
-`Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip` SHA-256: `9fbf43312805fc8e06698a33112ff248b861817e383d002af78ccc27a5f6ceda`
+`Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip` SHA-256: `e3ff27d98e9707b2991e1b6c3972c5e33e03a5cf515f5dd10ff7874a97c2d718`
+
 
 

@@ -62,6 +62,7 @@ The game is **fully playable from start to finish**: story mode, tutorials, batt
 
 - **NTSC-U `BLUS30356`.** The installer and launcher accept the American disc and start the matching executable; PAL `BLES00758` keeps working.
 - **Graphics in the launcher.** Output mode, SMAA, anisotropy, texture LOD bias and colour grade persist in `player.ini` and appear in RecompLauncher. AA now runs after RCAS at output resolution, and the final pass removes banding with a half-LSB dither.
+- **Controller profiles and launcher.** Per-device mappings and prompts for PlayStation, Xbox, Nintendo and generic pads, with keymap v3 and a refreshed launcher layout.
 - **Pause menu.** `Start` opens and closes the menu while Sixaxis tilt is active.
 - **Optional HD texture pack.** Scenery, HUD and effects are downloaded from the mods repository, checked by SHA-256 and stored in the game profile.
 - **Recomp Store.** Easy Setup, Linux AppImage support and the same manifest inside the ZIP and the AppImage.
@@ -200,13 +201,13 @@ Pending upload; the release is published only after every artifact reports zero 
 
 | File | SHA-256 | VirusTotal |
 | --- | --- | --- |
-| `BakuganRecomp.exe` | `50b405a1892dae7b0e8092e2b5403add19561caa8fa744d21ec5abd5fe76c5f3` | Pending |
-| `BakuganRecomp-US.exe` | `6207afad10a7547a11621beb6e36a74f981b12bc70d464a030e4051d8afbfc94` | Pending |
-| `BakuganLauncher.exe` | `cb4722834851ae2fc84b23d76dd37c4c69d47ab0022c574bd8d4c20955b3c7b5` | Pending |
-| `BakuganSetup.exe` | `5c629c7813ecbfae69fac1e8bc7aba62dba43df186d8b8b6c40f7f3031c8915a` | Pending |
-| `Uninstall.exe` | `3963db824c4ee7e5ac705d1c533c9fa5909abb2060e3591d0b7c359b6805557c` | Pending |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip` | `9fbf43312805fc8e06698a33112ff248b861817e383d002af78ccc27a5f6ceda` | Pending |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage` | `0c31caac497ea82d57b358d1662bf1e9f093c9e31b52cc4267641d916d2808d8` | Pending |
+| `BakuganRecomp.exe` | `ce231873d7544270bc9bb9f0a3ab3938c59efddd12fb2c79f81926d281135565` | Pending |
+| `BakuganRecomp-US.exe` | `0c56db8b7136fa0b1bfcc3653fa30a8b89ab7b30aad41e14ad87cb5c09e2f04b` | Pending |
+| `BakuganLauncher.exe` | `79fc9e826bdec86c1e98439f79dc59aa521c9a0092fa7225a9658b19d9d26fe3` | Pending |
+| `BakuganSetup.exe` | `ada4e75f92e2e7d196f55d3d4e6164549ee068b812ebed6a44b9f49b95cdec6a` | Pending |
+| `Uninstall.exe` | `24143035883ddce08530f3cc2751339d95e0501ff242c162ee49e7e4b7d343a9` | Pending |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip` | `e3ff27d98e9707b2991e1b6c3972c5e33e03a5cf515f5dd10ff7874a97c2d718` | Pending |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage` | `dcbf676648b59009e3fa430fb893a27e65cc14d294d633108d2300fc97eaa4d8` | Pending |
 
 ### VirusTotal verification for v1.5.1.1
 
@@ -294,8 +295,8 @@ You must provide your own legally dumped disc image as an **ISO file (`.iso`)** 
   chmod +x Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage
   ./Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage
   ```
-- On first launch, it asks for your European `.iso` or extracted `PS3_GAME` folder (`BLES00758`), lets you pick a Proton version (`GE-Proton` via `umu-run` by default, `UMU-Proton`, or any local Steam/custom Proton saved in `~/.local/share/BakuganRecomp/linux_proton.conf`), stores game data, prefix, and saves in `~/.local/share/BakuganRecomp/`, and creates Desktop and application menu shortcuts (automatically skipped when managed by Gear Lever or AppImageLauncher). Optional flags: `--play` (launch directly), `--proton` / **"Select Proton Version"** action (change Proton version; `PROTONPATH=...` overrides it), `--setup` (re-run installer) and `--check` (show paths and install state). Run it with `--help` for the full list.
-- **SHA-256 (`Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage`)**: `0c31caac497ea82d57b358d1662bf1e9f093c9e31b52cc4267641d916d2808d8`
+- On first launch, it asks for your `.iso` or extracted `PS3_GAME` folder (`BLES00758` PAL or `BLUS30356` NTSC-U), lets you pick a Proton version (`GE-Proton` via `umu-run` by default, `UMU-Proton`, or any local Steam/custom Proton saved in `~/.local/share/BakuganRecomp/linux_proton.conf`), stores game data, prefix, and saves in `~/.local/share/BakuganRecomp/`, and creates Desktop and application menu shortcuts (automatically skipped when managed by Gear Lever or AppImageLauncher). Optional flags: `--play` (launch directly), `--proton` / **"Select Proton Version"** action (change Proton version; `PROTONPATH=...` overrides it), `--setup` (re-run installer) and `--check` (show paths and install state). Run it with `--help` for the full list.
+- **SHA-256 (`Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage`)**: `dcbf676648b59009e3fa430fb893a27e65cc14d294d633108d2300fc97eaa4d8`
 
 ---
 

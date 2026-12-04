@@ -471,9 +471,12 @@ if(WIN32)
     target_link_libraries(PlayerInputTest PRIVATE user32 gdiplus "${BAKUGAN_SDL3_LIBRARY}")
     bakugan_copy_sdl3(PlayerInputTest)
     add_executable(PlayerPadProviderTest EXCLUDE_FROM_ALL
-        ../tools/tests/player_pad_provider_test.cpp "${PS3RECOMP_DIR}/libs/input/cellPad.c")
-    target_include_directories(PlayerPadProviderTest PRIVATE "${PS3RECOMP_DIR}" "${PS3RECOMP_DIR}/include")
-    target_link_libraries(PlayerPadProviderTest PRIVATE user32 Xinput9_1_0)
+        ../tools/tests/player_pad_provider_test.cpp player_config.cpp gamepad_devices.cpp
+        "${PS3RECOMP_DIR}/libs/input/cellPad.c")
+    target_include_directories(PlayerPadProviderTest PRIVATE
+        "${PS3RECOMP_DIR}" "${PS3RECOMP_DIR}/include" "${BAKUGAN_SDL3_ROOT}/include")
+    target_link_libraries(PlayerPadProviderTest PRIVATE user32 Xinput9_1_0 "${BAKUGAN_SDL3_LIBRARY}")
+    bakugan_copy_sdl3(PlayerPadProviderTest)
     add_executable(MoviePlaybackTest EXCLUDE_FROM_ALL
         ../tools/tests/movie_playback_test.cpp movie_audio.cpp movie_video.cpp video_decoder.cpp)
     target_include_directories(MoviePlaybackTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

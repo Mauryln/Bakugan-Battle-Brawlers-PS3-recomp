@@ -987,7 +987,7 @@ namespace BakuganInstaller
                 throw new Exception(Loc.T(
                     "No se pudo extraer automáticamente un EBOOT.elf válido desde la ISO o carpeta seleccionada.\n\n" +
                     "Causa: " + (string.IsNullOrEmpty(reason) ? "EBOOT.elf ausente, truncado (< 1 MB) o cabecera ELF inválida" : reason) + "\n\n" +
-                    "Asegúrate de haber descomprimido todo el ZIP (con la carpeta 'payload' junto a BakuganSetup.exe) y de usar una copia válida de PS3 (BLES00758).",
+                    "Asegúrate de haber descomprimido todo el ZIP (con la carpeta 'payload' junto a BakuganSetup.exe) y de usar una copia válida de PS3 (BLES00758/BLUS30356).",
                     "Could not automatically extract a valid EBOOT.elf from the selected ISO or folder.\n\n" +
                     "Cause: " + (string.IsNullOrEmpty(reason) ? "EBOOT.elf missing, truncated (< 1 MB), or invalid ELF header" : reason) + "\n\n" +
                     "Ensure you extracted the complete ZIP (with the 'payload' folder beside BakuganSetup.exe) and selected a valid PS3 copy (BLES00758/BLUS30356)."));
