@@ -215,7 +215,7 @@ if [[ "$RECOMPLAUNCHER_MODE" -eq 1 ]]; then
     DATA_DIR="$(realpath -m "$DATA_DIR")"
     GAME_DIR="$DATA_DIR/game"
     PREFIX_DIR="$DATA_DIR/pfx"
-    SHADERCACHE_DIR="$DATA_DIR/shadercache/vkd3d"
+    SHADERCACHE_DIR="$DATA_DIR/cache/vkd3d"
     ELF_PATH="$GAME_DIR/PS3_GAME/USRDIR/EBOOT.elf"
     PROTON_CONF="$DATA_DIR/linux_proton.conf"
     CREATE_SHORTCUTS=0

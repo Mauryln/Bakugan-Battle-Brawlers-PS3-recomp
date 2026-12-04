@@ -43,9 +43,10 @@ Builds: clang-cl and Ninja, Release `/O2`, CFG/ASLR/DEP/high-entropy VA; the lau
 | `BakuganLauncher.exe` | `cb4722834851ae2fc84b23d76dd37c4c69d47ab0022c574bd8d4c20955b3c7b5` | PENDING |
 | `BakuganSetup.exe` | `5c629c7813ecbfae69fac1e8bc7aba62dba43df186d8b8b6c40f7f3031c8915a` | PENDING |
 | `Uninstall.exe` | `3963db824c4ee7e5ac705d1c533c9fa5909abb2060e3591d0b7c359b6805557c` | PENDING |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage` | `5fd82d54a980649f88031e2c412764ab48a02935c8566a741ba25977375e2ea5` | PENDING |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage` | `0c31caac497ea82d57b358d1662bf1e9f093c9e31b52cc4267641d916d2808d8` | PENDING |
 
-`Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip` SHA-256: `504536ad8018dcbf51f5557226eaafdf894fe58f2c257e3d8e17eb2f06f10924`
+`Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip` SHA-256: `9fbf43312805fc8e06698a33112ff248b861817e383d002af78ccc27a5f6ceda`
+
 
 
 ## Español
@@ -89,7 +90,8 @@ Compilación: clang-cl y Ninja, Release `/O2`, CFG/ASLR/DEP/high-entropy VA; el 
 | `BakuganLauncher.exe` | `cb4722834851ae2fc84b23d76dd37c4c69d47ab0022c574bd8d4c20955b3c7b5` | PENDING |
 | `BakuganSetup.exe` | `5c629c7813ecbfae69fac1e8bc7aba62dba43df186d8b8b6c40f7f3031c8915a` | PENDING |
 | `Uninstall.exe` | `3963db824c4ee7e5ac705d1c533c9fa5909abb2060e3591d0b7c359b6805557c` | PENDING |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage` | `5fd82d54a980649f88031e2c412764ab48a02935c8566a741ba25977375e2ea5` | PENDING |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage` | `0c31caac497ea82d57b358d1662bf1e9f093c9e31b52cc4267641d916d2808d8` | PENDING |
 
-`Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip` SHA-256: `504536ad8018dcbf51f5557226eaafdf894fe58f2c257e3d8e17eb2f06f10924`
+`Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip` SHA-256: `9fbf43312805fc8e06698a33112ff248b861817e383d002af78ccc27a5f6ceda`
+
 
