@@ -1327,6 +1327,10 @@ int main(int argc, char** argv)
             set_default("PS3_ANISO", std::to_wstring(cfg.aniso));
             set_default("PS3_WINDOW_MODE", cfg.display_mode);
             set_default("PS3_WINDOW_MONITOR", L"primary");
+            /* The launcher's "HD texture pack" setting wins over a stale shell
+             * (PS3_HD_TEX=2 in the environment must not re-enable it). On is
+             * left alone: the runtime auto-detects the installed pack. */
+            if (!cfg.hd_textures) _putenv_s("PS3_HD_TEX", "0");
             const bool default_input = !player::has_input_overrides(cfg);
             if (!default_input && !getenv("PS3_PLAYER_CONFIG")) {
                 const std::wstring wpath = player::config_path();

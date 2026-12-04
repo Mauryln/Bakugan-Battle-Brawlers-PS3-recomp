@@ -28,11 +28,26 @@
       "{data}/game/PS3_GAME/PARAM.SFO",
       "{data}/game/.prepared-version"
     ],
-    "keeps_copy": true
+    "keeps_copy": true,
+    "options": [
+      {
+        "id": "hd_textures",
+        "label": "HD texture pack (~68 MB, optional)",
+        "note": "Upscaled scenery, HUD and effects, generated from your own copy. Downloaded once; can be turned off in Settings.",
+        "default": false,
+        "args": [
+          "--hd-textures=https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/hd-textures-1.0/bakugan-hd-textures-1.0.zip",
+          "--hd-textures-sha256=16cd78313fa947a9a5502665f57f0bc535f643987c642c814dba493c0d4836ff"
+        ]
+      }
+    ]
   },
   "start": {
     "program": ["{data}/BakuganRecomp.exe", "payload/BakuganRecomp.exe", "BakuganRecomp.exe"],
-    "args": ["--game", "{data}/game", "--data", "{data}"]
+    "args": ["--game", "{data}/game", "--data", "{data}"],
+    "env": {
+      "BAKUGAN_HD_TEXTURES_DIR": "{data}/hd_textures"
+    }
   },
   "config": [
     {
@@ -54,6 +69,7 @@
         "Graphics/AAMode": "smaa",
         "Graphics/Sharpness": "0.6",
         "Graphics/Anisotropy": "16",
+        "Graphics/HDTextures": "1",
         "Keyboard/keymap_version": "2",
         "Input/PcControls": "0",
         "Input/Motion": "0",
@@ -77,6 +93,9 @@
     "cache": [
       { "path": "{data}/cache" }
     ],
+    "hd_textures": [
+      { "path": "{data}/hd_textures" }
+    ],
     "logs": [
       { "path": "{data}" }
     ]
@@ -94,6 +113,17 @@
     "2": "This build requires a 64-bit CPU with AVX2 and SSE4.1 support, or could not find the prepared game data."
   },
   "settings": [
+    {
+      "id": "hd_textures",
+      "label": "HD texture pack",
+      "group": "Graphics",
+      "help": "Optional upscaled scenery, HUD and effects. Install it from Set Up first; this switch only turns it on or off.",
+      "choices": [
+        { "label": "On", "set": { "Graphics/HDTextures": "1" } },
+        { "label": "Off", "set": { "Graphics/HDTextures": "0" } }
+      ],
+      "defaults": { "Graphics/HDTextures": "1" }
+    },
     {
       "id": "output",
       "label": "Output resolution",
@@ -284,6 +314,12 @@
       "label": "Shader cache",
       "help": "Compiled shaders stored so battles do not stutter. Clear only if graphics look wrong after an update.",
       "clear": "cache/shadercache"
+    },
+    {
+      "id": "hd_textures_clear",
+      "label": "HD textures",
+      "help": "Removes the optional HD texture pack. The game keeps the original textures until you run Set Up again.",
+      "clear": "hd_textures"
     }
   ]
 }

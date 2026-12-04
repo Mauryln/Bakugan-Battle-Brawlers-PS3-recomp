@@ -285,6 +285,7 @@ bool load(Config &c, const std::wstring &path, std::wstring *error) {
     c.lod_bias = choose(lod_raw, {L"0", L"-0.25", L"-0.5", L"-1"}, L"0");
     std::wstring grade_raw = lower_ws(first_set(L"Grade", L"grade", L"off"));
     c.grade = choose(grade_raw, {L"off", L"vivid", L"anime"}, L"off");
+    c.hd_textures = lower_ws(first_set(L"HDTextures", L"hd_textures", L"1")) != L"0";
     c.input = (InputMode)(int)number(get(L"Input", L"Mode", L"0", path), 0, 0, 2);
     c.motion = (MotionMode)(int)number(get(L"Input", L"Motion", L"0", path), 0, 0, 2);
     const auto profile = static_cast<SixaxisProfile>(static_cast<int>(
@@ -373,6 +374,7 @@ bool save(const Config &c, const std::wstring &path, std::wstring *error) {
     put(L"Graphics", L"Anisotropy", std::to_wstring(c.aniso));
     put(L"Graphics", L"LodBias", c.lod_bias);
     put(L"Graphics", L"Grade", c.grade);
+    put(L"Graphics", L"HDTextures", c.hd_textures ? L"1" : L"0");
     put(L"Input", L"Mode", std::to_wstring((int)c.input));
     put(L"Input", L"Motion", std::to_wstring((int)c.motion));
     put(L"Input", L"SixaxisProfile", std::to_wstring((int)c.sixaxis_profile));

@@ -112,6 +112,7 @@ if ($ReuseSetupPath) {
     }
     & $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- /highentropyva+ /langversion:5 /codepage:65001 `
         /win32icon:$icon /win32manifest:$manifest /out:$exe /r:System.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll `
+        /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll `
         @setupSources
     if ($LASTEXITCODE -ne 0) { throw "csc falló con $LASTEXITCODE" }
 }
@@ -157,5 +158,8 @@ if (-not $ReuseSetupPath) { [PeChecksumHelper]::Apply($exe) }
 [PeChecksumHelper]::Apply($uninstaller)
 [PeChecksumHelper]::Verify($exe)
 [PeChecksumHelper]::Verify($uninstaller)
+# BakuganLauncher.exe offers the optional HD texture pack and delegates the
+# download to this setup, so keep a copy beside the game executables too.
+Copy-Item -LiteralPath $exe -Destination (Join-Path $payload 'BakuganSetup.exe') -Force
 Write-Host "Instalador: $exe"
 Write-Host "Payload:    $payload"

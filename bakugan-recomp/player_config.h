@@ -66,6 +66,9 @@ struct Config {
     /* Native PC control scheme: per-phase keyboard/mouse routing plus the Wii
      * pointer. Off restores the pre-scheme pad-only behaviour. */
     bool pc_controls = false;
+    /* Optional HD texture pack (assets/hd_textures or BAKUGAN_HD_TEXTURES_DIR).
+     * On by default: the pack only applies when the files are installed. */
+    bool hd_textures = true;
 };
 void apply_sixaxis_profile(Config &config, SixaxisProfile profile);
 const wchar_t *action_name(int action, bool english = false);

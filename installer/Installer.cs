@@ -41,6 +41,13 @@ namespace BakuganInstaller
         private static void Main(string[] args)
         {
             SetProcessDPIAware();
+            /* GitHub rejects TLS 1.0/1.1; .NET Framework defaults to them.
+             * Needed by the optional HD texture pack download. */
+            try
+            {
+                System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
+            }
+            catch { }
             var options = Options.Parse(args);
             if (options.Prepare)
             {
@@ -62,18 +69,27 @@ namespace BakuganInstaller
         private static int PrepareRun(Options o)
         {
             var log = new StringBuilder();
+            // A caller that only wants the optional pack (the portable launcher)
+            // passes --hd-textures-dir and no game source: do not touch game data.
+            bool hdOnly = !string.IsNullOrEmpty(o.HdTexturesDir);
             string dataDir = Installer.NormalizeSourcePath(o.Data);
             if (string.IsNullOrEmpty(dataDir))
                 dataDir = Installer.NormalizeSourcePath(Environment.GetEnvironmentVariable("RECOMPLAUNCHER_DATA"));
-            if (string.IsNullOrEmpty(dataDir))
+            if (string.IsNullOrEmpty(dataDir) && !hdOnly)
             {
                 Console.Error.WriteLine("Missing --data or RECOMPLAUNCHER_DATA directory.");
+                return 1;
+            }
+            if (hdOnly && string.IsNullOrEmpty(o.HdTexturesUrl))
+            {
+                Console.Error.WriteLine("Missing --hd-textures URL.");
                 return 1;
             }
 
             try
             {
-                Directory.CreateDirectory(dataDir);
+                if (!string.IsNullOrEmpty(dataDir))
+                    Directory.CreateDirectory(dataDir);
                 int lastPct = -1;
                 string lastText = null;
                 Action<double, string> emitProgress = delegate(double fraction, string text)
@@ -89,8 +105,13 @@ namespace BakuganInstaller
                     Console.Out.Flush();
                 };
 
-                Installer.PrepareGameData(o.Iso, dataDir, o.Eboot, log, emitProgress);
-                TryWritePrepareLog(dataDir, log);
+                if (!hdOnly)
+                    Installer.PrepareGameData(o.Iso, dataDir, o.Eboot, log, emitProgress);
+                if (!string.IsNullOrEmpty(o.HdTexturesUrl))
+                    InstallHdTextures(o, hdOnly ? o.HdTexturesDir : Path.Combine(dataDir, "hd_textures"),
+                                      emitProgress, log);
+                if (!hdOnly)
+                    TryWritePrepareLog(dataDir, log);
                 return 0;
             }
             catch (Exception ex)
@@ -112,6 +133,106 @@ namespace BakuganInstaller
                     File.WriteAllText(Path.Combine(dataDir, "prepare.log"), log.ToString());
             }
             catch { }
+        }
+
+        /* Optional HD texture pack: downloaded once into the chosen folder.
+         * RecompLauncher passes {data}/hd_textures; the portable launcher passes
+         * its own assets/hd_textures. Nothing is written to the install tree. */
+        private static void InstallHdTextures(Options o, string target,
+                                              Action<double, string> progress, StringBuilder log)
+        {
+            target = Path.GetFullPath(target);
+            string parent = Path.GetDirectoryName(target);
+            Directory.CreateDirectory(parent);
+            string marker = Path.Combine(target, ".installed");
+            if (File.Exists(marker) && !string.IsNullOrEmpty(o.HdTexturesSha256) &&
+                string.Equals(File.ReadAllText(marker).Trim(), o.HdTexturesSha256,
+                              StringComparison.OrdinalIgnoreCase))
+            {
+                progress(0.97, "HD texture pack already installed");
+                log.AppendLine("HD texture pack already installed: " + target);
+                return;
+            }
+
+            string tmp = Path.Combine(parent, "hd_textures.zip.part");
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+
+            progress(0.70, "Downloading HD texture pack");
+            var request = System.Net.WebRequest.Create(o.HdTexturesUrl);
+            var http = request as System.Net.HttpWebRequest;
+            if (http != null)
+            {
+                http.UserAgent = "BakuganSetup";
+                http.Timeout = 120000;
+                http.ReadWriteTimeout = 120000;
+            }
+            using (var response = request.GetResponse())
+            using (var input = response.GetResponseStream())
+            using (var output = File.Create(tmp))
+            {
+                long total = response.ContentLength;
+                long done = 0;
+                var buffer = new byte[81920];
+                int read;
+                while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    output.Write(buffer, 0, read);
+                    done += read;
+                    if (total > 0)
+                        progress(0.70 + 0.20 * ((double)done / (double)total),
+                                 "Downloading HD texture pack");
+                }
+            }
+
+            string actual = Sha256File(tmp);
+            if (!string.IsNullOrEmpty(o.HdTexturesSha256) &&
+                !string.Equals(actual, o.HdTexturesSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                File.Delete(tmp);
+                throw new InvalidOperationException(
+                    "HD texture pack download is corrupted (SHA-256 mismatch). Check the connection and run Set Up again.");
+            }
+
+            progress(0.92, "Installing HD texture pack");
+            if (Directory.Exists(target)) Directory.Delete(target, true);
+            Directory.CreateDirectory(target);
+            string root = target + Path.DirectorySeparatorChar;
+            using (var archive = System.IO.Compression.ZipFile.OpenRead(tmp))
+            {
+                foreach (var entry in archive.Entries)
+                {
+                    if (string.IsNullOrEmpty(entry.Name)) continue;   /* folder */
+                    string name = entry.FullName.Replace('\\', '/');
+                    if (name.StartsWith("hd_textures/", StringComparison.OrdinalIgnoreCase))
+                        name = name.Substring("hd_textures/".Length);
+                    else if (name.IndexOf('/') >= 0)
+                        continue;                                     /* readme, other roots */
+                    string dest = Path.GetFullPath(Path.Combine(target, name));
+                    if (!dest.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException(
+                            "HD texture pack contains an invalid path; the download was rejected.");
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                    using (var source = entry.Open())
+                    using (var sink = File.Create(dest))
+                        source.CopyTo(sink);
+                }
+            }
+            File.Delete(tmp);
+            File.WriteAllText(marker, actual);
+            log.AppendLine("HD texture pack installed: " + target + " (sha256 " + actual + ")");
+            progress(0.97, "HD texture pack ready");
+        }
+
+        private static string Sha256File(string path)
+        {
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            using (var stream = File.OpenRead(path))
+            {
+                byte[] hash = sha.ComputeHash(stream);
+                var text = new StringBuilder(hash.Length * 2);
+                for (int i = 0; i < hash.Length; i++) text.Append(hash[i].ToString("x2"));
+                return text.ToString();
+            }
         }
 
         private static int SilentRun(Options o)
@@ -208,6 +329,9 @@ namespace BakuganInstaller
         public string Data;
         public string Eboot;
         public string Out;
+        public string HdTexturesUrl;
+        public string HdTexturesSha256;
+        public string HdTexturesDir;
         public bool Desktop = true;
         public bool StartMenu = true;
         public bool Silent;
@@ -247,6 +371,9 @@ namespace BakuganInstaller
                 else if (TryMatchValue(args, ref i, "--data", out val)) o.Data = val;
                 else if (TryMatchValue(args, ref i, "--eboot", out val)) o.Eboot = val;
                 else if (TryMatchValue(args, ref i, "--out", out val)) o.Out = val;
+                else if (TryMatchValue(args, ref i, "--hd-textures", out val)) o.HdTexturesUrl = val;
+                else if (TryMatchValue(args, ref i, "--hd-textures-sha256", out val)) o.HdTexturesSha256 = val;
+                else if (TryMatchValue(args, ref i, "--hd-textures-dir", out val)) o.HdTexturesDir = val;
                 else if (a == "--desktop" && i + 1 < args.Length) o.Desktop = args[++i] != "0";
                 else if (a == "--startmenu" && i + 1 < args.Length) o.StartMenu = args[++i] != "0";
                 else if (a == "--silent") o.Silent = true;

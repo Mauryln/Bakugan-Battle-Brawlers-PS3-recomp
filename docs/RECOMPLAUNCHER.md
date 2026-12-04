@@ -45,6 +45,13 @@ A partir de esta integración, los desarrollos de **Bakugan: Battle Brawlers —
    - Si se genera un AppImage de Linux fuera del repositorio, debe incrustar `recomplauncher.json` en la raíz del `AppDir` (`/recomplauncher.json`) y no escribir bajo `{install}/usr/`.
    - Seguir el principio de no etiquetar nuevas releases en GitHub por cambios que solo afectan documentación o CI, ya que cada release dispara descargas y re-ejecución del paso `prepare` en los jugadores.
 
+6. **Pack HD opcional (mod separado)**
+   - El pack de texturas **nunca** vive en este repositorio ni en sus releases. Se publica en el repositorio de mods <https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods> (`release hd-textures-1.0`, asset `bakugan-hd-textures-1.0.zip`), generado por el jugador desde su propia copia.
+   - `recomplauncher.json` lo ofrece como tick opcional de `prepare.options` (`id: hd_textures`) con `--hd-textures=<url>` y `--hd-textures-sha256=<hash>`; `BakuganSetup.exe` lo descarga, verifica el SHA-256 y lo extrae en `{data}/hd_textures`.
+   - `start.env` define `BAKUGAN_HD_TEXTURES_DIR = {data}/hd_textures`. `Graphics/HDTextures` en `player.ini` (setting "HD texture pack") lo activa o desactiva sin borrar archivos; `0` fuerza `PS3_HD_TEX=0`.
+   - `folders.hd_textures` + la acción "HD textures" (`clear: hd_textures`) permiten eliminarlo desde el lanzador. Un fallo de red no debe romper el setup: el paso es opcional.
+   - El alcance distribuido es el set validado (escenarios, HUD y efectos). Personajes, ropa y cartas quedan fuera: sus shaders no toleran el cambio y generan artefactos.
+
 ## Validación antes de cada release
 
 1. Validar `recomplauncher.json` contra `recomplauncher.schema.json` (Draft-07).

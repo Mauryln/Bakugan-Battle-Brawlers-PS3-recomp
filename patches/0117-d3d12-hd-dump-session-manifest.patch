@@ -1,0 +1,84 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -5220,8 +5220,11 @@
+ /* The UI dump's older seen-list is tiny and sized for one prompt atlas. */
+ #define HD_DUMP_MAX           4096u
+ #define HD_DUMP_SHAPES        128u
+-#define HD_DUMP_SHAPE_VARIANTS 8u    /* an animated surface changes hash every
+-                                      * upload; keep a few, then stop dumping */
++#define HD_DUMP_SHAPE_VARIANTS 32u   /* an animated surface changes hash every
++                                      * upload; a full tour also shows many
++                                      * distinct variants of one shape, so the
++                                      * cap is 32 and the dropped count is
++                                      * reported once at shutdown */
+ 
+ typedef struct {
+     u64 hash;
+@@ -5243,6 +5246,7 @@
+ static int          s_hd_dump_dir_ready;
+ static int          s_hd_dump_full_reported;
+ static int          s_hd_dump_variants_reported;
++static u32          s_hd_dump_variants_dropped;
+ static u32          s_hd_dump_binds_pending;
+ static u64          s_hd_dump_last_flush;
+ 
+@@ -5319,12 +5323,32 @@
+     return (int)s_hd_dump_shape_n++;
+ }
+ 
++/* One manifest per run: a tour spans several sessions with the game closed
++ * between them, and each session used to overwrite the previous binds. The
++ * union script (tools/hd_manifest_union.py) sums binds by hash across files. */
++static const char* hd_dump_manifest_path(void)
++{
++    static char path[MAX_PATH];
++    static int ready = 0;
++    if (!ready) {
++        SYSTEMTIME st;
++        GetLocalTime(&st);
++        snprintf(path, sizeof path,
++                 "diagnostics\\hd_dump\\manifest-%04u%02u%02u-%02u%02u%02u.tsv",
++                 (unsigned)st.wYear, (unsigned)st.wMonth, (unsigned)st.wDay,
++                 (unsigned)st.wHour, (unsigned)st.wMinute, (unsigned)st.wSecond);
++        ready = 1;
++    }
++    return path;
++}
++
+ static void hd_dump_flush(void)
+ {
+     if (!s_hd_dump_n) return;
+     CreateDirectoryA("diagnostics", NULL);
+     CreateDirectoryA("diagnostics\\hd_dump", NULL);
+-    FILE* mf = fopen("diagnostics\\hd_dump\\manifest.tsv", "wb");
++    const char* manifest = hd_dump_manifest_path();
++    FILE* mf = fopen(manifest, "wb");
+     if (!mf) return;
+     fprintf(mf, "hash\tw\th\tfmt\tmips\tpitch\tbinds\taddress\tsrgb\tpng\n");
+     for (u32 i = 0; i < s_hd_dump_n; i++) {
+@@ -5371,6 +5395,7 @@
+     }
+     int shape = hd_dump_shape_slot(w, h, fmt & 0xFFu);
+     if (shape < 0 || s_hd_dump_shapes[shape].variants >= HD_DUMP_SHAPE_VARIANTS) {
++        s_hd_dump_variants_dropped++;
+         if (!s_hd_dump_variants_reported++) fprintf(stderr,
+             "[hd_dump] too many distinct %ux%u fmt=0x%02X images (animated?); "
+             "further variants are not dumped\n", w, h, fmt & 0xFFu);
+@@ -5412,12 +5437,16 @@
+ static void hd_dump_shutdown(void)
+ {
+     hd_dump_flush();
++    if (s_hd_dump_variants_dropped)
++        fprintf(stderr, "[hd_dump] %u variant(s) dropped by the %u-per-shape cap\n",
++                s_hd_dump_variants_dropped, HD_DUMP_SHAPE_VARIANTS);
+     s_hd_dump_n = 0;
+     memset(s_hd_dump_ht, 0, sizeof s_hd_dump_ht);
+     s_hd_dump_shape_n = 0;
+     s_hd_dump_dir_ready = 0;
+     s_hd_dump_full_reported = 0;
+     s_hd_dump_variants_reported = 0;
++    s_hd_dump_variants_dropped = 0;
+     s_hd_dump_binds_pending = 0;
+     s_hd_dump_last_flush = 0;
+ }

@@ -5,6 +5,7 @@
 #include <windowsx.h>
 #include <commdlg.h>
 #include <commctrl.h>
+#include <shellapi.h>
 #include <objidl.h>
 #include <gdiplus.h>
 #include <filesystem>
@@ -15,6 +16,9 @@
 #include <fstream>
 #include <iterator>
 #include <cmath>
+#include <thread>
+#include <memory>
+#include <cwchar>
 #include "player_config.h"
 #include "gamepad_devices.h"
 #include "launcher_theme.h"
@@ -48,9 +52,22 @@ enum {
     ID_BUTTON_PROMPTS_STATUS,
     ID_LOD_BIAS,
     ID_GRADE,
-    ID_PC_CONTROLS
+    ID_PC_CONTROLS,
+    ID_HD_TEX,
+    ID_HD_INSTALL
 };
 constexpr UINT WM_APP_REBUILD = WM_APP + 1;
+constexpr UINT WM_APP_HD_PROGRESS = WM_APP + 2;
+constexpr UINT WM_APP_HD_DONE = WM_APP + 3;
+/* Keep in sync with prepare.options in recomplauncher.json. The pack lives in
+ * the separate mods repository, never in this one. */
+constexpr wchar_t HD_PACK_URL[] =
+    L"https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/"
+    L"hd-textures-1.0/bakugan-hd-textures-1.0.zip";
+constexpr wchar_t HD_PACK_SHA256[] =
+    L"16cd78313fa947a9a5502665f57f0bc535f643987c642c814dba493c0d4836ff";
+constexpr wchar_t HD_PACK_PAGE[] =
+    L"https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/hd-textures-1.0";
 constexpr int MAP_CONTROLLER = 0, MAP_KEYBOARD = 1;
 constexpr int WIDTH = 1000, HEIGHT = 800;
 constexpr int CANVAS_WIDTH = 628, CANVAS_HEIGHT = 364;
@@ -73,6 +90,8 @@ int hover_action = -1;
 bool capture_armed = false;
 ULONGLONG capture_start = 0;
 bool ui_english = false;
+bool hd_busy = false;
+std::wstring hd_detail;
 const wchar_t *S(const wchar_t *es, const wchar_t *en) { return ui_english ? en : es; }
 
 std::wstring localized(const std::wstring &error) {
@@ -194,6 +213,7 @@ void update_prompt_style_label() {
 
 int selected(int id) { return (int)SendMessageW(GetDlgItem(window, id), CB_GETCURSEL, 0, 0); }
 void message(const std::wstring &text) { SetWindowTextW(status, text.c_str()); }
+void update_hd_button();
 
 HWND add(const wchar_t *cls, const wchar_t *text, int id, int x, int y, int w, int h, DWORD style = 0) {
     if (!wcscmp(cls, L"BUTTON") && (style & BS_TYPEMASK) == BS_GROUPBOX) {
@@ -370,6 +390,7 @@ void read_controls() {
     config.mouse_look = checked(ID_MOUSE_LOOK);
     config.mouse_left_cross = checked(ID_MOUSE_CROSS);
     config.pc_controls = checked(ID_PC_CONTROLS);
+    config.hd_textures = checked(ID_HD_TEX);
     read_device();
 }
 
@@ -418,8 +439,148 @@ void fill_controls() {
     check(ID_MOUSE_LOOK, config.mouse_look);
     check(ID_MOUSE_CROSS, config.mouse_left_cross);
     check(ID_PC_CONTROLS, config.pc_controls);
+    check(ID_HD_TEX, config.hd_textures);
+    update_hd_button();
     sync_mapping_modes();
     refresh_devices(true);
+}
+
+std::wstring hd_texture_directory() {
+    return (std::filesystem::path(directory) / L"assets" / L"hd_textures").wstring();
+}
+
+bool hd_pack_installed() {
+    std::error_code ec;
+    std::filesystem::directory_iterator it(hd_texture_directory(), ec);
+    if (ec)
+        return false;
+    for (const auto &entry : it)
+        if (entry.path().extension() == L".dds")
+            return true;
+    return false;
+}
+
+void update_hd_button() {
+    HWND button = GetDlgItem(window, ID_HD_INSTALL);
+    if (!button)
+        return;
+    SetWindowTextW(button, hd_pack_installed() ? S(L"Quitar", L"Remove")
+                                               : S(L"Instalar", L"Install"));
+}
+
+std::wstring hd_progress_text(const std::wstring &line) {
+    if (line.find(L"Downloading") != std::wstring::npos) {
+        const int percent = (int)std::lround(wcstod(line.c_str() + 9, nullptr) * 100.0);
+        return S(L"Descargando pack HD… ", L"Downloading HD pack… ") + std::to_wstring(percent) + L" %";
+    }
+    if (line.find(L"Installing") != std::wstring::npos)
+        return S(L"Instalando pack HD…", L"Installing HD pack…");
+    if (line.find(L"ready") != std::wstring::npos || line.find(L"already installed") != std::wstring::npos)
+        return S(L"Pack HD preparado.", L"HD pack ready.");
+    return line;
+}
+
+/* The download and the ZIP handling live in BakuganSetup.exe, which the portable
+ * release ships next to the launcher. Reusing it keeps one implementation of the
+ * SHA-256 check and the path validation. */
+void start_hd_install() {
+    if (hd_busy)
+        return;
+    std::filesystem::path setup;
+    for (const auto &candidate : {std::filesystem::path(directory) / L"BakuganSetup.exe",
+                                  std::filesystem::path(directory) / L"../BakuganSetup.exe",
+                                  std::filesystem::path(directory) / L"../../BakuganSetup.exe"}) {
+        if (std::filesystem::exists(candidate)) {
+            setup = candidate;
+            break;
+        }
+    }
+    if (setup.empty()) {
+        ShellExecuteW(window, L"open", HD_PACK_PAGE, nullptr, nullptr, SW_SHOWNORMAL);
+        message(S(L"No se encontró BakuganSetup.exe. Abriendo la página del pack HD: descárgalo y "
+                  L"extráelo en assets\\hd_textures.",
+                  L"BakuganSetup.exe was not found. Opening the HD pack page: download it and extract "
+                  L"it into assets\\hd_textures."));
+        return;
+    }
+    std::wstring exe = std::filesystem::absolute(setup).wstring();
+    std::wstring command = L"\"" + exe + L"\" --prepare \"--hd-textures=" + HD_PACK_URL +
+                           L"\" \"--hd-textures-sha256=" + HD_PACK_SHA256 +
+                           L"\" \"--hd-textures-dir=" + hd_texture_directory() + L"\"";
+    HWND target = window;
+    hd_busy = true;
+    hd_detail.clear();
+    EnableWindow(GetDlgItem(window, ID_HD_INSTALL), FALSE);
+    EnableWindow(GetDlgItem(window, ID_HD_TEX), FALSE);
+    SetWindowTextW(GetDlgItem(window, ID_HD_INSTALL), S(L"Instalando…", L"Installing…"));
+    message(S(L"Descargando pack HD…", L"Downloading HD pack…"));
+    std::thread([command, exe, target] {
+        HANDLE read_pipe = nullptr, write_pipe = nullptr;
+        SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+        if (!CreatePipe(&read_pipe, &write_pipe, &sa, 0)) {
+            PostMessageW(target, WM_APP_HD_DONE, 1, 0);
+            return;
+        }
+        SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
+        STARTUPINFOW startup{sizeof(startup)};
+        startup.dwFlags = STARTF_USESTDHANDLES;
+        startup.hStdOutput = write_pipe;
+        startup.hStdError = write_pipe;
+        startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+        PROCESS_INFORMATION process{};
+        std::wstring mutable_command = command;
+        BOOL ok = CreateProcessW(exe.c_str(), mutable_command.data(), nullptr, nullptr, TRUE,
+                                 CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process);
+        CloseHandle(write_pipe);
+        DWORD code = 1;
+        if (ok) {
+            CloseHandle(process.hThread);
+            const auto post = [target](std::wstring &&line) {
+                auto *text = new std::wstring(std::move(line));
+                if (!PostMessageW(target, WM_APP_HD_PROGRESS, 0, reinterpret_cast<LPARAM>(text)))
+                    delete text;
+            };
+            std::string pending;
+            char buffer[1024];
+            DWORD read = 0;
+            while (ReadFile(read_pipe, buffer, sizeof(buffer), &read, nullptr) && read) {
+                pending.append(buffer, read);
+                size_t end;
+                while ((end = pending.find('\n')) != std::string::npos) {
+                    std::string line = pending.substr(0, end);
+                    pending.erase(0, end + 1);
+                    if (!line.empty() && line.back() == '\r')
+                        line.pop_back();
+                    if (!line.empty())
+                        post(player::utf8_wide(line));
+                }
+            }
+            if (!pending.empty())
+                post(player::utf8_wide(pending));
+            WaitForSingleObject(process.hProcess, INFINITE);
+            GetExitCodeProcess(process.hProcess, &code);
+            CloseHandle(process.hProcess);
+        }
+        CloseHandle(read_pipe);
+        PostMessageW(target, WM_APP_HD_DONE, (WPARAM)code, 0);
+    }).detach();
+}
+
+void toggle_hd_pack() {
+    if (hd_busy)
+        return;
+    if (!hd_pack_installed()) {
+        start_hd_install();
+        return;
+    }
+    std::error_code ec;
+    std::filesystem::remove_all(hd_texture_directory(), ec);
+    update_hd_button();
+    if (ec)
+        message(S(L"No se pudo borrar el pack HD: ", L"Could not remove the HD pack: ") + player::utf8_wide(ec.message()));
+    else
+        message(S(L"Pack HD eliminado. Se usarán las texturas originales.",
+                  L"HD pack removed. The original textures will be used."));
 }
 
 void layout() {
@@ -1137,9 +1298,12 @@ void create_controls() {
     combo(ID_FRAME_GEN, 32, 301, 268,
           {S(L"30 FPS nativos (recomendado)", L"30 native FPS (recommended)"),
            S(L"FSR 3.1 · Hasta 60 FPS visuales", L"FSR 3.1 · Up to 60 displayed FPS")});
-    add(L"STATIC", S(L"El juego mantiene 30 FPS nativos. FSR 3.1 interpola en combates compatibles.",
-                     L"The game keeps 30 native FPS. FSR 3.1 interpolates in compatible battles."),
-        0, 32, 339, 268, 72);
+    add(L"STATIC", S(L"30 FPS nativos; FSR 3.1 interpola en combates compatibles.",
+                     L"30 native FPS; FSR 3.1 interpolates in compatible battles."),
+        0, 32, 339, 268, 40);
+    add(L"BUTTON", S(L"Texturas HD", L"HD textures"), ID_HD_TEX, 32, 383, 150, 24,
+        BS_AUTOCHECKBOX | WS_TABSTOP);
+    add(L"BUTTON", S(L"Instalar", L"Install"), ID_HD_INSTALL, 188, 381, 112, 26, WS_TABSTOP);
 
     label(S(L"Filtro anisotrópico", L"Anisotropic filter"), 32, 439, 131);
     combo(ID_ANISO, 168, 435, 132, {L"1×", L"2×", L"4×", L"8×", L"16×"});
@@ -1328,7 +1492,20 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             sync_mapping_modes();
             last_prompt_style = active_prompt_style();
             update_prompt_style_label();
-        } else if (id == ID_UI_LANG && HIWORD(wp) == CBN_SELCHANGE) {
+        } else if (id == ID_HD_TEX && HIWORD(wp) == BN_CLICKED) {
+            config.hd_textures = checked(ID_HD_TEX);
+            if (!config.hd_textures)
+                message(S(L"Texturas HD desactivadas. Pulsa Guardar o Jugar para aplicarlo.",
+                          L"HD textures off. Press Save or Play to apply it."));
+            else if (!hd_pack_installed())
+                message(S(L"El pack HD aún no está instalado: pulsa Instalar para descargarlo.",
+                          L"The HD pack is not installed yet: press Install to download it."));
+            else
+                message(S(L"Texturas HD activadas. Pulsa Guardar o Jugar para aplicarlo.",
+                          L"HD textures on. Press Save or Play to apply it."));
+        } else if (id == ID_HD_INSTALL)
+            toggle_hd_pack();
+        else if (id == ID_UI_LANG && HIWORD(wp) == CBN_SELCHANGE) {
             read_controls();
             PostMessageW(window, WM_APP_REBUILD, 0, 0);
         } else if (id == ID_DEFAULTS) {
@@ -1349,6 +1526,34 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP_REBUILD:
         rebuild_controls();
         return 0;
+    case WM_APP_HD_PROGRESS: {
+        std::unique_ptr<std::wstring> line(reinterpret_cast<std::wstring *>(lp));
+        if (line) {
+            const bool progress = line->rfind(L"progress ", 0) == 0;
+            if (!progress)
+                hd_detail = *line;
+            message(progress ? hd_progress_text(*line) : *line);
+        }
+        return 0;
+    }
+    case WM_APP_HD_DONE: {
+        const int code = (int)wp;
+        hd_busy = false;
+        EnableWindow(GetDlgItem(window, ID_HD_INSTALL), TRUE);
+        EnableWindow(GetDlgItem(window, ID_HD_TEX), TRUE);
+        update_hd_button();
+        if (code == 0) {
+            check(ID_HD_TEX, true);
+            config.hd_textures = true;
+            message(S(L"Pack HD instalado. Marca «Texturas HD» y pulsa Jugar.",
+                      L"HD pack installed. Tick \"HD textures\" and press Play."));
+        } else {
+            const std::wstring detail =
+                hd_detail.empty() ? std::wstring(S(L"error desconocido", L"unknown error")) : hd_detail;
+            message(S(L"No se pudo instalar el pack HD: ", L"Could not install the HD pack: ") + detail);
+        }
+        return 0;
+    }
     case WM_CLOSE:
         DestroyWindow(hwnd);
         return 0;

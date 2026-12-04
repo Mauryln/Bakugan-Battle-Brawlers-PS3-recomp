@@ -20,7 +20,63 @@ juego (BAKUGAN_DUMP_TEX=1) -> diagnostics/hd_dump/*.png + manifest.tsv
 ```
 
 Los parches del backend que implementan esto son `0115-d3d12-hd-texture-dump.patch`
-(H0) y `0116-d3d12-hd-texture-pack.patch` (H4).
+(H0), `0116-d3d12-hd-texture-pack.patch` (H4), `0117` (manifiesto por sesión) y
+`0118` (redimensionado del staging de texturas).
+
+## Alcance final y distribución
+
+Tras la gira y las pruebas, el pack queda limitado a **escenarios, HUD/UI y
+efectos** (`tools/hd_pack_final.tsv`, 74 assets, ~147 MB de DDS). Las texturas de
+**personajes, ropa, caras y cartas se excluyen**: en este título esos materiales se
+muestran con shaders que no toleran el cambio de resolución/BC7 y producen motas
+oscuras en la presentación y en combate. Los escenarios/HUD sí se benefician y se
+verificaron limpios.
+
+Distribución: **el pack no se distribuye desde este repositorio**. Los DDS son
+obra derivada de los assets del juego y cada usuario debe generarlos de su propio
+dump. El repositorio incluye las herramientas y la lista; el zip generado se
+publica como mod opcional en el repositorio separado
+<https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods> (release
+`hd-textures-1.0`, asset `bakugan-hd-textures-1.0.zip`).
+
+Integración con RecompLauncher (`recomplauncher.json`):
+
+- tick opcional del setup (`prepare.options`, `id: hd_textures`) que descarga el
+  zip del repo de mods, verifica SHA-256 y lo extrae en `{data}/hd_textures`;
+- `start.env` con `BAKUGAN_HD_TEXTURES_DIR = {data}/hd_textures`;
+- ajuste "HD texture pack" (`Graphics/HDTextures`) para activarlo o apagarlo;
+- acción "HD textures" que borra el pack del perfil.
+
+Sin RecompLauncher, `BakuganLauncher.exe` ofrece lo mismo en "Pantalla y
+gráficos": la casilla "Texturas HD" y el botón "Instalar", que delega en el
+`BakuganSetup.exe` contiguo (`--hd-textures-dir`) y extrae en
+`assets\hd_textures` junto al ejecutable. El mismo botón pasa a "Quitar" cuando
+el pack está instalado. Si el setup no está, abre la página del release.
+
+Herramientas:
+
+- `tools/hd_pack_select.py` — del dump a la whitelist.
+- `tools/hd_pack_final.tsv` — selección final (hashes + escala + nota).
+- `tools/hd_pack_bake.py` — hornea 1x/2x, alfa con dilatación, BC7 y valida.
+- `tools/hd_manifest_union.py` — une manifiestos de varias sesiones.
+- `tools/hd_pack_release.py` — empaqueta el zip del mod (`hd_textures/manifest.json`
+  + DDS) e imprime la URL y el SHA-256 para `recomplauncher.json`.
+
+```powershell
+# 1) dump: BAKUGAN_DUMP_TEX=1 durante el recorrido; 2) unir sesiones
+python tools\hd_manifest_union.py
+# 3) hornear e instalar (necesita texconv; Real-ESRGAN opcional)
+python tools\hd_pack_bake.py --manifest diagnostics\hd_dump\manifest-union.tsv `
+    --install bakugan-recomp\assets\hd_textures
+# 4) empaquetar el mod; imprime la URL y el SHA-256 para recomplauncher.json
+python tools\hd_pack_release.py --version 1.0 --port-min 1.5.1.1
+# 5) subir dist\bakugan-hd-textures-1.0.zip al release del repo de mods
+gh release create hd-textures-1.0 dist\bakugan-hd-textures-1.0.zip `
+    -R Mauryln/Bakugan-Battle-Brawlers-PS3-Mods --title "HD texture pack 1.0"
+```
+
+Los DDS, PNG y manifiestos quedan en `build/`, `diagnostics/` y
+`assets/hd_textures/`, todos ignorados por git.
 
 ## H0. Volcado completo
 
