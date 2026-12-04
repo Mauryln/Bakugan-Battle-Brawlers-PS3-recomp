@@ -76,18 +76,32 @@ static int pause_trace_on()
 }
 
 /* Last state of App::Game::CPauseTask: 0 is the one-shot init, 1 the closed
- * state that polls Start, 2+ the opening/open menu. The Start latch below only
- * runs while the menu is closed, so the extra pressed update cannot toggle an
- * already-open menu. */
-static volatile u32 pause_task_state = ~0u;
+ * state that polls Start, 2+ the opening/open menu. Start handling only runs
+ * while the menu is closed, so the extra bits cannot toggle an already-open
+ * menu. The flag starts false so the very first press is covered even before
+ * the pause task has ever been observed. */
+static volatile bool pause_menu_open = false;
+
+/* CPauseTask requires held AND pressed to be exactly 0x800 in the same poll.
+ * The pad update clears pressed on its next run, so keeping only pressed alive
+ * for one update still loses a tap whenever the poll lands after the release
+ * (held is already 0). Arm this pending edge on the real press and inject both
+ * bits right before the pause task polls; the task consumes it or it expires. */
+struct PauseStartLatch {
+    u32 pad = 0;
+    u32 until_flip = 0;
+    bool pending = false;
+};
+static PauseStartLatch pause_start;
 
 static void enter_context(player::GameInputContext context);
 
 /* CPauseTask (func_00114CB4, state 0) opens only when both pad queries return
  * 0x800: held (func_002A65C8 -> pad+0x10) and pressed (func_002A78B8 ->
  * pad+0x14). The pad update writes pressed for a single update, so the pause
- * task can read the pad object after that update and miss it. Keep Start's
- * pressed bit for one extra update; no other button or field is touched. */
+ * task can read the pad object after that update and miss it. Arm the pending
+ * pair above and keep pressed for one extra update; no other button or field
+ * is touched. */
 static void pad_update_start_pressed(ppu_context* ctx)
 {
     const auto pad = static_cast<u32>(ctx->gpr[3]);
@@ -98,10 +112,16 @@ static void pad_update_start_pressed(ppu_context* ctx)
     func_002E3930(ctx);
     const u32 held = vm_read32(pad + 0x0c);
     const u32 pressed = vm_read32(pad + 0x14);
+    const u32 flip = cellGcm_flip_request_count();
 
-    if ((pressed & 0x800) && pause_task_state <= 1)
+    if ((pressed & 0x800) && !pause_menu_open) {
+        pause_start.pad = pad;
+        pause_start.until_flip = flip + 10; /* ~330 ms at 30 FPS */
+        pause_start.pending = true;
+    }
+    if ((pressed & 0x800) && !pause_menu_open)
         latch[slot] = 2;
-    if (latch[slot]) {
+    if (latch[slot] && !pause_menu_open) {
         vm_write32(pad + 0x14, pressed | 0x800);
         latch[slot]--;
     }
@@ -157,7 +177,25 @@ static void trace_pause_task(ppu_context* ctx)
     const u32 flip = cellGcm_flip_request_count();
     const auto self = static_cast<u32>(ctx->gpr[3]);
     const u32 state = vm_read32(self + 0x14);
-    pause_task_state = state;
+    const bool was_open = state >= 2;
+    pause_menu_open = was_open;
+
+    /* The pad update only writes pressed for the update that contains the
+     * physical edge. Re-inject the Start pair for the pending tap right before
+     * the poll, so a poll that arrives after the release still sees held and
+     * pressed together. Write exactly 0x800: CPauseTask compares held for
+     * equality, and the pad update mirrors the right stick (and therefore the
+     * Sixaxis tilt) into the analog-direction bits of held, which otherwise
+     * blocks the menu whenever the controller is moving. */
+    if (pause_start.pending) {
+        if (state <= 1 && static_cast<int32_t>(flip - pause_start.until_flip) <= 0) {
+            const u32 pad = pause_start.pad;
+            vm_write32(pad + 0x10, 0x800);
+            vm_write32(pad + 0x14, 0x800);
+        } else {
+            pause_start.pending = false;
+        }
+    }
     /* An open pause menu owns the pointer and the click routing again. */
     if (state >= 2) {
         bakugan_input_update_pause_prompts();
@@ -172,6 +210,10 @@ static void trace_pause_task(ppu_context* ctx)
     last_flip = flip;
     last_state = state;
     func_00114CB4(ctx);
+    const u32 after = vm_read32(self + 0x14);
+    pause_menu_open = after >= 2;
+    if (was_open || after >= 2)
+        pause_start.pending = false;
 }
 
 void bakugan_install_pause_trace()
