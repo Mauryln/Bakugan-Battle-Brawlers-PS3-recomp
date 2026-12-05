@@ -20,7 +20,7 @@
     }
   ],
   "prepare": {
-    "program": ["Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage", "BakuganSetup.exe"],
+    "program": ["Bakugan-Battle-Brawlers-Recomp-1.5.3-x86_64.AppImage", "BakuganSetup.exe"],
     "args": ["--prepare", "--game={input:game}", "--data={data}"],
     "label": "Game data and EBOOT.elf extraction",
     "done": [
@@ -44,7 +44,7 @@
     ]
   },
   "start": {
-    "program": ["Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage", "payload/BakuganLauncher.exe", "BakuganLauncher.exe"],
+    "program": ["Bakugan-Battle-Brawlers-Recomp-1.5.3-x86_64.AppImage", "payload/BakuganLauncher.exe", "BakuganLauncher.exe"],
     "args": ["--play", "--game", "{data}/game", "--data", "{data}"]
   },
   "config": [
@@ -61,12 +61,10 @@
         "Player/Version": "1",
         "Player/Language": "auto",
         "Player/LauncherLanguage": "auto",
-        "Graphics/Output": "1080p",
+        "Graphics/RenderResolution": "1080p",
         "Graphics/display_mode": "borderless",
-        "Graphics/FSR": "auto",
         "Graphics/frame_gen": "off",
         "Graphics/AAMode": "smaa",
-        "Graphics/Sharpness": "0.6",
         "Graphics/Anisotropy": "16",
         "Graphics/LodBias": "0",
         "Graphics/Grade": "off",
@@ -137,25 +135,23 @@
       "defaults": { "Graphics/HDTextures": "1" }
     },
     {
-      "id": "output",
-      "label": "Output resolution",
+      "id": "render_resolution",
+      "label": "Internal resolution",
       "group": "Graphics",
-      "help": "Presentation resolution. The game renders internally at 720p and upscales cleanly to the selected output.",
+      "help": "Sets the resolution at which the game renders. Borderless and Fullscreen fit the rendered image to the monitor. Frame generation is available at 720p.",
       "choices": [
-        { "label": "720p", "set": { "Graphics/Output": "720p" } },
-        { "label": "1080p", "set": { "Graphics/Output": "1080p" } },
-        { "label": "1440p", "set": { "Graphics/Output": "1440p" } },
-        { "label": "4K (2160p)", "set": { "Graphics/Output": "2160p" } },
-        { "label": "Automatic", "set": { "Graphics/Output": "auto" } },
-        { "label": "Monitor native", "set": { "Graphics/Output": "native" } }
+        { "label": "720p (original)", "set": { "Graphics/RenderResolution": "720p" } },
+        { "label": "1080p", "set": { "Graphics/RenderResolution": "1080p" } },
+        { "label": "1440p", "set": { "Graphics/RenderResolution": "1440p" } },
+        { "label": "4K (2160p)", "set": { "Graphics/RenderResolution": "2160p" } }
       ],
-      "defaults": { "Graphics/Output": "1080p" }
+      "defaults": { "Graphics/RenderResolution": "1080p" }
     },
     {
       "id": "display_mode",
       "label": "Display mode",
       "group": "Graphics",
-      "help": "Borderless fills the screen with fast Alt-Tab. Fullscreen uses exclusive DXGI output.",
+      "help": "Borderless and Fullscreen fill the monitor with a centered 16:9 image. Fullscreen uses borderless presentation to avoid display scaling in DXGI exclusive mode.",
       "choices": [
         { "label": "Borderless", "set": { "Graphics/display_mode": "borderless" } },
         { "label": "Fullscreen", "set": { "Graphics/display_mode": "fullscreen" } },
@@ -167,6 +163,7 @@
       "id": "frame_gen",
       "label": "Frame generation",
       "group": "Graphics",
+      "when": { "Graphics/RenderResolution": "720p" },
       "help": "The game runs natively at 30 FPS. AMD FSR 3.1 interpolates up to 60 displayed FPS in compatible battles (requires D3D12 Feature Level 12_0).",
       "choices": [
         { "label": "Off (30 native FPS)", "set": { "Graphics/frame_gen": "off" } },
@@ -184,30 +181,6 @@
         { "label": "Off", "set": { "Graphics/AAMode": "off" } }
       ],
       "defaults": { "Graphics/AAMode": "smaa" }
-    },
-    {
-      "id": "fsr",
-      "label": "Upscaling",
-      "group": "Graphics",
-      "help": "AMD FSR 1.0 upscales and sharpens the 720p render when presenting at higher resolutions.",
-      "choices": [
-        { "label": "Auto", "set": { "Graphics/FSR": "auto" } },
-        { "label": "FSR 1.0", "set": { "Graphics/FSR": "fsr1" } },
-        { "label": "Off", "set": { "Graphics/FSR": "0" } }
-      ],
-      "defaults": { "Graphics/FSR": "auto" }
-    },
-    {
-      "id": "sharpness",
-      "label": "FSR sharpness",
-      "group": "Graphics",
-      "help": "Controls AMD FSR 1.0 RCAS sharpening strength.",
-      "choices": [
-        { "label": "Low", "set": { "Graphics/Sharpness": "1.2" } },
-        { "label": "Medium", "set": { "Graphics/Sharpness": "0.6" } },
-        { "label": "High", "set": { "Graphics/Sharpness": "0.25" } }
-      ],
-      "defaults": { "Graphics/Sharpness": "0.6" }
     },
     {
       "id": "aniso",
@@ -281,7 +254,7 @@
       "id": "pc_controls",
       "label": "Use keyboard and mouse as a controller",
       "group": "Controls",
-      "help": "Enable the native mouse pointer and the keyboard layout for each phase of the game.",
+      "help": "Enable keyboard and mouse input in the game and save picker. Turn this off to play with gamepads only.",
       "choices": [
         { "label": "Off", "set": { "Input/PcControls": "0" } },
         { "label": "On", "set": { "Input/PcControls": "1" } }

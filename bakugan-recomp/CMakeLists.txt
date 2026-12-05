@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.23)
 project(BakuganRecomp
-    VERSION 1.5.2.0
+    VERSION 1.5.3.0
     LANGUAGES C CXX
     DESCRIPTION "Bakugan: Battle Brawlers (BLES00758) native port - ps3recomp"
 )
@@ -382,11 +382,7 @@ if(WIN32)
     add_subdirectory(third_party/FidelityFX)
     target_link_libraries(${PROJECT_NAME} PRIVATE bakugan_fidelityfx)
     target_sources(${PROJECT_NAME} PRIVATE video_decoder.cpp movie_audio.cpp movie_video.cpp sail_video.cpp output_upscale.cpp)
-    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/shaders/fsr1")
-    configure_file(output_upscale.hlsl "${CMAKE_CURRENT_BINARY_DIR}/shaders/fsr1/present.hlsl" COPYONLY)
-    foreach(FSR_FILE ffx_a.h ffx_fsr1.h LICENSE.txt)
-        configure_file("third_party/fsr1/${FSR_FILE}" "${CMAKE_CURRENT_BINARY_DIR}/shaders/fsr1/${FSR_FILE}" COPYONLY)
-    endforeach()
+    configure_file(output_upscale.hlsl "${CMAKE_CURRENT_BINARY_DIR}/shaders/present.hlsl" COPYONLY)
     target_link_libraries(${PROJECT_NAME} PRIVATE
         d3d12 dxgi d3dcompiler
         mfplat mfreadwrite mfuuid ole32
@@ -464,7 +460,7 @@ if(WIN32)
     install(TARGETS BakuganLauncher RUNTIME DESTINATION bin)
     install(FILES "${BAKUGAN_SDL3_ROOT}/lib/x64/SDL3.dll" DESTINATION bin)
     install(FILES "${BAKUGAN_SDL3_ROOT}/LICENSE.txt" DESTINATION bin/licenses RENAME SDL3.txt)
-    install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/shaders/fsr1" DESTINATION bin/shaders)
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/shaders/present.hlsl" DESTINATION bin/shaders)
     add_executable(PlayerInputTest EXCLUDE_FROM_ALL
         ../tools/tests/player_input_test.cpp input_context.cpp player_config.cpp gamepad_devices.cpp)
     target_include_directories(PlayerInputTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${BAKUGAN_SDL3_ROOT}/include")

@@ -41,7 +41,7 @@ El juego es **completamente jugable de principio a fin**: modo historia, tutoria
 
 ## Novedades y Correcciones (v1.5.2)
 
-[Notas de la v1.5.2](docs/RELEASE_1.5.2.md) · [v1.5.1](docs/RELEASE_1.5.1.md) · [hotfix v1.5.1.1](docs/RELEASE_1.5.1.1.md) · [v1.4.0](docs/RELEASE_1.4.0.md) · [v1.3.6](docs/RELEASE_1.3.6.md) · [v1.3.5](docs/RELEASE_1.3.5.md) · [v1.3.0](docs/RELEASE_1.3.0.md)
+[Cambios de la 1.5.3](docs/RELEASE_1.5.3.md) · [Notas de la v1.5.2](docs/RELEASE_1.5.2.md) · [v1.5.1](docs/RELEASE_1.5.1.md) · [hotfix v1.5.1.1](docs/RELEASE_1.5.1.1.md) · [v1.4.0](docs/RELEASE_1.4.0.md) · [v1.3.6](docs/RELEASE_1.3.6.md) · [v1.3.5](docs/RELEASE_1.3.5.md) · [v1.3.0](docs/RELEASE_1.3.0.md)
 
 #### v1.5.2
 
@@ -84,7 +84,7 @@ No es un remapeo de teclas a botones. El port reutiliza la ruta de puntero del m
 | `1` / `2` / `3` | L1 (anterior) / R1 (siguiente) / L2 |
 | Rueda del ratón | L3 |
 
-El mapa editable sigue disponible con **PcControls** desactivado. Consulta [Controles de PC y gestión del cursor](docs/PC_CONTROLS.md).
+Consulta [Controles de PC y gestión del cursor](docs/PC_CONTROLS.md).
 
 ### Bakugan restaurados en la tienda
 
@@ -275,33 +275,9 @@ Debes proporcionar tu propia copia legal del disco en formato **archivo ISO (`.i
 
 El puente de entrada admite hasta **7 puertos simultáneos** combinando Teclado, Ratón y Mandos (DualShock 4, DualSense, Nintendo Switch Pro, Xbox/XInput y mandos genéricos SDL3). El mapa editable se reasigna desde **`BakuganLauncher.exe`**; el esquema nativo de PC usa los controles fijos de [Teclado y ratón nativos](#teclado-y-ratón-nativos).
 
-### Mapas de Teclado y Ratón
+### Teclado y ratón
 
-- **Mapa editable** (`PcControls=0`, por defecto): cualquier tecla se reasigna en `BakuganLauncher.exe` → **Controles**. Los valores por defecto están abajo.
-- **Esquema nativo de PC** (`PcControls=1`, activa **Usar teclado y ratón como control**): añade el puntero J1, la conducción con ratón y los controles fijos de combate, descritos en [Teclado y ratón nativos](#teclado-y-ratón-nativos).
-- **Atajos del sistema**: `F11` y `F12` funcionan en ambos mapas; `Alt+F4` cierra el juego.
-
-#### Mapa editable por defecto
-
-| Acción de PS3 / Función | Tecla / Entrada por Defecto | Función en el Juego |
-| :--- | :--- | :--- |
-| **Cruz (✕)** | `X` *(o Clic Izquierdo del Ratón)* | Confirmar / Saltar / Acción principal |
-| **Círculo (○)** | `C` | Cancelar / Retroceder |
-| **Cuadrado (□)** | `Z` | Ataque / Carta de habilidad |
-| **Triángulo (△)** | `T` | Especial / Carta de inicio |
-| **Cruceta y Stick Izquierdo** | Teclas de flecha (`↑`, `↓`, `←`, `→`) | Navegación / Movimiento / Puntería |
-| **Stick Derecho** | `I` (arriba), `J` (izquierda), `K` (abajo), `L` (derecha) | Cámara / Inclinación Sixaxis |
-| **Impulso Sixaxis** | `F` | Impulso de lanzamiento Sixaxis |
-| **Start** | `P` | Menú de pausa / opciones |
-| **Select** | `Tab` | Estado / Mapa / Detalles |
-| **L1 / R1** | `1` / `2` | Cambiar cartas / Zoom de cámara |
-| **L2 / R2** | `Q` / `E` | Acciones secundarias / Vista previa |
-| **L3 / R3** | `3` / `R` | Pulsación de sticks |
-| **Conducción Sixaxis** | **Movimiento del Ratón** / Stick Derecho / Giroscopio | Guiar la esfera Bakugan en la arena |
-| **Cambio de Pantalla** | `F11` | Alternar al instante Ventana ↔ Sin bordes |
-| **Overlay de Diagnóstico** | `F12` | Mostrar métricas de FPS / frame-time / ajustes en tiempo real |
-
-> `Esc` no es una tecla del mapa editable. En el esquema nativo de PC actúa como Círculo (Atrás); en el launcher abre la confirmación de salida.
+Activa **Usar teclado y ratón como control** para usar ambos en el juego y el selector de partidas. Con la opción desactivada, el juego usa mandos físicos. F11, F12 y Alt+F4 siguen disponibles.
 
 ### Implementación del Sensor Sixaxis
 

@@ -313,12 +313,11 @@ bool load(Config &c, const std::wstring &path, std::wstring *error) {
             *error = L"Versión de configuración desconocida";
         return false;
     }
-    c.output = choose(get(L"Graphics", L"Output", c.output, path),
-                      {L"auto", L"native", L"720p", L"1080p", L"1440p", L"2160p"}, L"720p");
+    c.render_resolution = choose(get(L"Graphics", L"RenderResolution", c.render_resolution, path),
+                                 {L"720p", L"1080p", L"1440p", L"2160p"}, c.render_resolution);
     const auto legacy_mode = get(L"Graphics", L"Window", c.display_mode, path);
     c.display_mode = choose(get(L"Graphics", L"display_mode", legacy_mode, path),
                             {L"windowed", L"borderless", L"fullscreen"}, c.display_mode);
-    c.fsr = choose(get(L"Graphics", L"FSR", c.fsr, path), {L"auto", L"fsr1", L"0"}, c.fsr);
     c.frame_gen = choose(get(L"Graphics", L"frame_gen", c.frame_gen, path),
                          {bakugan::FRAME_GEN_OFF, bakugan::FRAME_GEN_FSR3}, c.frame_gen);
     auto first_set = [&](const wchar_t *k1, const wchar_t *k2, const std::wstring &fb) {
@@ -341,15 +340,6 @@ bool load(Config &c, const std::wstring &path, std::wstring *error) {
                         {L"auto", L"en", L"fr", L"es", L"de", L"it", L"nl", L"sv"}, c.language);
     c.ui_language = choose(get(L"Player", L"LauncherLanguage", c.ui_language, path),
                            {L"auto", L"en", L"es"}, c.ui_language);
-    std::wstring sharp_raw = lower_ws(first_set(L"Sharpness", L"fsr_sharpness", L"0.6"));
-    if (sharp_raw == L"low")
-        c.sharpness = 1.2f;
-    else if (sharp_raw == L"medium")
-        c.sharpness = 0.6f;
-    else if (sharp_raw == L"high")
-        c.sharpness = 0.25f;
-    else
-        c.sharpness = number(sharp_raw, 0.6f, 0, 2);
     std::wstring aniso_raw = lower_ws(first_set(L"Anisotropy", L"anisotropic", L"16"));
     int a = 16;
     if (aniso_raw == L"off")
@@ -432,13 +422,11 @@ bool save(const Config &c, const std::wstring &path, std::wstring *error) {
     put(L"Player", L"Version", L"1");
     put(L"Player", L"Language", c.language);
     put(L"Player", L"LauncherLanguage", c.ui_language);
-    put(L"Graphics", L"Output", c.output);
+    put(L"Graphics", L"RenderResolution", c.render_resolution);
     put(L"Graphics", L"FPS", L"" PS3_DEFAULT_FPS_CAP);
     put(L"Graphics", L"display_mode", c.display_mode);
-    put(L"Graphics", L"FSR", c.fsr);
     put(L"Graphics", L"frame_gen", c.frame_gen);
     put(L"Graphics", L"AAMode", c.aa_mode);
-    put(L"Graphics", L"Sharpness", std::to_wstring(c.sharpness));
     put(L"Graphics", L"Anisotropy", std::to_wstring(c.aniso));
     put(L"Graphics", L"LodBias", c.lod_bias);
     put(L"Graphics", L"Grade", c.grade);
@@ -572,10 +560,8 @@ void apply_environment(const Config &c, const std::wstring &path) {
     const bool default_input = !has_input_overrides(c);
     env(L"PS3_PLAYER_CONFIG", default_input ? L"" : path);
     env(L"PS3_INTERNAL", L"720");
-    env(L"PS3_OUTPUT", c.output);
-    env(L"PS3_FSR", c.fsr);
+    env(L"" PS3_ENV_RENDER_RESOLUTION, c.render_resolution);
     env(L"PS3_AA", c.aa_mode);
-    env(L"PS3_FSR_SHARPNESS", std::to_wstring(c.sharpness));
     env(bakugan::FRAME_GEN_ENV,
         choose(c.frame_gen, {bakugan::FRAME_GEN_OFF, bakugan::FRAME_GEN_FSR3}, L""));
     env(L"PS3_ANISO", std::to_wstring(c.aniso));

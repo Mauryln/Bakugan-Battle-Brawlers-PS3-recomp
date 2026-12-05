@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     Reproduce una ruta de tools/autopad.ps1 en una pasada nativa y desatendida
-    (PS3_FPS_CAP=30, PS3_FRAME_GEN=off, PS3_FSR=off) con PERF=1, FRAME_METRICS=1
+    (PS3_FPS_CAP=30, PS3_FRAME_GEN=off) con PERF=1, FRAME_METRICS=1
     y FRAME_TIMES, espera "[cellPad] PAD_REPLAY done", cierra la ventana con
     CloseMainWindow() y deja en diagnostics\battle4p-bench-<stamp>\ los logs,
     frames.bin y summary.md/json del parser.
@@ -221,8 +221,8 @@ for ($index = 1; $index -le $Repeat; $index++) {
         PS3_GAMEDATA_ROOT   = $gamedata
         PS3_VERBOSE         = '0'
         PS3_INTERNAL        = '720'
+        PS3_RENDER_RESOLUTION = '720p'
         PS3_OUTPUT          = '720p'
-        PS3_FSR             = 'off'
         PS3_AA              = $AA
         PS3_FPS_CAP         = '30'
         PS3_FRAME_GEN       = 'off'

@@ -1,0 +1,492 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -200,7 +200,7 @@
+     ID3D12Resource*       res;
+     ID3D12Resource*       up;          /* init-upload staging (kept alive) */
+     u32                   off, w, h;   /* raw RSX offset and host dimensions */
+-    u32                   scale;       /* host pixels per guest pixel */
++    u32                   scale, guest_w, guest_h;
+     u32                   dxgi;        /* DXGI_FORMAT of the resource */
+     D3D12_RESOURCE_STATES st;          /* tracked resource state */
+     u64                   last_used;   /* monotonic tick for LRU eviction */
+@@ -210,8 +210,8 @@
+ #define BAKUGAN_SCENE_COLOR_OFFSET 0x0eab0000u
+ #define BAKUGAN_SCENE_WIDTH 1120u
+ #define BAKUGAN_SCENE_HEIGHT 584u
+-static u32 s_scene_scale = 1;
+-static u32 s_render_scale = 1;
++static u32 s_scene_scale = 100;
++static u32 s_render_scale = 100;
+ #define RT_SRV_BASE  5   /* SRV heap slots 5..68 hold offscreen-RT SRVs */
+ /* Per-draw SRV windows: each VP draw gets 4 consecutive descriptors (t0-t3)
+  * so multi-unit fragment programs see all their textures (demosaic's
+@@ -892,8 +892,8 @@
+             D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+             D3D12_RESOURCE_DESC td = {0};
+             td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+-            td.Width = s_subvp[i].w * s_render_scale;
+-            td.Height = s_subvp[i].h * s_render_scale;
++            td.Width = rsx_d3d12_scaled_extent(s_subvp[i].w, s_render_scale);
++            td.Height = rsx_d3d12_scaled_extent(s_subvp[i].h, s_render_scale);
+             td.DepthOrArraySize = 1; td.MipLevels = 1;
+             td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+             td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+@@ -922,11 +922,11 @@
+         srcl.pResource = s_d3d.render_targets[fi];
+         srcl.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; srcl.SubresourceIndex = 0;
+         D3D12_BOX box;
+-        box.left = s_subvp[i].x * s_render_scale;
+-        box.top = s_subvp[i].y * s_render_scale;
++        box.left = rsx_d3d12_scaled_extent(s_subvp[i].x, s_render_scale);
++        box.top = rsx_d3d12_scaled_extent(s_subvp[i].y, s_render_scale);
+         box.front = 0;
+-        box.right = box.left + s_subvp[i].w * s_render_scale;
+-        box.bottom = box.top + s_subvp[i].h * s_render_scale;
++        box.right = box.left + rsx_d3d12_scaled_extent(s_subvp[i].w, s_render_scale);
++        box.bottom = box.top + rsx_d3d12_scaled_extent(s_subvp[i].h, s_render_scale);
+         box.back = 1;
+         if (box.right > s_d3d.raster_width) box.right = s_d3d.raster_width;
+         if (box.bottom > s_d3d.raster_height) box.bottom = s_d3d.raster_height;
+@@ -1647,13 +1647,13 @@
+     if (wants_fullscreen && !s_d3d.fullscreen_on_activation)
+         fprintf(stderr, "[WINDOW] fullscreen requested; presenting borderless to avoid display scaling\n");
+     const char* scene_scale = getenv("PS3_SCENE_SCALE");
+-    s_scene_scale = 1;
+-    if (s_render_scale == 1 && scene_scale && strcmp(scene_scale, "2") == 0) {
++    s_scene_scale = 100;
++    if (s_render_scale == 100 && scene_scale && strcmp(scene_scale, "2") == 0) {
+         const char* frame_gen = getenv("PS3_FRAME_GEN");
+         if (frame_gen && _stricmp(frame_gen, "fsr3") == 0)
+             fprintf(stderr, "[SCALE] PS3_SCENE_SCALE=2 ignored with FSR3 frame generation\n");
+         else
+-            s_scene_scale = 2;
++            s_scene_scale = 200;
+     }
+     s_d3d.frame_index = s_d3d.swap_chain->lpVtbl->GetCurrentBackBufferIndex(s_d3d.swap_chain);
+ 
+@@ -1748,6 +1748,10 @@
+          * raster is configurable now, so 1440p needs more than 2048. */
+         depth_desc.Width              = width  > 2048 ? width  : 2048;
+         depth_desc.Height             = height > 2048 ? height : 2048;
++        if (s_render_scale > 100) {
++            const u32 scaled_limit = rsx_d3d12_scaled_extent(2048, s_render_scale);
++            depth_desc.Width = depth_desc.Height = scaled_limit < 4096 ? scaled_limit : 4096;
++        }
+         depth_desc.DepthOrArraySize   = 1;
+         depth_desc.MipLevels          = 1;
+         depth_desc.Format             = DXGI_FORMAT_D24_UNORM_S8_UINT;
+@@ -2709,7 +2713,8 @@
+         RSXDepthSurface* depth = &s_depth_pool.surfaces[i];
+         if (!depth->resource || !depth->used || !depth->initialized) continue;
+         snprintf(path, sizeof(path), "%s/depth_%08X.bmp", dir, depth->offset);
+-        cap_readback_write(depth->resource, depth->width * depth->scale, depth->height * depth->scale,
++        cap_readback_write(depth->resource, rsx_d3d12_scaled_extent(depth->width, depth->scale),
++            rsx_d3d12_scaled_extent(depth->height, depth->scale),
+             DXGI_FORMAT_R24_UNORM_X8_TYPELESS, depth->state, path);
+     }
+ 
+@@ -3718,6 +3723,32 @@
+     memmove(hlsl + used, hlsl, length);
+     memcpy(hlsl, prefix, used);
+     return 0;
++}
++
++static void fp_apply_hud_filter(char* hlsl, size_t capacity)
++{
++    static const char sample[] = "rsx_tex[0].Sample(";
++    if (!strstr(hlsl, sample)) return;
++    /* Adjust bilinear weights without sampling outside their original footprint. */
++    static const char helper[] =
++        "float4 _rsx_hud_sample(Texture2D<float4> tex, SamplerState samp, float2 uv, float enable) {\n"
++        "    if (enable > 0.0) {\n"
++        "        uint w, h; tex.GetDimensions(w, h);\n"
++        "        float2 size = float2(w, h);\n"
++        "        float2 p = uv * size - 0.5;\n"
++        "        float2 f = frac(p);\n"
++        "        float2 footprint = abs(ddx(p)) + abs(ddy(p));\n"
++        "        float2 adjusted = lerp(f, f * f * (3.0 - 2.0 * f),\n"
++        "                               saturate(1.0 - max(footprint.x, footprint.y)));\n"
++        "        uv = (floor(p) + adjusted + 0.5) / size;\n"
++        "    }\n"
++        "    return tex.Sample(samp, uv);\n"
++        "}\n"
++        "#define _rsx_hud_t0(s,uv) _rsx_hud_sample(rsx_tex[0],s,uv,rsx_texscale[1].w)\n";
++    if (strlen(hlsl) + sizeof helper > capacity) return;
++    hlsl_replace_all(hlsl, capacity, sample, "_rsx_hud_t0(");
++    memmove(hlsl + sizeof helper - 1, hlsl, strlen(hlsl) + 1);
++    memcpy(hlsl, helper, sizeof helper - 1);
+ }
+ 
+ #define VP_FP_HT_CAP 1024u
+@@ -4219,6 +4250,8 @@
+     if (n <= 0) { static int _e=0; if(PS3_LOG_FIRST(_e, 16)) printf("[FP] decompile fail (fp=0x%08X)\n", fp_addr); return NULL; }
+     if (fp_apply_packed_depth(hlsl, sizeof hlsl, packed_depth_units, cube_mask) < 0)
+         return NULL;
++    if (s_render_scale > 100 && !cube_mask && !(packed_depth_units & 1u))
++        fp_apply_hud_filter(hlsl, sizeof hlsl);
+     /* Alpha-masked depth passes must discard transparent fragments before
+      * writing depth. The reference is part of the PSO key, so each compiled
+      * comparison retains the state of its own draw. */
+@@ -7176,8 +7209,7 @@
+     for (int i = 0; i < MAX_OFF_RTS; i++) {
+         const OffRT* r = &s_d3d.off_rt[i];
+         if (!r->res || off < r->off) continue;
+-        const u32 host_size = r->w * 4u * r->h;
+-        if (off - r->off >= (r->scale > 1 ? host_size / (r->scale * r->scale) : host_size)) continue;
++        if (off - r->off >= r->guest_w * 4u * r->guest_h) continue;
+         if (best < 0 || r->off > s_d3d.off_rt[best].off) best = i;
+     }
+     return best;
+@@ -7295,29 +7327,29 @@
+     return 1;
+ }
+ 
+-/* Scale the battle scene and the full/half-size post-process surfaces that
+- * carry it to the display. Preserve the guest extents as texture/depth keys.
+- * Square shadow maps, reflection buffers and lookup textures use native sizes. */
++/* Rerasterize image and depth surfaces, including UI and shadow targets.
++ * Tiny lookup targets and surfaces above the pool's host limit stay native. */
+ static u32 render_surface_scale(u32 w, u32 h)
+ {
+-    if (s_render_scale > 1 && ((w == 1280 && h == 720) || (w == 640 && h == 360) ||
+-                               (w == BAKUGAN_SCENE_WIDTH && h == BAKUGAN_SCENE_HEIGHT)))
++    if (s_render_scale > 100 && w >= 16 && h >= 16 &&
++        rsx_d3d12_scaled_extent(w, s_render_scale) <= 4096 &&
++        rsx_d3d12_scaled_extent(h, s_render_scale) <= 4096)
+         return s_render_scale;
+-    return 1;
++    return 100;
+ }
+ 
+ static u32 off_rt_scale(u32 off, u32 w, u32 h)
+ {
+-    if (s_render_scale > 1) return render_surface_scale(w, h);
++    if (s_render_scale > 100) return render_surface_scale(w, h);
+     return off == BAKUGAN_SCENE_COLOR_OFFSET && w == BAKUGAN_SCENE_WIDTH && h == BAKUGAN_SCENE_HEIGHT
+-        ? s_scene_scale : 1;
++        ? s_scene_scale : 100;
+ }
+ 
+ /* Only the known single-target scene pass can use SSAA. A native pass sharing
+  * its depth surface needs the same depth contents and cannot use a scaled DSV. */
+ static void check_scene_scale_layout(void)
+ {
+-    if (s_scene_scale == 1) return;
++    if (s_scene_scale == 100) return;
+     u32 scene_zeta = 0;
+     bool scene = false, other_extent = false;
+     const char* reason = NULL;
+@@ -7330,7 +7362,7 @@
+             break;
+         }
+         if (dr->rt_off != BAKUGAN_SCENE_COLOR_OFFSET) continue;
+-        if (off_rt_scale(dr->rt_off, dr->rt_w, dr->rt_h) == 1) {
++        if (off_rt_scale(dr->rt_off, dr->rt_w, dr->rt_h) == 100) {
+             other_extent = true;
+             continue;
+         }
+@@ -7356,11 +7388,11 @@
+     for (u32 d = 0; !reason && scene_zeta && d < s_d3d.draw_count && d < MAX_DRAWS; ++d) {
+         const D3D12DrawRecord* dr = &s_d3d.draws[d];
+         if (dr->is_vp && dr->zeta_off == scene_zeta && dr->zeta_w == BAKUGAN_SCENE_WIDTH &&
+-            dr->zeta_h == BAKUGAN_SCENE_HEIGHT && off_rt_scale(dr->rt_off, dr->rt_w, dr->rt_h) == 1)
++            dr->zeta_h == BAKUGAN_SCENE_HEIGHT && off_rt_scale(dr->rt_off, dr->rt_w, dr->rt_h) == 100)
+             reason = "scene depth shared with a native pass";
+     }
+     if (reason) {
+-        s_scene_scale = 1;
++        s_scene_scale = 100;
+         fprintf(stderr, "[SCALE] PS3_SCENE_SCALE=2 disabled: %s\n", reason);
+     }
+ }
+@@ -7372,9 +7404,10 @@
+     if (!off || !s_d3d.rt_rtv_heap || !s_d3d.srv_heap) return -1;
+     if (!w) w = s_d3d.width;
+     if (!h) h = s_d3d.height;
+-    const u32 scale = off_rt_scale(off, w, h);
+-    const u32 host_w = w * scale, host_h = h * scale;
+     DXGI_FORMAT want_fmt = rsx_surface_dxgi(rsx_fmt);
++    /* Float RTs hold simulation fields and other texel-addressed data. */
++    const u32 scale = want_fmt == DXGI_FORMAT_R8G8B8A8_UNORM ? off_rt_scale(off, w, h) : 100;
++    const u32 host_w = rsx_d3d12_scaled_extent(w, scale), host_h = rsx_d3d12_scaled_extent(h, scale);
+     /* RT_FORCE_RGBA8=1: allocate every offscreen target as R8G8B8A8 rather than
+      * its native format. A title whose final composite reads a half-float
+      * surface cannot be shown with a plain CopyTextureRegion, and giving it an
+@@ -7426,10 +7459,11 @@
+             &IID_ID3D12Resource, (void**)&r->res)))
+         return -1;
+     r->off = off; r->w = host_w; r->h = host_h; r->scale = scale; r->dxgi = (u32)want_fmt;
++    r->guest_w = w; r->guest_h = h;
+     r->st = D3D12_RESOURCE_STATE_COPY_DEST;
+     r->last_used = s_off_rt_tick;
+     r->used = 1;
+-    if (scale > 1)
++    if (scale > 100)
+         fprintf(stderr, "[SCALE] color RT 0x%08X %ux%u -> %ux%u\n", off, w, h, host_w, host_h);
+ 
+     /* Populate the new RT from guest memory: titles CPU-initialise their
+@@ -7461,7 +7495,8 @@
+                     const u8* sp = vm_base + src;
+                     for (u32 y = 0; y < h; y++) {
+                         const u8* srow = sp + (u64)y * w * bpp;
+-                        u8* drow = (u8*)mp + (u64)y * scale * pitch;
++                        const u32 row = rsx_d3d12_scaled_extent(y, scale);
++                        u8* drow = (u8*)mp + (u64)row * pitch;
+                         if (want_fmt == DXGI_FORMAT_R8G8B8A8_UNORM) {
+                             /* guest A8R8G8B8 (bytes A,R,G,B) -> R,G,B,A */
+                             for (u32 x = 0; x < w; x++) {
+@@ -7484,16 +7519,19 @@
+                                 drow[x*4+3] = srow[x*4+0];
+                             }
+                         }
+-                        if (scale > 1) {
++                        if (scale > 100) {
+                             /* Replicate the converted guest texels without reading
+                              * beyond the guest surface's original allocation. */
+                             for (u32 x = w; x-- > 0;) {
+-                                u8* expanded = drow + x * scale * bpp;
++                                const u32 first = rsx_d3d12_scaled_extent(x, scale);
++                                const u32 end = rsx_d3d12_scaled_extent(x + 1, scale);
++                                u8* expanded = drow + first * bpp;
+                                 memmove(expanded, drow + x * bpp, bpp);
+-                                for (u32 dx = 1; dx < scale; ++dx)
++                                for (u32 dx = 1; dx < end - first; ++dx)
+                                     memcpy(expanded + dx * bpp, expanded, bpp);
+                             }
+-                            for (u32 dy = 1; dy < scale; ++dy)
++                            const u32 height = rsx_d3d12_scaled_extent(y + 1, scale) - row;
++                            for (u32 dy = 1; dy < height; ++dy)
+                                 memcpy(drow + dy * pitch, drow, host_w * bpp);
+                         }
+                     }
+@@ -7782,7 +7820,7 @@
+     if (i < 0 || !s_d3d.off_rt[i].res) return;
+     OffRT* r = &s_d3d.off_rt[i];
+     /* Same-format copy only; a half-float source would need a converting draw. */
+-    if (r->scale != 1) return; /* The guest composite samples the scaled RT instead. */
++    if (r->scale != 100) return; /* The guest composite samples the scaled RT instead. */
+     if (r->dxgi != DXGI_FORMAT_R8G8B8A8_UNORM) {
+         static int w1 = 0;
+         if (PS3_LOG_FIRST(w1, 2))
+@@ -9288,20 +9326,21 @@
+         D3D12DrawRecord* dr = &s_d3d.draws[d];
+         dr->zeta_slot = -1;
+         if (dr->is_vp && dr->zeta_fmt == 2 && dr->zeta_off) {
+-            const u32 scale = s_scene_scale > 1 ? off_rt_scale(dr->rt_off, dr->rt_w, dr->rt_h)
++            const u32 scale = s_scene_scale > 100 ? off_rt_scale(dr->rt_off, dr->rt_w, dr->rt_h)
+                                                : render_surface_scale(dr->zeta_w, dr->zeta_h);
+             dr->zeta_slot = depth_pool_get(dr->zeta_off, dr->zeta_w, dr->zeta_h, scale);
+-            if (scale > 1 && dr->zeta_slot < 0) {
+-                if (s_render_scale > 1) {
++            if (scale > 100 && dr->zeta_slot < 0) {
++                if (s_render_scale > 100) {
+                     fprintf(stderr, "[SCALE] could not allocate depth RT 0x%08X at %ux%u\n",
+-                            dr->zeta_off, dr->zeta_w * scale, dr->zeta_h * scale);
++                            dr->zeta_off, rsx_d3d12_scaled_extent(dr->zeta_w, scale),
++                            rsx_d3d12_scaled_extent(dr->zeta_h, scale));
+                     s_d3d.window_closed = 1;
+                     render_frame_abort(1);
+                     return;
+                 }
+-                s_scene_scale = 1;
++                s_scene_scale = 100;
+                 fprintf(stderr, "[SCALE] scene depth allocation failed; using native scene resolution\n");
+-                dr->zeta_slot = depth_pool_get(dr->zeta_off, dr->zeta_w, dr->zeta_h, 1);
++                dr->zeta_slot = depth_pool_get(dr->zeta_off, dr->zeta_w, dr->zeta_h, 100);
+             }
+         }
+     }
+@@ -9340,7 +9379,7 @@
+         const u32 targets[4] = { dr->rt_off, dr->rt_mrt[0], dr->rt_mrt[1], dr->rt_mrt[2] };
+         for (int _t = 0; _t < 4; _t++) {
+             if (!targets[_t]) continue;
+-            if (off_rt_get(targets[_t], dr->rt_w, dr->rt_h, dr->rt_fmt) < 0 && s_render_scale > 1) {
++            if (off_rt_get(targets[_t], dr->rt_w, dr->rt_h, dr->rt_fmt) < 0 && s_render_scale > 100) {
+                 fprintf(stderr, "[SCALE] could not allocate color RT 0x%08X (guest extent %ux%u)\n",
+                         targets[_t], dr->rt_w, dr->rt_h);
+                 s_d3d.window_closed = 1;
+@@ -9520,6 +9559,10 @@
+                             2, dr->tex[_u].cube, dr->tex[_u].mips, dr->tex[_u].sampler_filter,
+                             dr->tex[_u].sampler_address, dr->tex[_u].sampler_control);
+                         if (dr->shadow[_u].enabled == 2) memset(&dr->shadow[_u], 0, sizeof(dr->shadow[_u]));
++                        if (dr->shadow[_u].unnormalized && s_depth_pool.surfaces[zeta].scale > 100) {
++                            dr->shadow[_u].guest_width = (u16)w;
++                            dr->shadow[_u].guest_height = (u16)h;
++                        }
+                     }
+                     dr->tex_depth[_u] = zeta;
+                     srv_write(wslot, s_depth_pool.surfaces[zeta].resource,
+@@ -9984,8 +10027,8 @@
+                     if (cur_rt >= 0) {
+                         const OffRT* target = &s_d3d.off_rt[cur_rt];
+                         draw_scale = target->scale;
+-                        tw = (float)(target->w / draw_scale);
+-                        th = (float)(target->h / draw_scale);
++                        tw = (float)target->guest_w;
++                        th = (float)target->guest_h;
+                     }
+                     if (!dr->cmask && want_zeta >= 0) {
+                         tw = (float)s_depth_pool.surfaces[want_zeta].width;
+@@ -10001,11 +10044,15 @@
+                         dvp.Width    = (float)dr->vp_w;
+                         dvp.Height   = (float)dr->vp_h;
+                     }
+-                    if (draw_scale > 1) {
+-                        dvp.TopLeftX *= (float)draw_scale;
+-                        dvp.TopLeftY *= (float)draw_scale;
+-                        dvp.Width *= (float)draw_scale;
+-                        dvp.Height *= (float)draw_scale;
++                    if (draw_scale > 100) {
++                        const u32 left = rsx_d3d12_scaled_extent((u32)dvp.TopLeftX, draw_scale);
++                        const u32 top = rsx_d3d12_scaled_extent((u32)dvp.TopLeftY, draw_scale);
++                        const u32 right = rsx_d3d12_scaled_extent((u32)(dvp.TopLeftX + dvp.Width), draw_scale);
++                        const u32 bottom = rsx_d3d12_scaled_extent((u32)(dvp.TopLeftY + dvp.Height), draw_scale);
++                        dvp.TopLeftX = (float)left;
++                        dvp.TopLeftY = (float)top;
++                        dvp.Width = (float)(right - left);
++                        dvp.Height = (float)(bottom - top);
+                     }
+                     D3D12_RECT dsc = {(LONG)dvp.TopLeftX, (LONG)dvp.TopLeftY,
+                                       (LONG)(dvp.TopLeftX + dvp.Width),
+@@ -10045,11 +10092,20 @@
+                 s_d3d.cmd_list->lpVtbl->SetGraphicsRootConstantBufferView(s_d3d.cmd_list, 0,
+                     vp_cb_gpu_base + (u64)dr->vp_cb_slot * VP_CB_STRIDE);
+                 if (s_d3d.vp_fpcb[s_d3d.vp_parity]) {
+-                    if (draw_scale > 1) {
++                    if (draw_scale > 100 && s_d3d.vp_fpcb_mapped[s_d3d.vp_parity]) {
+                         /* WPOS must stay in guest pixels on the larger raster. */
+                         float* ts = (float*)((char*)s_d3d.vp_fpcb_mapped[s_d3d.vp_parity] +
+                                             (u64)dr->cb_slot * VP_FPCB_STRIDE);
+-                        ts[2] = copysignf(1.0f / (float)draw_scale, ts[2]);
++                        ts[2] = copysignf(100.0f / (float)draw_scale, ts[2]);
++                        /* Sys2d's small alpha-blended screen sprites sample an
++                         * atlas directly. Filter those pixels before compositing. */
++                        ts[7] = !dr->rt_off && dr->blend && !(dr->depth_key & 1u) &&
++                            dr->vp_w == s_d3d.width && dr->vp_h == s_d3d.height &&
++                            dr->vertex_count <= 128 && dr->sampled_units == 1u &&
++                            dr->tex_rt[0] < 0 && dr->tex_depth[0] < 0 && dr->tex[0].set &&
++                            ((dr->tex[0].sampler_filter >> 24) & 7u) == 2u &&
++                            (dr->tex[0].w != s_d3d.width || dr->tex[0].h != s_d3d.height)
++                            ? 1.0f : 0.0f;
+                     }
+                     s_d3d.cmd_list->lpVtbl->SetGraphicsRootConstantBufferView(s_d3d.cmd_list, 2,
+                         vp_fpcb_gpu_base + (u64)dr->cb_slot * VP_FPCB_STRIDE);
+@@ -13103,28 +13159,17 @@
+     s_vp_index_sequence = (VPIndexSequence){0};
+     s_d3d.width = width;
+     s_d3d.height = height;
+-    s_render_scale = 1;
+-    const char* render_scale = getenv("PS3_RENDER_SCALE");
+-    if (render_scale && *render_scale) {
+-        if (render_scale[0] < '1' || render_scale[0] > '3' || render_scale[1]) {
+-            fprintf(stderr, "[SCALE] PS3_RENDER_SCALE must be 1, 2 or 3\n");
+-            return -1;
+-        }
+-        s_render_scale = (u32)(render_scale[0] - '0');
+-    }
+-    if (s_render_scale > 1) {
+-        if (s_swapchain_provider.create) {
+-            fprintf(stderr, "[SCALE] PS3_RENDER_SCALE ignored with FSR3 frame generation\n");
+-            s_render_scale = 1;
+-        } else if (!s_output_pass.record || width != 1280 || height != 720) {
+-            fprintf(stderr, "[SCALE] render scale requires the output pass and PS3_INTERNAL=720\n");
+-            return -1;
+-        }
+-    }
+-    s_d3d.raster_width = width * s_render_scale;
+-    s_d3d.raster_height = height * s_render_scale;
+-    if (s_render_scale > 1)
+-        fprintf(stderr, "[SCALE] render=%ux%u guest=%ux%u scale=%ux\n",
++    s_render_scale = 100;
++    const char* resolution = getenv("PS3_RENDER_RESOLUTION");
++    if (resolution && s_output_pass.record && !s_swapchain_provider.create && width == 1280 && height == 720) {
++        if (strcmp(resolution, "1080p") == 0) s_render_scale = 150;
++        if (strcmp(resolution, "1440p") == 0) s_render_scale = 200;
++        if (strcmp(resolution, "2160p") == 0) s_render_scale = 300;
++    }
++    s_d3d.raster_width = rsx_d3d12_scaled_extent(width, s_render_scale);
++    s_d3d.raster_height = rsx_d3d12_scaled_extent(height, s_render_scale);
++    if (s_render_scale > 100)
++        fprintf(stderr, "[SCALE] render=%ux%u guest=%ux%u scale=%u%%\n",
+                 s_d3d.raster_width, s_d3d.raster_height, width, height, s_render_scale);
+     s_d3d.clear_color[0] = 0.0f;
+     s_d3d.clear_color[1] = 0.0f;
+diff --git a/libs/video/rsx_d3d12_backend.h b/libs/video/rsx_d3d12_backend.h
+--- a/libs/video/rsx_d3d12_backend.h
++++ b/libs/video/rsx_d3d12_backend.h
+@@ -40,6 +40,11 @@
+  * as the active rsx_backend.
+  * Returns 0 on success, -1 on failure. */
+ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title);
++
++static inline u32 rsx_d3d12_scaled_extent(u32 extent, u32 percent)
++{
++    return (extent * percent + 50u) / 100u;
++}
+ 
+ /* Query the host window mode from an output callback on the render thread. */
+ int rsx_d3d12_backend_fills_monitor(void);
+diff --git a/libs/video/rsx_d3d12_depth.h b/libs/video/rsx_d3d12_depth.h
+--- a/libs/video/rsx_d3d12_depth.h
++++ b/libs/video/rsx_d3d12_depth.h
+@@ -37,7 +37,9 @@
+ /* Pre-mark this frame's users; evicted GPU resources retire with the frame fence. */
+ static int depth_pool_get(u32 offset, u32 width, u32 height, u32 scale)
+ {
+-    if (!offset || !width || !height || width > 4096 / scale || height > 4096 / scale) return -1;
++    const u32 host_width = rsx_d3d12_scaled_extent(width, scale);
++    const u32 host_height = rsx_d3d12_scaled_extent(height, scale);
++    if (!offset || !host_width || !host_height || host_width > 4096 || host_height > 4096) return -1;
+     int slot = depth_pool_find(offset, width, height);
+     if (slot >= 0 && s_depth_pool.surfaces[slot].scale == scale) {
+         s_depth_pool.surfaces[slot].used = 1;
+@@ -52,7 +54,7 @@
+     D3D12_HEAP_PROPERTIES heap = {0}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+     D3D12_RESOURCE_DESC desc = {0};
+     desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+-    desc.Width = width * scale; desc.Height = height * scale;
++    desc.Width = host_width; desc.Height = host_height;
+     desc.DepthOrArraySize = desc.MipLevels = 1;
+     desc.Format = DXGI_FORMAT_R24G8_TYPELESS;
+     desc.SampleDesc.Count = 1;
+@@ -83,7 +85,7 @@
+     view.Flags = D3D12_DSV_FLAG_READ_ONLY_DEPTH | D3D12_DSV_FLAG_READ_ONLY_STENCIL;
+     s_depth_pool.device->lpVtbl->CreateDepthStencilView(s_depth_pool.device,
+         resource, &view, depth_pool_dsv(slot, 1));
+-    fprintf(stderr, "[D3D12 depth] slot=%d zeta=%08X %ux%u\n", slot, offset, width * scale, height * scale);
++    fprintf(stderr, "[D3D12 depth] slot=%d zeta=%08X %ux%u\n", slot, offset, host_width, host_height);
+     return slot;
+ }
+ 
+diff --git a/libs/video/rsx_fp_decompiler.c b/libs/video/rsx_fp_decompiler.c
+--- a/libs/video/rsx_fp_decompiler.c
++++ b/libs/video/rsx_fp_decompiler.c
+@@ -500,8 +500,14 @@
+             "    float2 size = float2(width, height);\n", tex);
+         out_puts(p, text);
+     }
+-    out_puts(p, d->unnormalized ? "    float2 uv = coordinate.xy / size;\n" :
++    if (d->unnormalized && d->guest_width && d->guest_height) {
++        snprintf(text, sizeof text, "    float2 uv = coordinate.xy / float2(%u, %u);\n",
++                 (unsigned)d->guest_width, (unsigned)d->guest_height);
++        out_puts(p, text);
++    } else {
++        out_puts(p, d->unnormalized ? "    float2 uv = coordinate.xy / size;\n" :
+                                      "    float2 uv = coordinate.xy;\n");
++    }
+     if (!d->linear) {
+         snprintf(text, sizeof text,
+             "    float depth = %s.SampleLevel(rsx_samp[%u], uv, 0.0).r;\n"
+diff --git a/libs/video/rsx_fp_decompiler.h b/libs/video/rsx_fp_decompiler.h
+--- a/libs/video/rsx_fp_decompiler.h
++++ b/libs/video/rsx_fp_decompiler.h
+@@ -133,6 +133,8 @@
+  * paths retain their existing behavior until they adopt the metadata API. */
+ typedef struct rsx_fp_shadow_desc {
+     u8 enabled, func, linear, unnormalized;
++    /* Texel-space coordinates use the guest extent on an enlarged depth RT. */
++    u16 guest_width, guest_height;
+ } rsx_fp_shadow_desc;
+ void rsx_fp_shadow_desc_from_texture(rsx_fp_shadow_desc* out, u32 format,
+     u32 dimension, u32 cube, u32 mips, u32 filter, u32 address, u32 control0);

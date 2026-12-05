@@ -431,13 +431,9 @@ ps3_host_pad_report sample_keyboard(bool foreground, HWND hwnd, MouseCapture &ca
     const bool overlay_open = bakugan_savedata_overlay_active();
     int raw_dx = 0, raw_dy = 0;
     if (foreground && !overlay_open) {
-        int mouse_buttons = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) ? 1 : 0) |
-                            ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) ? 2 : 0);
-        if (vm.active) mouse_buttons = vm.segs[vm.cur].buttons;
-
-        /* Wheel notches become crisp L3 pulses with a short off-gap between notches. */
-        const int notches = wheel_pulse.ready(now) ? rsx_d3d12_backend_take_mouse_wheel() : 0;
-        const int wheel = wheel_pulse.step(notches, now);
+        const int mouse_buttons = vm.active ? vm.segs[vm.cur].buttons :
+            (((GetAsyncKeyState(VK_LBUTTON) & 0x8000) ? 1 : 0) |
+             ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) ? 2 : 0));
 
         bool in_client = false;
 
@@ -470,7 +466,9 @@ ps3_host_pad_report sample_keyboard(bool foreground, HWND hwnd, MouseCapture &ca
             raw.down = ((GetAsyncKeyState(VK_DOWN) | GetAsyncKeyState('S')) & 0x8000) != 0;
             raw.left = ((GetAsyncKeyState(VK_LEFT) | GetAsyncKeyState('A')) & 0x8000) != 0;
             raw.right = ((GetAsyncKeyState(VK_RIGHT) | GetAsyncKeyState('D')) & 0x8000) != 0;
-            raw.wheel = wheel;
+            /* Wheel notches become L3 pulses with a short gap between notches. */
+            const int notches = wheel_pulse.ready(now) ? rsx_d3d12_backend_take_mouse_wheel() : 0;
+            raw.wheel = wheel_pulse.step(notches, now);
             raw.pointer_valid = vm.active || in_client;
             if (shake_battle)
                 shake_detector.reset();
@@ -484,16 +482,14 @@ ps3_host_pad_report sample_keyboard(bool foreground, HWND hwnd, MouseCapture &ca
             player::apply_pc_scheme(context, raw, scheme);
             for (int i = 0; i < player::ACTION_COUNT; ++i)
                 kb_values[i] = std::max(kb_values[i], scheme.values[i]);
-        } else {
+        } else if (vm.active) {
             rsx_d3d12_backend_take_mouse_wheel();
-            for (int i = 0; i < player::ACTION_COUNT; ++i)
-                kb_values[i] = player::binding_strength(config.keyboard[i], nullptr, true, config.deadzone);
             update_mouse(hwnd, kb_values, capture,
                          mouse_virt_x, mouse_virt_y, mouse_look_x, mouse_look_y,
                          mouse_buttons, in_client, raw_dx, raw_dy,
                          vm, dt_sec, false);
             player::publish_pointer_nav(true);
-            if (config.mouse_left_cross && (mouse_buttons & 1) && (vm.active || in_client))
+            if (config.mouse_left_cross && (mouse_buttons & 1))
                 kb_values[player::CROSS] = 1.0f;
         }
     } else {
@@ -649,7 +645,7 @@ unsigned __stdcall run(void *arg) {
         const bool exit_video_active = rsx_d3d12_backend_video_active() != 0;
         const auto title_seen = title_screen_seen.load(std::memory_order_relaxed);
         const bool title_screen = title_seen && GetTickCount64() - title_seen <= TITLE_SCREEN_HEARTBEAT_MS;
-        if (foreground) {
+        if (foreground && config.pc_controls && config.input != player::InputMode::Gamepad) {
             using Dialog = player::ExitDialog;
             const auto down = [](int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; };
             if (down(VK_ESCAPE)) dialog_buttons |= Dialog::Escape;
@@ -805,8 +801,11 @@ bool bakugan_input_install() {
         // Keep deterministic PAD_REPLAY runs isolated from physical pads on the host.
         const char *replay = getenv("PAD_REPLAY");
         const char *legacy = getenv("PS3_LEGACY_INPUT");
-        if ((replay && *replay && !getenv("MOUSE_SCRIPT")) ||
-            (legacy && *legacy && std::strcmp(legacy, "0") != 0))
+        if (replay && *replay && !getenv("MOUSE_SCRIPT")) {
+            _putenv_s("PAD_NO_KEYBOARD", "1");
+            return true;
+        }
+        if (legacy && *legacy && std::strcmp(legacy, "0") != 0)
             return true;
         std::wstring cfg_path = player::config_path();
         if (!cfg_path.empty())
@@ -822,6 +821,8 @@ bool bakugan_input_install() {
             return false;
         }
     }
+    if (!config.pc_controls || config.input == player::InputMode::Gamepad)
+        _putenv_s("PAD_NO_KEYBOARD", "1");
     config.button_prompts = player::resolve_button_prompts(config);
     player_one_prompt_override.reset();
     if (config.button_prompts != L"auto") {
@@ -893,6 +894,10 @@ bool bakugan_input_gamepad_snapshot(ps3_host_pad_report *out) {
     return true;
 }
 
+bool bakugan_input_pc_controls_enabled() {
+    return installed.load() && config.pc_controls && config.input != player::InputMode::Gamepad;
+}
+
 bool bakugan_input_gamepad_owns_port(unsigned port) {
     if (port >= MAX_PORTS || !installed.load(std::memory_order_relaxed))
         return false;
@@ -936,7 +941,7 @@ void bakugan_input_update_pause_prompts() {
 }
 
 int bakugan_input_pc_mouse_port() {
-    if (!installed.load(std::memory_order_relaxed) || !config.pc_controls)
+    if (!bakugan_input_pc_controls_enabled())
         return -1;
     return pc_mouse_port.load(std::memory_order_relaxed);
 }

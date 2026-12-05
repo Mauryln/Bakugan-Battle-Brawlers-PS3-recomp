@@ -182,10 +182,9 @@ extern "C" int  rsx_null_backend_pump_messages(void);
 #define STACK_TOP     0x0FF00000u      /* main-thread stack, below the 0x10000000 segment */
 #define DEFAULT_INTERNAL_HEIGHT 720
 
-/* Internal raster size. The guest keeps its own 1280x720 layout and
- * cellVideoOutGetResolution still reports 720p; only the host render target
- * grows, so geometry keeps its logical coordinates while the raster gets more
- * pixels. PS3_INTERNAL accepts 720p/900p/1080p/1440p or a bare height. */
+/* Guest display coordinates are 1280x720. The backend separately rasterizes
+ * them at PS3_RENDER_RESOLUTION. PS3_INTERNAL is the legacy diagnostic override
+ * for the logical extent. */
 static void internal_resolution(uint32_t* out_w, uint32_t* out_h)
 {
     int height = DEFAULT_INTERNAL_HEIGHT;
@@ -568,7 +567,7 @@ static DWORD WINAPI frame_clock(LPVOID)
 
     uint32_t internal_w = 0, internal_h = 0;
     internal_resolution(&internal_w, &internal_h);
-    fprintf(stderr, "[output] internal render %ux%u\n", internal_w, internal_h);
+    fprintf(stderr, "[output] guest display coordinates %ux%u\n", internal_w, internal_h);
     int rsx_ok = (rsx_backend_init(internal_w, internal_h, title) == 0);
     fprintf(stderr, "[rsx] %s backend init %s\n", RSX_BACKEND_NAME,
             rsx_ok ? "OK -- window open" : "FAILED");
@@ -1320,10 +1319,8 @@ int main(int argc, char** argv)
                 }
             };
             // Explicit diagnostic settings take precedence over player.ini.
-            set_default("PS3_OUTPUT", cfg.output);
-            set_default("PS3_FSR", cfg.fsr);
+            set_default(PS3_ENV_RENDER_RESOLUTION, cfg.render_resolution);
             set_default("PS3_AA", cfg.aa_mode);
-            set_default("PS3_FSR_SHARPNESS", std::to_wstring(cfg.sharpness));
             set_default("PS3_ANISO", std::to_wstring(cfg.aniso));
             set_default("PS3_WINDOW_MODE", cfg.display_mode);
             set_default("PS3_WINDOW_MONITOR", L"primary");
@@ -1350,6 +1347,23 @@ int main(int argc, char** argv)
             initial_prompt_fallback = player::ButtonPromptStyle::Xbox;
         rsx_d3d12_backend_set_button_prompts(static_cast<int>(
             player::resolve_prompt_style(resolved_prompts, initial_prompt_fallback)));
+    }
+    // The old diagnostic override is still used by preview shortcuts.
+    const char* requested_resolution = getenv(PS3_ENV_RENDER_RESOLUTION);
+    const char* render_scale = getenv("PS3_RENDER_SCALE");
+    if (render_scale && strcmp(render_scale, "1") == 0) requested_resolution = "720p";
+    if (render_scale && strcmp(render_scale, "2") == 0) requested_resolution = "1440p";
+    if (render_scale && strcmp(render_scale, "3") == 0) requested_resolution = "2160p";
+    unsigned render_height = 1080;
+    if (requested_resolution && _stricmp(requested_resolution, "720p") == 0) render_height = 720;
+    if (requested_resolution && _stricmp(requested_resolution, "1440p") == 0) render_height = 1440;
+    if (requested_resolution && _stricmp(requested_resolution, "2160p") == 0) render_height = 2160;
+    _putenv_s(PS3_ENV_RENDER_RESOLUTION, (std::to_string(render_height) + "p").c_str());
+    const char* frame_gen = getenv(PS3_ENV_FRAME_GEN);
+    if (render_height != 720 && frame_gen && _stricmp(frame_gen, "fsr3") == 0) {
+        // The frame generation provider expects the native scene/depth layout.
+        fprintf(stderr, "[FRAME GEN] requires 720p internal resolution, disabled at %up\n", render_height);
+        _putenv_s(PS3_ENV_FRAME_GEN, "off");
     }
     /* NTSC-U ships only English and French audio/menu data. Resolve "auto" to
      * the host language when it is one of the two, and clamp a stale value
@@ -1392,7 +1406,7 @@ int main(int argc, char** argv)
     if (const char* report = getenv("BAKUGAN_BOOT_REPORT")) {
         if (FILE* file = fopen(report, "wb")) {
             const char* keys[] = {"PS3_DEBUG", "PS3_VERBOSE", "PS3_VFS_ROOT", "PS3_GAMEDATA_ROOT", "PS3_SHADERCACHE",
-                "PS3_PLAYER_CONFIG", "PS3_INTERNAL", "PS3_OUTPUT", "PS3_FSR", "PS3_AA", "PS3_FSR_SHARPNESS",
+                "PS3_PLAYER_CONFIG", "PS3_INTERNAL", PS3_ENV_RENDER_RESOLUTION, "PS3_RENDER_SCALE", "PS3_OUTPUT", "PS3_AA",
                 PS3_ENV_FRAME_GEN, "PS3_FPS_CAP", "PS3_TICK_HZ", "PS3_WINDOW_MODE",
                 "PS3_WINDOW_MONITOR", "PS3_LANG", "PS3_ANISO",
                 "PS3_LOD_BIAS", "PS3_BUTTON_PROMPTS",
@@ -1555,7 +1569,7 @@ int main(int argc, char** argv)
     /* Install the guest-callback hook, then start the frame clock. It no-ops
      * until the title registers its vblank and flip handlers during init. */
     g_ps3_guest_caller = harness_guest_caller;
-    if (bakugan_output_configure() != 0) return 1;
+    if (bakugan_output_configure(render_height) != 0) return 1;
 #ifdef _WIN32
     if (bakugan_frame_generation_configure() != 0) return 1;
     ps3_guest_perf_init();

@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
+#include <initializer_list>
 #include "rsx_fp_decompiler.h"
 #include "rsx_commands.h"
 #include "window.inc"
@@ -46,18 +47,19 @@ int main() {
     ID3D11Buffer* cb=nullptr;require(SUCCEEDED(d->CreateBuffer(&bd,nullptr,&cb)),"constants");
     c->VSSetShader(vs,nullptr,0);c->PSSetShader(ps,nullptr,0);c->PSSetConstantBuffers(1,1,&cb);c->OMSetRenderTargets(1,&view,nullptr);
     D3D11_VIEWPORT vp={0,0,2,2,0,1};c->RSSetViewports(1,&vp);c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    for(unsigned origin=0;origin<2;origin++) for(unsigned integer=0;integer<2;integer++) {
+    for(float scale : {1.0f, 1.5f, 2.0f, 3.0f}) for(unsigned origin=0;origin<2;origin++) for(unsigned integer=0;integer<2;integer++) {
         float k[320]={},transform[3];
         rsx_state state={};
         require(decode(&state,NV4097_SET_SHADER_WINDOW,584|(origin<<12)|(integer<<16))==0,"decode SET_SHADER_WINDOW");
         rsx_window_transform(state.shader_window,transform);
-        k[2]=transform[0];k[3]=transform[1];k[6]=transform[2];
+        k[2]=transform[0]/scale;k[3]=transform[1];k[6]=transform[2];
         c->UpdateSubresource(cb,0,nullptr,k,0,0);c->Draw(3,0);c->CopyResource(read,rt);
         D3D11_MAPPED_SUBRESOURCE m={};require(SUCCEEDED(c->Map(read,0,D3D11_MAP_READ,0,&m)),"map");
         for(unsigned y=0;y<2;y++)for(unsigned x=0;x<2;x++) {
             const float* p=(const float*)((const char*)m.pData+y*m.RowPitch)+x*4;
-            float ey=(origin?584-(y+.5f):y+.5f)-integer*.5f;
-            require(fabs(p[0]-(x+.5f-integer*.5f))<1e-5f && fabs(p[1]-ey)<1e-5f,"WPOS respects top/bottom origin, guest height, pixel center");
+            float guest_y=(y+.5f)/scale;
+            float ey=(origin?584-guest_y:guest_y)-integer*.5f;
+            require(fabs(p[0]-((x+.5f)/scale-integer*.5f))<1e-5f && fabs(p[1]-ey)<1e-5f,"WPOS stays in guest pixels with either origin, pixel center and raster scale");
             require(fabs(p[2]-.5f)<1e-5f && fabs(p[3]-.5f)<1e-5f,"RSX WPOS exposes depth and reciprocal clip W");
         }
         c->Unmap(read,0);
@@ -66,6 +68,10 @@ int main() {
     word(code,(0x17u<<24)|(15u<<9)|(4u<<13)|1u); // TEX r0, TC0, t0
     rsx_fp_shadow_desc shadow[16]={};shadow[0].enabled=1;shadow[0].func=4;
     require(fp_decompile_for_draw(code,sizeof(code),0x40,0,hlsl,sizeof(hlsl),shadow)>0,"translate shadow comparison");
+    shadow[0].unnormalized=1;shadow[0].guest_width=512;shadow[0].guest_height=384;
+    static char scaled_shadow_hlsl[RSX_FP_HLSL_BUFFER_SIZE];
+    require(fp_decompile_for_draw(code,sizeof(code),0x40,0,scaled_shadow_hlsl,sizeof(scaled_shadow_hlsl),shadow)>0 &&
+            strstr(scaled_shadow_hlsl,"coordinate.xy / float2(512, 384)"),"scaled shadow fetches use guest texel units");
     auto* shadow_psb=compile(hlsl,"ps_5_0");
     auto* shadow_vsb=compile("struct O{float4 p:SV_Position;float4 c0:COLOR0;float4 c1:COLOR1;float4 fog:FOG;float4 tc:TEXCOORD0;};O main(uint id:SV_VertexID){float2 p=float2((id<<1)&2,id&2);O o;o.c0=o.c1=o.fog=0;o.p=float4(p*float2(2,-2)+float2(-1,1),0,1);o.tc=float4(p,.5,1);return o;}","vs_5_0");
     ID3D11VertexShader* shadow_vs=nullptr;ID3D11PixelShader* shadow_ps=nullptr;

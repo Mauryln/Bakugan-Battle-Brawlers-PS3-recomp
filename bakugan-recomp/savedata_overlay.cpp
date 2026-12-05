@@ -603,8 +603,8 @@ void render_diagnostics(OverlayCanvas& canvas, const rsx_d3d12_overlay_frame& fr
     swprintf(lines[2], 96, L"VSync %ls   Pacing %ls", on_off(frame.vsync != 0), pacing.c_str());
     swprintf(lines[3], 96, L"%ux%u \u2192 %ux%u   %hs",
              frame.internal_width, frame.internal_height, frame.output_width, frame.output_height, frame.display_mode);
-    swprintf(lines[4], 96, L"SMAA %ls   RCAS %ls   Sixaxis %ls",
-             on_off(bakugan_output_smaa_active()), on_off(bakugan_output_rcas_active()),
+    swprintf(lines[4], 96, L"SMAA %ls   Sixaxis %ls",
+             on_off(bakugan_output_smaa_active()),
              on_off(ps3_pad_sensor_active(0) != 0));
 
     for (int i = 0; i < 5; ++i)
@@ -984,6 +984,11 @@ int overlay_input(void*, unsigned msg, unsigned long long wp, long long lp)
         return 0;
     }
 
+    const bool pc_controls = bakugan_input_pc_controls_enabled();
+    if (!pc_controls && ((msg >= WM_KEYFIRST && msg <= WM_KEYLAST) ||
+                        (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) || msg == WM_INPUT))
+        return 1;
+
     switch (msg) {
     case WM_KEYDOWN:
         switch (wp) {
@@ -1239,12 +1244,14 @@ void wait_for_input_release(void)
         bool any = bakugan_input_gamepad_snapshot(&mapped)
                        ? mapped.buttons != 0
                        : (XInputGetState(0, &state) == ERROR_SUCCESS && state.Gamepad.wButtons != 0);
-        any = any || (GetAsyncKeyState(VK_RETURN) & 0x8000) != 0;
-        any = any || (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
-        any = any || (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
-        any = any || (GetAsyncKeyState(VK_UP) & 0x8000) != 0;
-        any = any || (GetAsyncKeyState(VK_DOWN) & 0x8000) != 0;
-        any = any || (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        if (bakugan_input_pc_controls_enabled()) {
+            any = any || (GetAsyncKeyState(VK_RETURN) & 0x8000) != 0;
+            any = any || (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
+            any = any || (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+            any = any || (GetAsyncKeyState(VK_UP) & 0x8000) != 0;
+            any = any || (GetAsyncKeyState(VK_DOWN) & 0x8000) != 0;
+            any = any || (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        }
         if (!any) break;
         Sleep(25);
     }

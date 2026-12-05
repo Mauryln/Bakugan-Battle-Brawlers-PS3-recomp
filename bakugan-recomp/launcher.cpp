@@ -44,7 +44,6 @@ enum {
     ID_MOTION_MODE,
     ID_SIXAXIS_SMOOTH,
     ID_AA_MODE,
-    ID_SHARPNESS,
     ID_FRAME_GEN,
     ID_BUTTON_PROMPTS,
     ID_BUTTON_PROMPTS_STATUS,
@@ -123,7 +122,7 @@ void apply_ui_language() {
         ui_english = PRIMARYLANGID(GetUserDefaultUILanguage()) != LANG_SPANISH;
 }
 
-const wchar_t *outputs[] = {L"720p", L"1080p", L"1440p", L"2160p", L"auto", L"native"};
+const wchar_t *render_resolutions[] = {L"720p", L"1080p", L"1440p", L"2160p"};
 const wchar_t *windows[] = {L"windowed", L"borderless", L"fullscreen"};
 const wchar_t *languages_eu[] = {L"auto", L"es", L"en", L"fr", L"de", L"it", L"nl", L"sv"};
 const wchar_t *languages_us[] = {L"auto", L"en", L"fr"};
@@ -178,7 +177,7 @@ Device *primary_gamepad() {
 }
 
 ButtonPromptStyle detected_prompt_style() {
-    if (config.input != InputMode::KeyboardMouse) {
+    if (!config.pc_controls || config.input != InputMode::KeyboardMouse) {
         if (const auto *device = primary_gamepad())
             return prompt_style_for_gamepad_profile(gamepad_profile_for_device(*device));
     }
@@ -389,17 +388,10 @@ void refresh_devices(bool force = false) {
 
 void read_controls() {
     auto index = [](int id, int count) { return std::clamp(selected(id), 0, count - 1); };
-    config.output = outputs[index(ID_OUTPUT, 6)];
+    config.render_resolution = render_resolutions[index(ID_OUTPUT, static_cast<int>(std::size(render_resolutions)))];
     config.display_mode = windows[index(ID_WINDOW, static_cast<int>(std::size(windows)))];
     config.frame_gen = index(ID_FRAME_GEN, 2) == 1 ? bakugan::FRAME_GEN_FSR3 : bakugan::FRAME_GEN_OFF;
     config.aa_mode = index(ID_AA_MODE, 2) == 1 ? L"off" : L"smaa";
-    int sharp_idx = index(ID_SHARPNESS, 4);
-    if (sharp_idx == 0)
-        config.sharpness = 1.2f;
-    else if (sharp_idx == 1)
-        config.sharpness = 0.6f;
-    else if (sharp_idx == 2)
-        config.sharpness = 0.25f;
     const int aniso[] = {1, 2, 4, 8, 16};
     config.aniso = aniso[index(ID_ANISO, 5)];
     config.lod_bias = lod_bias_values[index(ID_LOD_BIAS, 4)];
@@ -440,7 +432,7 @@ void sync_sixaxis_sliders() {
 }
 
 void fill_controls() {
-    choose(ID_OUTPUT, outputs, config.output);
+    choose(ID_OUTPUT, render_resolutions, config.render_resolution);
     choose(ID_WINDOW, windows, config.display_mode);
     {
         size_t count = 0;
@@ -460,14 +452,7 @@ void fill_controls() {
     choose(ID_GRADE, grade_values, config.grade);
     choose(ID_AA_MODE, config.aa_mode == L"off" ? 1 : 0);
     choose(ID_FRAME_GEN, config.frame_gen == bakugan::FRAME_GEN_FSR3 ? 1 : 0);
-    int sharp_idx = 3;
-    if (config.sharpness == 1.2f)
-        sharp_idx = 0;
-    else if (config.sharpness == 0.6f)
-        sharp_idx = 1;
-    else if (config.sharpness == 0.25f)
-        sharp_idx = 2;
-    choose(ID_SHARPNESS, sharp_idx);
+    EnableWindow(GetDlgItem(window, ID_FRAME_GEN), selected(ID_OUTPUT) == 0);
     choose(ID_SIXAXIS_PROFILE, (int)config.sixaxis_profile);
     choose(ID_MOTION_MODE, (int)config.motion);
     choose(ID_BUTTON_PROMPTS, button_prompt_values, normalize_button_prompts(config.button_prompts, L"auto"));
@@ -714,7 +699,6 @@ bool save_settings() {
         message(localized(error));
         return false;
     }
-    config.fsr = disk.fsr;
     config.input = disk.input;
     config.gyro_invert_x = disk.gyro_invert_x;
     config.gyro_invert_y = disk.gyro_invert_y;
@@ -1391,10 +1375,9 @@ void create_controls() {
           {S(L"Automático (Windows)", L"Automatic (Windows)"), L"Español", L"English"});
 
     label(S(L"Pantalla y gráficos", L"Display and graphics"), 32, 136, 270);
-    label(S(L"Resolución de salida", L"Output resolution"), 32, 170, 270);
+    label(S(L"Resolución interna", L"Internal resolution"), 32, 170, 270);
     combo(ID_OUTPUT, 32, 191, 268,
-          {L"1280 × 720", L"1920 × 1080", L"2560 × 1440", L"3840 × 2160",
-           S(L"Automática", L"Automatic"), S(L"Resolución del monitor", L"Monitor resolution")});
+          {S(L"720p (original)", L"720p (original)"), L"1080p", L"1440p", L"2160p (4K)"});
     label(S(L"Modo de pantalla", L"Display mode"), 32, 225, 270);
     combo(ID_WINDOW, 32, 246, 268,
           {S(L"Ventana", L"Windowed"), S(L"Ventana sin bordes", L"Borderless window"),
@@ -1403,8 +1386,8 @@ void create_controls() {
     combo(ID_FRAME_GEN, 32, 301, 268,
           {S(L"30 FPS nativos (recomendado)", L"30 native FPS (recommended)"),
            S(L"FSR 3.1 · Hasta 60 FPS visuales", L"FSR 3.1 · Up to 60 displayed FPS")});
-    add(L"STATIC", S(L"30 FPS nativos; FSR 3.1 interpola en combates compatibles.",
-                     L"30 native FPS; FSR 3.1 interpolates in compatible battles."),
+    add(L"STATIC", S(L"La generación de cuadros está disponible a 720p en combates compatibles.",
+                     L"Frame generation is available at 720p in compatible battles."),
         0, 32, 339, 268, 40);
     add(L"BUTTON", S(L"Texturas HD", L"HD textures"), ID_HD_TEX, 32, 383, 150, 24,
         BS_AUTOCHECKBOX | WS_TABSTOP);
@@ -1414,13 +1397,10 @@ void create_controls() {
     combo(ID_ANISO, 168, 425, 132, {L"1×", L"2×", L"4×", L"8×", L"16×"});
     label(S(L"Antialiasing", L"Antialiasing"), 32, 469, 131);
     combo(ID_AA_MODE, 168, 465, 132, {L"SMAA", S(L"Desactivado", L"Off")});
-    label(S(L"Nitidez FSR", L"FSR sharpness"), 32, 509, 131);
-    combo(ID_SHARPNESS, 168, 505, 132,
-          {S(L"Baja", L"Low"), S(L"Media", L"Medium"), S(L"Alta", L"High"), S(L"Personalizada", L"Custom")});
-    label(S(L"Sesgo LOD", L"LOD bias"), 32, 549, 131);
-    combo(ID_LOD_BIAS, 168, 545, 132, {L"0", L"-0.25", L"-0.5", L"-1"});
-    label(S(L"Color", L"Colour"), 32, 589, 131);
-    combo(ID_GRADE, 168, 585, 132, {S(L"Original", L"Original"), S(L"Vivo", L"Vivid"), L"Anime"});
+    label(S(L"Sesgo LOD", L"LOD bias"), 32, 509, 131);
+    combo(ID_LOD_BIAS, 168, 505, 132, {L"0", L"-0.25", L"-0.5", L"-1"});
+    label(S(L"Color", L"Colour"), 32, 549, 131);
+    combo(ID_GRADE, 168, 545, 132, {S(L"Original", L"Original"), S(L"Vivo", L"Vivid"), L"Anime"});
 
     label(S(L"Controles", L"Controls"), 348, 136, 285);
     label(S(L"Idioma del juego", L"Game language"), 348, 173, 112);
@@ -1585,7 +1565,9 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_COMMAND: {
         int id = LOWORD(wp);
-        if (id == ID_MAP_MODE && HIWORD(wp) == CBN_SELCHANGE) {
+        if (id == ID_OUTPUT && HIWORD(wp) == CBN_SELCHANGE) {
+            EnableWindow(GetDlgItem(window, ID_FRAME_GEN), selected(ID_OUTPUT) == 0);
+        } else if (id == ID_MAP_MODE && HIWORD(wp) == CBN_SELCHANGE) {
             if (capture >= 0)
                 finish_capture({}, true);
             const int selection = selected(ID_MAP_MODE);

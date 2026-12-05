@@ -2,8 +2,8 @@
 
 ## Uso
 
-`tools/run.ps1` sin argumentos abre el launcher. También se puede abrir
-`bakugan-recomp/build/BakuganLauncher.exe` directamente. «Guardar ajustes» conserva
+Abre `BakuganBrawlers.cmd` o `bakugan-recomp/build/BakuganLauncher.exe`.
+«Guardar ajustes» conserva
 la configuración; «Jugar» la guarda y abre el juego. Los cambios se aplican en el
 siguiente arranque. La ventana se ajusta al área útil del monitor y a su DPI. El tema usa paneles oscuros,
 acentos rojos/dorados y el fondo `PS3_GAME/PIC1.PNG` con la imagen
@@ -15,28 +15,30 @@ Windows: no abre consola. La barra de título del juego muestra sólo
 «Bakugan: Battle Brawlers»; los contadores de FPS/draws quedan en los logs.
 El instalador está documentado en [INSTALLER.md](INSTALLER.md).
 
-- Izquierda: salida 720p/1080p/1440p/2160p/automática/monitor (1080p sin bordes
-  predeterminado en el monitor principal para nuevas instalaciones); anisotropía 1–16×,
-  sesgo LOD (0 a -1) y color (Original/Vivo/Anime). Los selectores
-  de FSR y nitidez se eliminaron de la interfaz (FSR1 y nitidez RCAS 0.6 funcionan automáticamente al superar 720p).
+- Izquierda, resolución interna 720p/1080p/1440p/2160p (1080p por defecto),
+  anisotropía 1–16×,
+  sesgo LOD (0 a -1) y color (Original/Vivo/Anime).
   El límite de FPS es fijo a 30 con pacing uniforme y no se expone en la interfaz.
 - Derecha: idioma, mando concreto, sensibilidad de giroscopio/Sixaxis,
   zona muerta y editor interactivo gráfico de gamepad con representación visual
   completa del mando y detección inteligente de conflictos.
 - **Usar teclado y ratón como control** está desactivado por defecto. Actívalo
   para usar el esquema nativo de PC y su puntero, incluso junto a mandos si
-  hay un puerto libre. Con la casilla desmarcada, el modo automático da
-  prioridad a los mandos conectados y ofrece el mapa editable de teclado y
-  ratón si no hay un mando disponible.
+  hay un puerto libre. Con la casilla desmarcada, los menús, el juego y el
+  selector de partidas reciben entrada de mandos físicos. F11, F12 y Alt+F4
+  siguen disponibles como atajos de ventana y diagnóstico.
 - Sixaxis unificado: giroscopio físico y stick derecho funcionan simultáneamente sin dropdown
   ni advertencias de conflicto (ambas fuentes se combinan de forma determinista para la bola).
 - Idiomas manuales de esta edición EU: inglés, español, francés, alemán, italiano,
   neerlandés y sueco. «Automático» deja que el HLE consulte el idioma de Windows.
   La selección se comunica mediante `PS3_LANG`; el launcher no modifica assets.
 
-La resolución interna permanece en 720p, la referencia actual con HUD y escenas
-correctos. Los controles de salida reutilizan el renderer existente. Elegir un
-límite alto no aumenta por sí mismo los FPS ni cambia el reloj guest de 60 Hz.
+En **Ventana**, la resolución interna determina el tamaño inicial del área de
+juego, limitado por el área útil del monitor. **Sin bordes** y **Pantalla
+completa** ocupan el monitor y ajustan el fotograma en 16:9. F12 muestra las
+dimensiones de render y de presentación. La generación de cuadros FSR 3.1
+está disponible a 720p. `PS3_EXCLUSIVE=1` activa DXGI exclusivo para diagnóstico.
+Consulta [Notas de la 1.5.3](RELEASE_1.5.3.md).
 
 ## Mapeo
 
@@ -51,15 +53,7 @@ Las palancas y gatillos mantienen valores analógicos. La zona muerta se aplica 
 los ejes. La selección concreta se conserva por GUID y número de serie cuando
 está disponible; mandos idénticos sin serie pueden ser ambiguos.
 
-«Automático» usa el mando elegido si está conectado y, si no, teclado y ratón.
-«Mando» sin el dispositivo seleccionado produce entrada neutra; no cambia a otro
-mando silenciosamente. «Teclado y ratón» excluye la entrada del mando.
-
-Teclado predeterminado: X/C/Z/S = Cruz/Círculo/Cuadrado/Triángulo; Enter = Start;
-Tab = Select; Q/E = L1/R1; 1/2 = L2/R2; 3/R = L3/R3; flechas = D-pad y palanca L;
-I/J/K/L = palanca R. Clic izquierdo puede hacer Cruz; mantener clic derecho activa
-apuntado con ratón sobre la palanca L. Son opciones independientes. El cursor
-sólo se recentra con el juego enfocado y dentro de su área cliente.
+Consulta las asignaciones del esquema nativo en [Controles de PC](PC_CONTROLS.md).
 
 ## Sixaxis
 
@@ -75,21 +69,21 @@ de lanzamiento y frenado de 200 ms; mantenerlo pulsado no lo repite. También es
 disponible como alternativa manual cuando los sensores están activos.
 
 El selector nativo de partidas recibe los botones remapeados del mando, incluyendo
-la espera de liberación al salir. Su navegación propia por teclado/ratón se conserva.
+la espera de liberación al salir. Para navegar con teclado y ratón, activa el esquema
+nativo de PC antes de abrir el juego.
 Al perder el foco se neutralizan botones, palancas, movimiento y captura de ratón.
 
 ## Configuración y desarrollo
 
-Archivo UTF-16 por usuario: `%LOCALAPPDATA%/BakuganRecomp/player.ini`, versión 1.
+Archivo por usuario `%LOCALAPPDATA%/BakuganRecomp/player.ini`.
 Se validan opciones, rangos y asignaciones al cargar. No contiene partidas.
 El launcher elimina las variables de autocontrol antes de crear el proceso para
 que una grabación anterior no pulse X/Start accidentalmente.
 
-Los parámetros explícitos de `tools/run.ps1` o `-Direct` conservan su camino de
-pruebas anterior. Un ejecutable iniciado directamente mantiene el input antiguo,
-a menos que `PS3_PLAYER_CONFIG` indique un INI; esto conserva la referencia del
-autocontrol historia. `docs/INPUT_REPLAY.md` sigue siendo el protocolo de replay.
-El formato padrec v1 no graba sensores físicos.
+`tools/run.ps1 -WindowMode Fullscreen -Resolution 2160` permite diagnosticar el
+render interno en 4K. Para el replay de pruebas consulta
+[Defectos e instalador](DEFECTOS_Y_INSTALADOR.md). El formato padrec v1 solo
+graba botones y sticks.
 
 ```powershell
 .\.venv\Scripts\ninja.exe -C bakugan-recomp/build BakuganRecomp BakuganLauncher

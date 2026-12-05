@@ -8,32 +8,34 @@
 
     -Save <dir> copies a savedata directory into an isolated gamedata root and
     selects it with PS3_SAVEDATA_CHOICE, so the host picker never opens. This is
-    the supported way to test from a fixed 100% profile: the picker reads the
-    host keyboard/mouse directly, so PAD_FILE/PAD_REPLAY cannot dismiss it.
+    the supported way to test from a fixed 100% profile: the host picker uses
+    physical controls, so PAD_FILE/PAD_REPLAY cannot dismiss it.
 
     Every direct launch writes stdout/stderr under diagnostics/run-<time>/ and
     reports the guest exit code. A guest sys_process_exit(-1) is what PowerShell
     shows as 0xffffffff; the same log carries the [exit-chain] that names the
     caller.
+
+    -Resolution selects the internal rendering resolution. -Output can set the
+    starting window size for diagnostics. Borderless and Fullscreen fit the
+    image to the monitor. Frame generation is available at 720p.
 #>
 param(
     [switch]$Direct,
     [string]$Elf = "",
     [switch]$VfsFromExe,
-    [ValidateSet('Auto', 'Native', 'FSR1')]
-    [string]$Upscaler = 'Auto',
-    [ValidateSet(720, 900, 1080, 1440)]
-    [int]$RenderHeight = 720,
-    [ValidateSet('Auto', 'Native', '1080p', '1440p', '2160p')]
-    [string]$Output = '1080p',
-    [ValidateSet('Auto', 'On', 'Off')]
-    [string]$FSR = 'Auto',
-    [double]$Sharpness = 0.6,
+    [Alias('RenderHeight')]
+    [ValidateSet(720, 1080, 1440, 2160)]
+    [int]$Resolution = 1080,
+    [ValidateSet(1, 2, 3)]
+    [int]$RenderScale,
+    [ValidateSet('Auto', 'Native', '720p', '1080p', '1440p', '2160p')]
+    [string]$Output = 'Auto',
     [ValidateSet('0', '30', '60', '90', '120', 'monitor')]
     [string]$FpsCap = '0',
     [ValidateSet(0, 60, 90, 120)]
     [int]$TickHz = 0,
-    [ValidateSet('Windowed', 'Borderless')]
+    [ValidateSet('Windowed', 'Borderless', 'Fullscreen')]
     [string]$WindowMode = 'Windowed',
     [string]$Save = "",
     [string]$SaveName = "",
@@ -55,14 +57,11 @@ if (-not (Test-Path $Elf)) {
 
 $env:PS3_VFS_ROOT = Join-Path $root "game"
 $env:PS3_TITLE = "Bakugan: Battle Brawlers"
-$env:PS3_INTERNAL = [string]$RenderHeight
+$env:PS3_INTERNAL = '720'
+if ($RenderScale) { $Resolution = 720 * $RenderScale }
+$env:PS3_RENDER_SCALE = $null
+$env:PS3_RENDER_RESOLUTION = "${Resolution}p"
 $env:PS3_OUTPUT = $Output
-if ($Upscaler -eq 'FSR1') { $env:PS3_FSR = 'fsr1' }
-elseif ($Upscaler -eq 'Native') { $env:PS3_FSR = '0' }
-elseif ($FSR -eq 'On') { $env:PS3_FSR = 'fsr1' }
-elseif ($FSR -eq 'Off') { $env:PS3_FSR = '0' }
-else { $env:PS3_FSR = 'auto' }
-$env:PS3_FSR_SHARPNESS = $Sharpness.ToString('0.00', [Globalization.CultureInfo]::InvariantCulture)
 $env:PS3_FPS_CAP = if ($FpsCap -ne '0') { $FpsCap } else { $null }
 $env:PS3_TICK_HZ = if ($TickHz -gt 0) { [string]$TickHz } else { $null }
 $env:PS3_WINDOW_MODE = $WindowMode.ToLowerInvariant()
@@ -103,7 +102,7 @@ $stdout = Join-Path $LogDir 'stdout.log'
 $stderr = Join-Path $LogDir 'stderr.log'
 
 Write-Host "VFS root: $env:PS3_VFS_ROOT"
-Write-Host "Internal: $($env:PS3_INTERNAL)p | Output: $Output | FSR: $(if ($env:PS3_FSR) { $env:PS3_FSR } else { 'auto' }) | FPS cap: $(if ($env:PS3_FPS_CAP) { $env:PS3_FPS_CAP } else { 'off' })"
+Write-Host "Internal: ${Resolution}p | Initial window: $Output | FPS cap: $(if ($env:PS3_FPS_CAP) { $env:PS3_FPS_CAP } else { 'off' })"
 Write-Host "Log: $LogDir"
 
 $proc = Start-Process -FilePath $exe -ArgumentList "`"$Elf`"" -PassThru `

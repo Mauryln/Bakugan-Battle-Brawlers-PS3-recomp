@@ -23,14 +23,16 @@ Los parches del backend que implementan esto son `0115-d3d12-hd-texture-dump.pat
 (H0), `0116-d3d12-hd-texture-pack.patch` (H4), `0117` (manifiesto por sesión) y
 `0118` (redimensionado del staging de texturas).
 
-## Alcance final y distribución
+## Alcance del pack y distribución
 
-Tras la gira y las pruebas, el pack queda limitado a **escenarios, HUD/UI y
-efectos** (`tools/hd_pack_final.tsv`, 74 assets, ~147 MB de DDS). Las texturas de
-**personajes, ropa, caras y cartas se excluyen**: en este título esos materiales se
-muestran con shaders que no toleran el cambio de resolución/BC7 y producen motas
-oscuras en la presentación y en combate. Los escenarios/HUD sí se benefician y se
-verificaron limpios.
+La próxima selección se centrará en **textos y arte 2D cuya nitidez depende de
+la textura de origen**, como los retratos del HUD y los iconos. La resolución
+interna se encarga de la geometría y de los pases que el juego puede volver a
+renderizar con más píxeles.
+
+La selección local de la 1.5.3 (`tools/hd_pack_final.tsv`) incluye 75 texturas
+de escenarios, HUD y efectos, con el atlas de retratos de combate ampliado a
+2048×2048. El zip publicado de la versión 1.0 contiene 74 texturas.
 
 Distribución: **el pack no se distribuye desde este repositorio**. Los DDS son
 obra derivada de los assets del juego y cada usuario debe generarlos de su propio

@@ -1,0 +1,453 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -199,13 +199,18 @@
+ typedef struct {
+     ID3D12Resource*       res;
+     ID3D12Resource*       up;          /* init-upload staging (kept alive) */
+-    u32                   off, w, h;   /* raw RSX offset + dims */
++    u32                   off, w, h;   /* raw RSX offset and host dimensions */
++    u32                   scale;       /* host pixels per guest pixel */
+     u32                   dxgi;        /* DXGI_FORMAT of the resource */
+     D3D12_RESOURCE_STATES st;          /* tracked resource state */
+     u64                   last_used;   /* monotonic tick for LRU eviction */
+     int                   used;        /* referenced this frame */
+ } OffRT;
+ #define MAX_OFF_RTS  64  /* story mode keeps per-scene + portrait RTs across menus/battles */
++#define BAKUGAN_SCENE_COLOR_OFFSET 0x0eab0000u
++#define BAKUGAN_SCENE_WIDTH 1120u
++#define BAKUGAN_SCENE_HEIGHT 584u
++static u32 s_scene_scale = 1;
+ #define RT_SRV_BASE  5   /* SRV heap slots 5..68 hold offscreen-RT SRVs */
+ /* Per-draw SRV windows: each VP draw gets 4 consecutive descriptors (t0-t3)
+  * so multi-unit fragment programs see all their textures (demosaic's
+@@ -1114,6 +1119,11 @@
+     }
+ }
+ 
++int rsx_d3d12_backend_fills_monitor(void)
++{
++    return s_display_mode != DISPLAY_WINDOWED;
++}
++
+ static void fill_monitor(HWND hwnd)
+ {
+     MONITORINFO monitor = {0};
+@@ -1141,7 +1151,6 @@
+                 fprintf(stderr, "[WINDOW] leaving DXGI fullscreen failed (0x%08lX)\n", hr);
+                 return;
+             }
+-            s_d3d.resize_forced = 1;
+         }
+         s_display_mode = DISPLAY_WINDOWED;
+         SetWindowLongPtrA(hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+@@ -1149,6 +1158,7 @@
+         SetWindowPos(hwnd, NULL, 0, 0, 0, 0,
+                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+     }
++    s_d3d.resize_forced = 1; /* The output pass also responds to mode changes. */
+     s_d3d.resize_pending = 1;
+     fprintf(stderr, "[WINDOW] F11 mode=%s\n", display_mode_name());
+ }
+@@ -1621,7 +1631,22 @@
+ 
+     const u32 ring_count = frame_ring_count();
+     const char* mode = getenv("PS3_WINDOW_MODE");
+-    s_d3d.fullscreen_on_activation = mode && _stricmp(mode, "fullscreen") == 0;
++    const bool wants_fullscreen = mode && _stricmp(mode, "fullscreen") == 0;
++    const char* exclusive = getenv("PS3_EXCLUSIVE");
++    /* DXGI exclusive lets the driver/display scale the completed image.
++     * Keep the monitor-sized window in control of 16:9 presentation. */
++    s_d3d.fullscreen_on_activation = wants_fullscreen && exclusive && strcmp(exclusive, "1") == 0;
++    if (wants_fullscreen && !s_d3d.fullscreen_on_activation)
++        fprintf(stderr, "[WINDOW] fullscreen requested; presenting borderless to avoid display scaling\n");
++    const char* scene_scale = getenv("PS3_SCENE_SCALE");
++    s_scene_scale = 1;
++    if (scene_scale && strcmp(scene_scale, "2") == 0) {
++        const char* frame_gen = getenv("PS3_FRAME_GEN");
++        if (frame_gen && _stricmp(frame_gen, "fsr3") == 0)
++            fprintf(stderr, "[SCALE] PS3_SCENE_SCALE=2 ignored with FSR3 frame generation\n");
++        else
++            s_scene_scale = 2;
++    }
+     s_d3d.frame_index = s_d3d.swap_chain->lpVtbl->GetCurrentBackBufferIndex(s_d3d.swap_chain);
+ 
+     /* Create RTV descriptor heap */
+@@ -2676,7 +2701,7 @@
+         RSXDepthSurface* depth = &s_depth_pool.surfaces[i];
+         if (!depth->resource || !depth->used || !depth->initialized) continue;
+         snprintf(path, sizeof(path), "%s/depth_%08X.bmp", dir, depth->offset);
+-        cap_readback_write(depth->resource, depth->width, depth->height,
++        cap_readback_write(depth->resource, depth->width * depth->scale, depth->height * depth->scale,
+             DXGI_FORMAT_R24_UNORM_X8_TYPELESS, depth->state, path);
+     }
+ 
+@@ -3282,7 +3307,7 @@
+      * those reads, leaving _rsx_inv_w(input.position) in perspective-correct
+      * texcoord operands alone. FXC supplies clip W; RSX WPOS requires 1/W. */
+     hlsl_replace_all(hlsl, out_size, "(input.position).",
+-        "(float4(input.position.x + rsx_texscale[1].z, "
++        "(float4(input.position.x * abs(rsx_texscale[0].z) + rsx_texscale[1].z, "
+         "input.position.y * rsx_texscale[0].z + rsx_texscale[0].w, "
+         "input.position.z, 1.0 / input.position.w)).");
+     return n;
+@@ -7143,7 +7168,8 @@
+     for (int i = 0; i < MAX_OFF_RTS; i++) {
+         const OffRT* r = &s_d3d.off_rt[i];
+         if (!r->res || off < r->off) continue;
+-        if (off - r->off >= r->w * 4u * r->h) continue;
++        const u32 host_size = r->w * 4u * r->h;
++        if (off - r->off >= (r->scale == 2 ? host_size / 4u : host_size)) continue;
+         if (best < 0 || r->off > s_d3d.off_rt[best].off) best = i;
+     }
+     return best;
+@@ -7261,6 +7287,64 @@
+     return 1;
+ }
+ 
++static u32 off_rt_scale(u32 off, u32 w, u32 h)
++{
++    return off == BAKUGAN_SCENE_COLOR_OFFSET && w == BAKUGAN_SCENE_WIDTH && h == BAKUGAN_SCENE_HEIGHT
++        ? s_scene_scale : 1;
++}
++
++/* Only the known single-target scene pass can use SSAA. A native pass sharing
++ * its depth surface needs the same depth contents and cannot use a scaled DSV. */
++static void check_scene_scale_layout(void)
++{
++    if (s_scene_scale == 1) return;
++    u32 scene_zeta = 0;
++    bool scene = false, other_extent = false;
++    const char* reason = NULL;
++    for (u32 d = 0; d < s_d3d.draw_count && d < MAX_DRAWS; ++d) {
++        const D3D12DrawRecord* dr = &s_d3d.draws[d];
++        if (!dr->is_vp) continue;
++        if (dr->rt_mrt[0] == BAKUGAN_SCENE_COLOR_OFFSET || dr->rt_mrt[1] == BAKUGAN_SCENE_COLOR_OFFSET ||
++            dr->rt_mrt[2] == BAKUGAN_SCENE_COLOR_OFFSET) {
++            reason = "scene target bound as MRT";
++            break;
++        }
++        if (dr->rt_off != BAKUGAN_SCENE_COLOR_OFFSET) continue;
++        if (off_rt_scale(dr->rt_off, dr->rt_w, dr->rt_h) == 1) {
++            other_extent = true;
++            continue;
++        }
++        scene = true;
++        if (dr->rt_mrt[0] || dr->rt_mrt[1] || dr->rt_mrt[2]) {
++            reason = "scene target has MRT attachments";
++            break;
++        }
++        if (dr->zeta_fmt == 2 && dr->zeta_off) {
++            if (dr->zeta_w != dr->rt_w || dr->zeta_h != dr->rt_h ||
++                (scene_zeta && scene_zeta != dr->zeta_off)) {
++                reason = "unexpected scene depth layout";
++                break;
++            }
++            scene_zeta = dr->zeta_off;
++        } else if (!dr->is_clear && (dr->depth_key & 1u)) {
++            reason = "scene depth surface unavailable";
++            break;
++        }
++    }
++    if (!reason && scene && other_extent)
++        reason = "scene offset reused at another extent in the same batch";
++    for (u32 d = 0; !reason && scene_zeta && d < s_d3d.draw_count && d < MAX_DRAWS; ++d) {
++        const D3D12DrawRecord* dr = &s_d3d.draws[d];
++        if (dr->is_vp && dr->zeta_off == scene_zeta && dr->zeta_w == BAKUGAN_SCENE_WIDTH &&
++            dr->zeta_h == BAKUGAN_SCENE_HEIGHT && off_rt_scale(dr->rt_off, dr->rt_w, dr->rt_h) == 1)
++            reason = "scene depth shared with a native pass";
++    }
++    if (reason) {
++        s_scene_scale = 1;
++        fprintf(stderr, "[SCALE] PS3_SCENE_SCALE=2 disabled: %s\n", reason);
++    }
++}
++
+ /* Ensure an RT resource exists for this surface; (re)creates the RTV at
+  * rt_rtv_heap[i] and the SRV at srv_heap[RT_SRV_BASE+i]. */
+ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
+@@ -7268,6 +7352,8 @@
+     if (!off || !s_d3d.rt_rtv_heap || !s_d3d.srv_heap) return -1;
+     if (!w) w = s_d3d.width;
+     if (!h) h = s_d3d.height;
++    const u32 scale = off_rt_scale(off, w, h);
++    const u32 host_w = w * scale, host_h = h * scale;
+     DXGI_FORMAT want_fmt = rsx_surface_dxgi(rsx_fmt);
+     /* RT_FORCE_RGBA8=1: allocate every offscreen target as R8G8B8A8 rather than
+      * its native format. A title whose final composite reads a half-float
+@@ -7280,7 +7366,7 @@
+     int slot = off_rt_find(off);
+     if (slot >= 0) {
+         OffRT* r = &s_d3d.off_rt[slot];
+-        if (r->w == w && r->h == h && r->dxgi == (u32)want_fmt) {
++        if (r->w == host_w && r->h == host_h && r->scale == scale && r->dxgi == (u32)want_fmt) {
+             r->used = 1;
+             r->last_used = s_off_rt_tick;
+             return slot;
+@@ -7308,7 +7394,7 @@
+     D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+     D3D12_RESOURCE_DESC td = {0};
+     td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+-    td.Width = w; td.Height = h; td.DepthOrArraySize = 1; td.MipLevels = 1;
++    td.Width = host_w; td.Height = host_h; td.DepthOrArraySize = 1; td.MipLevels = 1;
+     td.Format = want_fmt; td.SampleDesc.Count = 1;
+     td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+     td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+@@ -7319,10 +7405,12 @@
+             D3D12_RESOURCE_STATE_COPY_DEST, &cv,
+             &IID_ID3D12Resource, (void**)&r->res)))
+         return -1;
+-    r->off = off; r->w = w; r->h = h; r->dxgi = (u32)want_fmt;
++    r->off = off; r->w = host_w; r->h = host_h; r->scale = scale; r->dxgi = (u32)want_fmt;
+     r->st = D3D12_RESOURCE_STATE_COPY_DEST;
+     r->last_used = s_off_rt_tick;
+     r->used = 1;
++    if (scale > 1)
++        fprintf(stderr, "[SCALE] scene RT 0x%08X %ux%u -> %ux%u\n", off, w, h, host_w, host_h);
+ 
+     /* Populate the new RT from guest memory: titles CPU-initialise their
+      * render-target buffers (wave fills the height fields with texels of
+@@ -7335,13 +7423,13 @@
+         u32 bpp = (want_fmt == DXGI_FORMAT_R16G16B16A16_FLOAT) ? 8u :
+                   (want_fmt == DXGI_FORMAT_R32G32B32A32_FLOAT) ? 16u :
+                   (want_fmt == DXGI_FORMAT_R32_FLOAT) ? 4u : 4u;
+-        u32 pitch = (w * bpp + 255) & ~255u;
++        u32 pitch = (host_w * bpp + 255) & ~255u;
+         u32 src = cellGcmResolveOffset(off);
+         if (vm_base && src != 0xFFFFFFFFu) {
+             D3D12_HEAP_PROPERTIES hu = {0}; hu.Type = D3D12_HEAP_TYPE_UPLOAD;
+             D3D12_RESOURCE_DESC bd = {0};
+             bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+-            bd.Width = (u64)pitch * h; bd.Height = 1; bd.DepthOrArraySize = 1;
++            bd.Width = (u64)pitch * host_h; bd.Height = 1; bd.DepthOrArraySize = 1;
+             bd.MipLevels = 1; bd.SampleDesc.Count = 1;
+             bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+             if (SUCCEEDED(s_d3d.device->lpVtbl->CreateCommittedResource(
+@@ -7353,7 +7441,7 @@
+                     const u8* sp = vm_base + src;
+                     for (u32 y = 0; y < h; y++) {
+                         const u8* srow = sp + (u64)y * w * bpp;
+-                        u8* drow = (u8*)mp + (u64)y * pitch;
++                        u8* drow = (u8*)mp + (u64)y * scale * pitch;
+                         if (want_fmt == DXGI_FORMAT_R8G8B8A8_UNORM) {
+                             /* guest A8R8G8B8 (bytes A,R,G,B) -> R,G,B,A */
+                             for (u32 x = 0; x < w; x++) {
+@@ -7376,6 +7464,15 @@
+                                 drow[x*4+3] = srow[x*4+0];
+                             }
+                         }
++                        if (scale == 2) {
++                            /* Replicate the converted guest texels without reading
++                             * beyond the guest surface's original allocation. */
++                            for (u32 x = w; x-- > 0;) {
++                                memmove(drow + x * 2 * bpp, drow + x * bpp, bpp);
++                                memcpy(drow + (x * 2 + 1) * bpp, drow + x * 2 * bpp, bpp);
++                            }
++                            memcpy(drow + pitch, drow, host_w * bpp);
++                        }
+                     }
+                     r->up->lpVtbl->Unmap(r->up, 0, NULL);
+                     D3D12_TEXTURE_COPY_LOCATION cdst = {0}, csrc = {0};
+@@ -7384,8 +7481,8 @@
+                     csrc.pResource = r->up;
+                     csrc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                     csrc.PlacedFootprint.Footprint.Format   = want_fmt;
+-                    csrc.PlacedFootprint.Footprint.Width    = w;
+-                    csrc.PlacedFootprint.Footprint.Height   = h;
++                    csrc.PlacedFootprint.Footprint.Width    = host_w;
++                    csrc.PlacedFootprint.Footprint.Height   = host_h;
+                     csrc.PlacedFootprint.Footprint.Depth    = 1;
+                     csrc.PlacedFootprint.Footprint.RowPitch = pitch;
+                     s_d3d.cmd_list->lpVtbl->CopyTextureRegion(s_d3d.cmd_list, &cdst, 0, 0, 0, &csrc, NULL);
+@@ -7662,6 +7759,7 @@
+     if (i < 0 || !s_d3d.off_rt[i].res) return;
+     OffRT* r = &s_d3d.off_rt[i];
+     /* Same-format copy only; a half-float source would need a converting draw. */
++    if (r->scale != 1) return; /* The guest composite samples the scaled RT instead. */
+     if (r->dxgi != DXGI_FORMAT_R8G8B8A8_UNORM) {
+         static int w1 = 0;
+         if (PS3_LOG_FIRST(w1, 2))
+@@ -8209,6 +8307,21 @@
+             s_d3d.resize_forced = 1;
+             s_d3d.resize_pending = 1;
+             fprintf(stderr, "[WINDOW] mode=fullscreen (DXGI)\n");
++            BOOL fullscreen = FALSE;
++            IDXGIOutput* output = NULL;
++            if (SUCCEEDED(s_d3d.swap_chain->lpVtbl->GetFullscreenState(s_d3d.swap_chain, &fullscreen, &output))) {
++                DXGI_OUTPUT_DESC desc;
++                DEVMODEW actual = {0};
++                actual.dmSize = sizeof(actual);
++                if (output && SUCCEEDED(output->lpVtbl->GetDesc(output, &desc)) &&
++                    EnumDisplaySettingsW(desc.DeviceName, ENUM_CURRENT_SETTINGS, &actual)) {
++                    fprintf(stderr, "[WINDOW] dxgi fullscreen=%d mode=%lux%lu@%luHz\n", (int)fullscreen,
++                            actual.dmPelsWidth, actual.dmPelsHeight, actual.dmDisplayFrequency);
++                } else {
++                    fprintf(stderr, "[WINDOW] dxgi fullscreen=%d mode=unavailable\n", (int)fullscreen);
++                }
++                if (output) output->lpVtbl->Release(output);
++            }
+         } else {
+             fprintf(stderr, "[WINDOW] DXGI fullscreen unavailable (0x%08lX); using borderless\n", hr);
+             fill_monitor(hwnd);
+@@ -8320,6 +8433,10 @@
+             return -1;
+         }
+     }
++    DXGI_SWAP_CHAIN_DESC1 swap_desc;
++    if (SUCCEEDED(s_d3d.swap_chain->lpVtbl->GetDesc1(s_d3d.swap_chain, &swap_desc)))
++        fprintf(stderr, "[WINDOW] resize client=%ldx%ld buffer=%ux%u mode=%s\n",
++                client.right, client.bottom, swap_desc.Width, swap_desc.Height, display_mode_name());
+     return 0;
+ }
+ 
+@@ -9127,6 +9244,7 @@
+         s_d3d.draw_count = keep;
+       } }
+ 
++    check_scene_scale_layout();
+     for (int i = 0; i < MAX_DEPTH_SURFACES; ++i) s_depth_pool.surfaces[i].used = 0;
+     if (s_pending_scene_zeta) {
+         int slot = depth_pool_find(s_pending_scene_zeta, s_swapchain_provider.scene_width,
+@@ -9144,8 +9262,16 @@
+     }
+     for (u32 d = 0; d < s_d3d.draw_count && d < MAX_DRAWS; ++d) {
+         D3D12DrawRecord* dr = &s_d3d.draws[d];
+-        dr->zeta_slot = dr->is_vp && dr->zeta_fmt == 2
+-            ? depth_pool_get(dr->zeta_off, dr->zeta_w, dr->zeta_h) : -1;
++        dr->zeta_slot = -1;
++        if (dr->is_vp && dr->zeta_fmt == 2 && dr->zeta_off) {
++            const u32 scale = s_scene_scale > 1 ? off_rt_scale(dr->rt_off, dr->rt_w, dr->rt_h) : 1;
++            dr->zeta_slot = depth_pool_get(dr->zeta_off, dr->zeta_w, dr->zeta_h, scale);
++            if (scale > 1 && dr->zeta_slot < 0) {
++                s_scene_scale = 1;
++                fprintf(stderr, "[SCALE] scene depth allocation failed; using native scene resolution\n");
++                dr->zeta_slot = depth_pool_get(dr->zeta_off, dr->zeta_w, dr->zeta_h, 1);
++            }
++        }
+     }
+ 
+     /* Render-to-texture pre-pass: pin existing offscreen RTs targeted or sampled
+@@ -9813,12 +9939,20 @@
+                 s_d3d.cmd_list->lpVtbl->SetPipelineState(s_d3d.cmd_list, dpso);
+                 /* Per-draw viewport: the guest rect when sane, else the
+                  * full target. Scissor tracks the same rect. */
++                u32 draw_scale = 1;
+                 {
+-                    float tw = (cur_rt >= 0) ? (float)s_d3d.off_rt[cur_rt].w : (float)s_d3d.width;
+-                    float th = (cur_rt >= 0) ? (float)s_d3d.off_rt[cur_rt].h : (float)s_d3d.height;
++                    float tw = (float)s_d3d.width, th = (float)s_d3d.height;
++                    if (cur_rt >= 0) {
++                        const OffRT* target = &s_d3d.off_rt[cur_rt];
++                        draw_scale = target->scale;
++                        const float to_guest = draw_scale == 2 ? 0.5f : 1.0f;
++                        tw = (float)target->w * to_guest;
++                        th = (float)target->h * to_guest;
++                    }
+                     if (!dr->cmask && want_zeta >= 0) {
+                         tw = (float)s_depth_pool.surfaces[want_zeta].width;
+                         th = (float)s_depth_pool.surfaces[want_zeta].height;
++                        draw_scale = s_depth_pool.surfaces[want_zeta].scale;
+                     }
+                     D3D12_VIEWPORT dvp = {0, 0, tw, th, 0.0f, 1.0f};
+                     if (dr->vp_w >= 2 && dr->vp_h >= 2 &&
+@@ -9828,6 +9962,12 @@
+                         dvp.TopLeftY = (float)dr->vp_y;
+                         dvp.Width    = (float)dr->vp_w;
+                         dvp.Height   = (float)dr->vp_h;
++                    }
++                    if (draw_scale == 2) {
++                        dvp.TopLeftX *= 2.0f;
++                        dvp.TopLeftY *= 2.0f;
++                        dvp.Width *= 2.0f;
++                        dvp.Height *= 2.0f;
+                     }
+                     D3D12_RECT dsc = {(LONG)dvp.TopLeftX, (LONG)dvp.TopLeftY,
+                                       (LONG)(dvp.TopLeftX + dvp.Width),
+@@ -9866,9 +10006,16 @@
+                 /* Per-draw constants: this draw's vp_cb + FP texscale slots. */
+                 s_d3d.cmd_list->lpVtbl->SetGraphicsRootConstantBufferView(s_d3d.cmd_list, 0,
+                     vp_cb_gpu_base + (u64)dr->vp_cb_slot * VP_CB_STRIDE);
+-                if (s_d3d.vp_fpcb[s_d3d.vp_parity])
++                if (s_d3d.vp_fpcb[s_d3d.vp_parity]) {
++                    if (draw_scale == 2) {
++                        /* WPOS must stay in guest pixels on the larger raster. */
++                        float* ts = (float*)((char*)s_d3d.vp_fpcb_mapped[s_d3d.vp_parity] +
++                                            (u64)dr->cb_slot * VP_FPCB_STRIDE);
++                        ts[2] = ts[2] < 0.0f ? -0.5f : 0.5f;
++                    }
+                     s_d3d.cmd_list->lpVtbl->SetGraphicsRootConstantBufferView(s_d3d.cmd_list, 2,
+                         vp_fpcb_gpu_base + (u64)dr->cb_slot * VP_FPCB_STRIDE);
++                }
+                 /* DRAWARGS=<N>: the arguments actually handed to the GPU, plus
+                  * the target they are aimed at. A zero vertex count, or a start
+                  * vertex past the buffer, rasterises nothing while every other
+diff --git a/libs/video/rsx_d3d12_backend.h b/libs/video/rsx_d3d12_backend.h
+--- a/libs/video/rsx_d3d12_backend.h
++++ b/libs/video/rsx_d3d12_backend.h
+@@ -40,6 +40,9 @@
+  * as the active rsx_backend.
+  * Returns 0 on success, -1 on failure. */
+ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title);
++
++/* Query the host window mode from an output callback on the render thread. */
++int rsx_d3d12_backend_fills_monitor(void);
+ 
+ typedef struct rsx_d3d12_output_rect {
+     u32 x, y, width, height;
+diff --git a/libs/video/rsx_d3d12_depth.h b/libs/video/rsx_d3d12_depth.h
+--- a/libs/video/rsx_d3d12_depth.h
++++ b/libs/video/rsx_d3d12_depth.h
+@@ -5,7 +5,7 @@
+ #define MAX_DEPTH_SURFACES 32
+ typedef struct {
+     ID3D12Resource* resource;
+-    u32 offset, width, height;
++    u32 offset, width, height, scale;
+     D3D12_RESOURCE_STATES state;
+     int used, initialized;
+ } RSXDepthSurface;
+@@ -35,12 +35,15 @@
+ }
+ 
+ /* Pre-mark this frame's users; evicted GPU resources retire with the frame fence. */
+-static int depth_pool_get(u32 offset, u32 width, u32 height)
++static int depth_pool_get(u32 offset, u32 width, u32 height, u32 scale)
+ {
+-    if (!offset || !width || !height || width > 4096 || height > 4096) return -1;
++    if (!offset || !width || !height || width > 4096 / scale || height > 4096 / scale) return -1;
+     int slot = depth_pool_find(offset, width, height);
+-    if (slot >= 0) { s_depth_pool.surfaces[slot].used = 1; return slot; }
+-    for (int i = 0; i < MAX_DEPTH_SURFACES; ++i)
++    if (slot >= 0 && s_depth_pool.surfaces[slot].scale == scale) {
++        s_depth_pool.surfaces[slot].used = 1;
++        return slot;
++    }
++    if (slot < 0) for (int i = 0; i < MAX_DEPTH_SURFACES; ++i)
+         if (!s_depth_pool.surfaces[i].resource) { slot = i; break; }
+     if (slot < 0) for (int i = 0; i < MAX_DEPTH_SURFACES; ++i)
+         if (!s_depth_pool.surfaces[i].used) { slot = i; break; }
+@@ -49,7 +52,7 @@
+     D3D12_HEAP_PROPERTIES heap = {0}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+     D3D12_RESOURCE_DESC desc = {0};
+     desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+-    desc.Width = width; desc.Height = height;
++    desc.Width = width * scale; desc.Height = height * scale;
+     desc.DepthOrArraySize = desc.MipLevels = 1;
+     desc.Format = DXGI_FORMAT_R24G8_TYPELESS;
+     desc.SampleDesc.Count = 1;
+@@ -70,6 +73,7 @@
+     memset(surface, 0, sizeof(*surface));
+     surface->resource = resource;
+     surface->offset = offset; surface->width = width; surface->height = height;
++    surface->scale = scale;
+     surface->state = D3D12_RESOURCE_STATE_DEPTH_WRITE; surface->used = 1;
+     D3D12_DEPTH_STENCIL_VIEW_DESC view = {0};
+     view.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+@@ -79,6 +83,6 @@
+     view.Flags = D3D12_DSV_FLAG_READ_ONLY_DEPTH | D3D12_DSV_FLAG_READ_ONLY_STENCIL;
+     s_depth_pool.device->lpVtbl->CreateDepthStencilView(s_depth_pool.device,
+         resource, &view, depth_pool_dsv(slot, 1));
+-    fprintf(stderr, "[D3D12 depth] slot=%d zeta=%08X %ux%u\n", slot, offset, width, height);
++    fprintf(stderr, "[D3D12 depth] slot=%d zeta=%08X %ux%u\n", slot, offset, width * scale, height * scale);
+     return slot;
+ }

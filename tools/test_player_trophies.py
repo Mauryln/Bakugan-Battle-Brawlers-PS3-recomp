@@ -46,7 +46,7 @@ def main():
                     reader.join(timeout=5)
                     assert not reader.is_alive(), "The trophy channel did not close"
                 assert messages[0]["t"] == "hello" and messages[0]["console"] == "ps3"
-                assert messages[0]["version"] == "1.5.2.0"
+                assert messages[0]["version"] == "1.5.3.0"
                 assert messages[1]["t"] == "save_loaded"
                 assert [(m["id"], m.get("earlier", False)) for m in messages[2:]] == [
                     (7, True), (11, False), (26, False)

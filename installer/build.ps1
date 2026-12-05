@@ -83,7 +83,7 @@ if (Test-Path -LiteralPath $payloadPrompts) {
     Remove-Item -LiteralPath $payloadPrompts -Recurse -Force
 }
 Copy-Item -LiteralPath $promptAssets -Destination (Join-Path $payload 'assets') -Recurse -Force
-Copy-Item (Join-Path $build 'shaders\fsr1') (Join-Path $payload 'shaders') -Recurse -Force
+Copy-Item (Join-Path $build 'shaders\present.hlsl') (Join-Path $payload 'shaders') -Force
 Copy-Item (Join-Path $build 'licenses') $payload -Recurse -Force
 Remove-Item -LiteralPath (Join-Path $payload 'licenses\RPCS3.txt') -Force -ErrorAction SilentlyContinue
 if (Test-Path -LiteralPath (Join-Path $payload 'rpcs3')) {

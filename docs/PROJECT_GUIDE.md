@@ -231,6 +231,10 @@ No prometer 30 FPS ni mejoras de carga sin A/B con imagen y comportamiento idén
 
 ### Resolución, FSR y límite real (2026-11-07)
 
+En la 1.5.3, el launcher selecciona el raster interno en D3D12 y la sección
+siguiente conserva la referencia histórica a FSR1. Consulta el comportamiento
+actual en [Notas de la 1.5.3](RELEASE_1.5.3.md).
+
 - El render interno del título es **1280x720** (viewports, buffer de display y
   composición final). Subir el backbuffer del host a 1080p deja la imagen en un
   rectángulo 1280x720 en la esquina; falsear `cellVideoOutGetResolution` la

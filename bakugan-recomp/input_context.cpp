@@ -431,7 +431,7 @@ PortAssignment assign_player_ports(InputMode mode, int physical_gamepads, bool p
                                    bool mouse_script_active) {
     PortAssignment out;
     const bool allow_keyboard = (mode == InputMode::Auto || mode == InputMode::KeyboardMouse);
-    const bool allow_gamepad = (mode == InputMode::Auto || mode == InputMode::Gamepad);
+    const bool allow_gamepad = !pc_controls || mode != InputMode::KeyboardMouse;
     if (mouse_script_active && allow_keyboard) {
         out.count = 1;
         out.gamepad_count = 0;
@@ -442,8 +442,7 @@ PortAssignment assign_player_ports(InputMode mode, int physical_gamepads, bool p
     for (int i = 0; i < pads; ++i)
         out.gamepad_index[i] = i;
     out.gamepad_count = pads;
-    // Keep the editable keyboard fallback when no physical pad is available.
-    if (allow_keyboard && (pc_controls || pads == 0) && pads < kMaxPlayerPorts) {
+    if (allow_keyboard && pc_controls && pads < kMaxPlayerPorts) {
         out.keyboard_port = pads;
         out.count = pads + 1;
     } else {

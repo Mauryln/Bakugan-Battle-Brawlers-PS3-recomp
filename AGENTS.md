@@ -106,16 +106,15 @@ count with missing geometry is not a valid improvement. For vertex-path changes,
   `DRAW_KEEP_TEX`, `DRAW_LAST_TEX`, `DRAW_KEEP_BLEND`, `TEX_MARKEMPTY`,
   `EMPTYTEX`, `DEPTH_OFF` or `TEX_RESOLVE_AUTO`; each breaks image, audio or
   loading in documented ways.
-- Keep `PS3_INTERNAL=720` (the default). The title's viewports, display buffer
-  and final composite are 1280x720; a larger host raster leaves the image in a
-  1280x720 corner, and faking `cellVideoOutGetResolution` makes it smaller.
-  Raise the output with `PS3_OUTPUT` + FSR1 instead. `main.cpp` defaults
+- Keep `PS3_INTERNAL=720` for the title's guest coordinates and display buffer.
+  Choose the host raster with the launcher's internal resolution setting or
+  `PS3_RENDER_RESOLUTION` (720p, 1080p, 1440p or 2160p). `main.cpp` defaults
   `RSX_PACK_WORKERS=2` (`0` disables parallel packing; avoid `RSX_PACK_WORKERS=4`,
   which was slower here at p99 146 ms).
 - Texture quality defaults: aniso 16x (`PS3_ANISO=1` to compare), `PS3_LOD_BIAS`
-  unset (negative values sharpen but shimmer), RCAS 0.6 at 1080p. Mips are
+  unset (negative values sharpen but shimmer). Mips are
   already uploaded as `level_count` subresources; do not replace them with a
-  single level.
+  single level. See [HD_PACK.md](docs/HD_PACK.md) for replacement textures.
 - `main.cpp` sets `SPU_INTERP_UNLIFTED=1`, `RSX_ACCUM_FRAME=1`,
   `GCM_FULL_FRAMES=1` and `timeBeginPeriod(1)` because this title needs them.
 - A D3D12 device removal reports `0x887A0005` (or `0x887A0001` for an illegal

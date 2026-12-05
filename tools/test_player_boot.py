@@ -16,7 +16,7 @@ def main():
         config.parent.mkdir()
         contents = (
             "[Player]\nVersion=1\nLanguage=es\n{player_cfg}[Graphics]\n"
-            "Output=1080p\nFSR=fsr1\nAAMode=smaa\nSharpness=0.8\nAnisotropy=8\n"
+            "RenderResolution=720p\nOutput=2160p\nFSR=fsr1\nAAMode=smaa\nAnisotropy=8\n"
             "Window=windowed\n{graphics}[Input]\n{input_cfg}[Keyboard]\nkeymap_version=3\n14=key:66\n")
         for player_cfg, graphics, input_cfg, overrides, expected_frame_gen, expected_prompts in (
             ("", "", "", {}, "off", "auto"),
@@ -30,8 +30,11 @@ def main():
             ("", "FPS=invalid\n", "", {}, "off", "auto"),
             ("", "frame_gen=fsr3\ndisplay_mode=fullscreen\n", "", {}, "fsr3", "auto"),
             ("", "display_mode=borderless\n", "", {"PS3_WINDOW_MODE": "windowed"}, "off", "auto"),
-            ("", "frame_gen=fsr3\n", "", {"PS3_FRAME_GEN": "off", "PS3_OUTPUT": "720p", "PS3_FSR": "0",
-                                          "PS3_AA": "off", "PS3_FSR_SHARPNESS": "0.25", "PS3_ANISO": "4",
+            ("", "display_mode=fullscreen\n", "", {"PS3_RENDER_SCALE": "3"}, "off", "auto"),
+            ("", "frame_gen=fsr3\n", "", {"PS3_RENDER_SCALE": "2"}, "off", "auto"),
+            ("", "frame_gen=fsr3\n", "", {"PS3_RENDER_SCALE": "1"}, "fsr3", "auto"),
+            ("", "frame_gen=fsr3\n", "", {"PS3_FRAME_GEN": "off", "PS3_RENDER_RESOLUTION": "1080p",
+                                          "PS3_AA": "off", "PS3_ANISO": "4",
                                           "PS3_LANG": "de"}, "off", "auto"),
             ("", "frame_gen=off\n", "", {"PS3_FRAME_GEN": "fsr3"}, "fsr3", "auto"),
             ("", "frame_gen=fsr3\n", "", {"PS3_FRAME_GEN": "invalid"}, "fsr3", "auto"),
@@ -59,18 +62,18 @@ def main():
             assert result.returncode != 0, "The fixture must reject the missing ELF"
             report = dict(line.split("=", 1) for line in
                           report_path.read_text().splitlines() if "=" in line)
-            expected = dict(PS3_OUTPUT="1080p", PS3_FSR="fsr1", PS3_AA="smaa", PS3_LANG="es",
+            expected = dict(PS3_RENDER_RESOLUTION="720p", PS3_AA="smaa", PS3_LANG="es",
                             PS3_ANISO="8", PS3_WINDOW_MODE="windowed", PS3_FPS_CAP="30")
             if "display_mode=fullscreen" in graphics:
                 expected["PS3_WINDOW_MODE"] = "fullscreen"
             expected.update(overrides)
+            if "PS3_RENDER_SCALE" in overrides:
+                expected["PS3_RENDER_RESOLUTION"] = f"{720 * int(overrides['PS3_RENDER_SCALE'])}p"
             expected["PS3_FRAME_GEN"] = expected_frame_gen
             expected["PS3_BUTTON_PROMPTS"] = expected_prompts
             expected["PS3_UNLOCK_HIDDEN_BAKUGAN"] = "on"
             for key, value in expected.items():
                 assert report[key] == value, f"{key}: expected {value}, got {report[key]}"
-            expected_sharp = float(overrides.get("PS3_FSR_SHARPNESS", "0.8"))
-            assert abs(float(report["PS3_FSR_SHARPNESS"]) - expected_sharp) < 0.001
             assert report["PS3_PLAYER_CONFIG"] == str(config), "Custom keys in Auto mode must be applied"
             for effect in ("fsr3", "opticalflow", "frameinterpolation"):
                 assert int(report[f"ffx_{effect}_version"]) > 0
@@ -106,6 +109,7 @@ def main():
                 path.write_bytes(data)
             report = boot(program, args)
             assert report["PS3_WINDOW_MODE"] == "borderless"
+            assert report["PS3_RENDER_RESOLUTION"] == "1080p"
             assert report["PS3_BUTTON_PROMPTS"] == "auto"
             if program == exe:
                 assert report["PS3_PLAYER_CONFIG"] == "<unset>"
@@ -122,6 +126,7 @@ def main():
                 assert len(bindings) == 25 and bindings["14"] == "button:0"
 
             migrated["Graphics"]["display_mode"] = "fullscreen"
+            migrated["Graphics"]["RenderResolution"] = "2160p"
             migrated["Keyboard"]["14"] = "key:66"
             migrated["Gamepad.Nintendo"]["14"] = "button:2"
             migrated["User"] = {"Extra": "keep"}
@@ -130,6 +135,7 @@ def main():
             customized = incoming.read_bytes()
             report = boot(program, args)
             assert report["PS3_WINDOW_MODE"] == "fullscreen"
+            assert report["PS3_RENDER_RESOLUTION"] == "2160p"
             assert report["PS3_PLAYER_CONFIG"] == str(incoming)
             assert incoming.read_bytes() == customized
             for path, data in sentinels.items():

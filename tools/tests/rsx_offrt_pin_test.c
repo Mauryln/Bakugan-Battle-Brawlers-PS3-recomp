@@ -2,6 +2,7 @@
 #define COBJMACROS
 #include <initguid.h>
 #include <d3d12.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,7 +23,7 @@ typedef uint64_t u64;
 typedef struct {
     ID3D12Resource* res;
     ID3D12Resource* up;
-    u32 off, w, h, dxgi, st;
+    u32 off, w, h, scale, guest_w, guest_h, dxgi, st;
     int used;
     u64 last_used;
 } OffRT;
@@ -30,6 +31,7 @@ typedef struct {
 typedef struct {
     int is_vp, is_clear;
     u32 rt_off, rt_mrt[3], rt_w, rt_h, rt_fmt;
+    u32 zeta_off, zeta_w, zeta_h, zeta_fmt, depth_key;
     u32 sampled_units;
     struct { int set; u32 raw; } tex[RSX_MAX_TEXTURES];
 } D3D12DrawRecord;
@@ -46,22 +48,30 @@ static struct {
     OffRT off_rt[MAX_OFF_RTS];
     D3D12DrawRecord draws[MAX_DRAWS];
     u32 draw_count;
+    int window_closed;
 } s_d3d;
 
 static u32 g_guest_page_gen[1u << 20];
 static u8 g_test_vm[1u << 22];
 u8* vm_base = g_test_vm;
-static u8 g_upload_buf[256 * 256 * 4];
+static u8 g_upload_buf[24 * 1024 * 1024];
 
 static u32 cellGcmResolveOffset(u32 offset)
 {
+    if (offset == 0x0eab0000u) return 0;
+    if (offset >= 0x00200000u) return 0xFFFFFFFFu;
     return offset ? (offset + 0x00200000u) : 0u;
+}
+
+static void render_frame_abort(int close_cmd_list)
+{
+    (void)close_cmd_list;
+    CHECK(0 && "render scale must preserve all requested attachments");
 }
 
 static u32 rsx_surface_dxgi(u32 rsx_fmt)
 {
-    (void)rsx_fmt;
-    return DXGI_FORMAT_R8G8B8A8_UNORM;
+    return rsx_fmt == 0x0B ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
 }
 
 static unsigned retired;
@@ -69,7 +79,7 @@ static unsigned retired;
 static int retire_frame_resources(ID3D12Resource** resource, ID3D12Resource** upload)
 {
     CHECK(resource && *resource);
-    CHECK(upload && *upload);
+    CHECK(upload);
     *resource = NULL;
     *upload = NULL;
     ++retired;
@@ -200,6 +210,62 @@ int main(void)
     g_guest_page_gen[cellGcmResolveOffset(0x00100000u) >> 12] = 2u;
     CHECK(off_rt_alias_find(0x00100000u) == -1);
 
-    puts("PASS: sampled offscreen RTs stay pinned under LRU and alias checks resolved EA");
+    s_scene_scale = 200;
+    s_d3d.draw_count = 1;
+    s_d3d.draws[0] = (D3D12DrawRecord){
+        .is_vp = 1, .rt_off = BAKUGAN_SCENE_COLOR_OFFSET, .rt_w = BAKUGAN_SCENE_WIDTH,
+        .rt_h = BAKUGAN_SCENE_HEIGHT, .zeta_off = 0x0f200000u, .zeta_w = BAKUGAN_SCENE_WIDTH,
+        .zeta_h = BAKUGAN_SCENE_HEIGHT, .zeta_fmt = 2, .depth_key = 1
+    };
+    const u8 guest_pixel[] = {4, 1, 2, 3};
+    memcpy(g_test_vm, guest_pixel, sizeof guest_pixel);
+    check_scene_scale_layout();
+    off_rt_prepass();
+    const int scene = off_rt_find(BAKUGAN_SCENE_COLOR_OFFSET);
+    CHECK(scene >= 0 && s_d3d.off_rt[scene].scale == 200);
+    CHECK(s_d3d.off_rt[scene].w == 2240 && s_d3d.off_rt[scene].h == 1168);
+    CHECK(off_rt_scale(0, BAKUGAN_SCENE_WIDTH, BAKUGAN_SCENE_HEIGHT) == 100);
+    CHECK(off_rt_scale(BAKUGAN_SCENE_COLOR_OFFSET, BAKUGAN_SCENE_WIDTH, 720) == 100);
+    const u32 pitch = (2240 * 4 + 255) & ~255u;
+    const u8 rgba_pair[] = {1, 2, 3, 4, 1, 2, 3, 4};
+    CHECK(memcmp(g_upload_buf, rgba_pair, sizeof rgba_pair) == 0);
+    CHECK(memcmp(g_upload_buf + pitch, rgba_pair, sizeof rgba_pair) == 0);
+    const u32 guest_end = BAKUGAN_SCENE_COLOR_OFFSET + BAKUGAN_SCENE_WIDTH * BAKUGAN_SCENE_HEIGHT * 4;
+    CHECK(off_rt_containing(guest_end - 1) == scene);
+    CHECK(off_rt_containing(guest_end) == -1);
+    s_d3d.draw_count = 2;
+    s_d3d.draws[1] = s_d3d.draws[0];
+    s_d3d.draws[1].rt_off = 0;
+    check_scene_scale_layout();
+    CHECK(s_scene_scale == 100);
+
+    s_render_scale = 300;
+    s_d3d.draw_count = 4;
+    s_d3d.draws[1] = (D3D12DrawRecord){.is_vp = 1, .rt_off = 0x02100000u, .rt_w = 640, .rt_h = 360};
+    s_d3d.draws[2] = (D3D12DrawRecord){.is_vp = 1, .rt_off = 0x019e0000u, .rt_w = 1280, .rt_h = 720};
+    s_d3d.draws[3] = (D3D12DrawRecord){.is_vp = 1, .rt_off = 0x024f0000u, .rt_w = 512, .rt_h = 512};
+    off_rt_prepass();
+    const OffRT* scene_3x = &s_d3d.off_rt[scene];
+    CHECK(scene_3x->w == 3360 && scene_3x->h == 1752);
+    const u8 rgba_triple[] = {1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4};
+    const u32 pitch_3x = (3360 * 4 + 255) & ~255u;
+    for (u32 y = 0; y < 3; ++y)
+        CHECK(memcmp(g_upload_buf + y * pitch_3x, rgba_triple, sizeof rgba_triple) == 0);
+    CHECK(off_rt_containing(guest_end - 1) == scene && off_rt_containing(guest_end) == -1);
+    const int half = off_rt_find(0x02100000u), full = off_rt_find(0x019e0000u), square = off_rt_find(0x024f0000u);
+    CHECK(half >= 0 && s_d3d.off_rt[half].w == 1920 && s_d3d.off_rt[half].h == 1080);
+    CHECK(full >= 0 && s_d3d.off_rt[full].w == 3840 && s_d3d.off_rt[full].h == 2160);
+    CHECK(square >= 0 && s_d3d.off_rt[square].w == 1536 && s_d3d.off_rt[square].h == 1536);
+
+
+    s_render_scale = 150;
+    s_d3d.draws[3].rt_fmt = 0x0B;
+    off_rt_prepass();
+    CHECK(scene_3x->w == 1680 && scene_3x->h == 876);
+    CHECK(s_d3d.off_rt[full].w == 1920 && s_d3d.off_rt[full].h == 1080);
+    CHECK(s_d3d.off_rt[square].w == 512 && s_d3d.off_rt[square].h == 512);
+    CHECK(off_rt_containing(guest_end - 1) == scene && off_rt_containing(guest_end) == -1);
+
+    puts("PASS: offscreen RT pinning, guest alias identity, scene SSAA and 4K post-processing targets");
     return 0;
 }

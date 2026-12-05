@@ -9,7 +9,7 @@ def main():
     documents = ["README.md", "README.es.md", "CONTRIBUTING.md",
                  "bakugan-recomp/README.md", "docs/PROJECT_GUIDE.md",
                  "docs/HUD_START_BUG.md", "docs/DEFECTOS_Y_INSTALADOR.md",
-                 "docs/RELEASE_1.5.2.md",
+                 "docs/RELEASE_1.5.2.md", "docs/RELEASE_1.5.3.md", "docs/LAUNCHER.md",
                  "docs/RELEASE_1.5.1.1.md", "docs/RELEASE_1.5.1.md"]
     failures = []
     for name in documents:

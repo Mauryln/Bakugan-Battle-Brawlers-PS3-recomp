@@ -41,7 +41,7 @@ The game is **fully playable from start to finish**: story mode, tutorials, batt
 
 ## What's New and Fixes (v1.5.2)
 
-[v1.5.2 release notes](docs/RELEASE_1.5.2.md) · [v1.5.1](docs/RELEASE_1.5.1.md) · [v1.5.1.1 hotfix](docs/RELEASE_1.5.1.1.md) · [v1.4.0](docs/RELEASE_1.4.0.md) · [v1.3.6](docs/RELEASE_1.3.6.md) · [v1.3.5](docs/RELEASE_1.3.5.md) · [v1.3.0](docs/RELEASE_1.3.0.md)
+[1.5.3 changes](docs/RELEASE_1.5.3.md) · [v1.5.2 release notes](docs/RELEASE_1.5.2.md) · [v1.5.1](docs/RELEASE_1.5.1.md) · [v1.5.1.1 hotfix](docs/RELEASE_1.5.1.1.md) · [v1.4.0](docs/RELEASE_1.4.0.md) · [v1.3.6](docs/RELEASE_1.3.6.md) · [v1.3.5](docs/RELEASE_1.3.5.md) · [v1.3.0](docs/RELEASE_1.3.0.md)
 
 #### v1.5.2
 
@@ -84,7 +84,7 @@ This is not a key-to-button remap. The port reuses the game's own Wii pointer pa
 | `1` / `2` / `3` | L1 (previous) / R1 (next) / L2 |
 | Mouse wheel | L3 |
 
-The editable map still works with **PcControls** off. See [PC controls and cursor behavior](docs/PC_CONTROLS.md).
+See [PC controls and cursor behavior](docs/PC_CONTROLS.md).
 
 ### Restored Bakugan in the shop
 
@@ -275,33 +275,9 @@ You must provide your own legally dumped disc image as an **ISO file (`.iso`)** 
 
 The input bridge supports up to **7 simultaneous ports** across Keyboard, Mouse, and Gamepads (DualShock 4, DualSense, Nintendo Switch Pro, Xbox/XInput, and generic SDL3 controllers). The editable map can be reassigned in **`BakuganLauncher.exe`**; the native PC layout uses the fixed bindings listed in [Native keyboard and mouse](#native-keyboard-and-mouse).
 
-### Keyboard and Mouse Layouts
+### Keyboard and Mouse
 
-- **Editable map** (`PcControls=0`, default): every binding can be reassigned in `BakuganLauncher.exe` → **Controls**. The defaults are below.
-- **Native PC layout** (`PcControls=1`, enable **Use keyboard and mouse as a controller**): adds the J1 pointer, mouse steering and fixed battle bindings, described in [Native keyboard and mouse](#native-keyboard-and-mouse).
-- **System shortcuts**: `F11` and `F12` work in both layouts; `Alt+F4` closes the game.
-
-#### Editable map defaults
-
-| PS3 Action / Function | Default Key / Input | Game Function |
-| :--- | :--- | :--- |
-| **Cross (✕)** | `X` *(or Left Mouse Click)* | Confirm / Jump / Action |
-| **Circle (○)** | `C` | Cancel / Back |
-| **Square (□)** | `Z` | Attack / Ability card |
-| **Triangle (△)** | `T` | Special / Gate card |
-| **D-Pad & Left Stick** | Arrow Keys (`↑`, `↓`, `←`, `→`) | Menu Navigation / Character Movement / Aiming |
-| **Right Stick** | `I` (up), `J` (left), `K` (down), `L` (right) | Camera / Sixaxis Tilt |
-| **Sixaxis Throw / Impulse** | `F` | Sixaxis Throw Impulse |
-| **Start** | `P` | Pause / Options Menu |
-| **Select** | `Tab` | Status / Map / Details |
-| **L1 / R1** | `1` / `2` | Switch cards / Camera zoom |
-| **L2 / R2** | `Q` / `E` | Secondary actions / Card preview |
-| **L3 / R3** | `3` / `R` | Stick click actions |
-| **Sixaxis Steering** | **Mouse Motion** / Right Stick / Physical Gyro | Steer Bakugan ball in battle arenas |
-| **Display Toggle** | `F11` | Instant Windowed ↔ Borderless toggle |
-| **Diagnostics Overlay** | `F12` | Toggle real-time FPS / frame-time / config overlay |
-
-> `Esc` is not a game binding in the editable map. In the native PC layout it acts as Circle (Back); in the launcher it opens the exit confirmation.
+Turn on **Use keyboard and mouse as a controller** to use keyboard and mouse in the game and the save picker. With the option off, gameplay uses physical controllers. F11, F12 and Alt+F4 remain available.
 
 ### Sixaxis Motion Implementation
 

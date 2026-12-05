@@ -1,20 +1,11 @@
-#define A_GPU 1
-#define A_HLSL 1
 #define SMAA_EDGE_THRESHOLD 0.10
 #ifndef SMAA_LEGACY
 #define SMAA_LEGACY 0
 #endif
-#include "ffx_a.h"
-#define FSR_EASU_F 1
-#define FSR_RCAS_F 1
-
 Texture2D<float4> input_color : register(t0);
 Texture2D<float4> aux_texture : register(t1);
 SamplerState clamp_sampler : register(s0);
-SamplerState point_sampler : register(s1);
 cbuffer FsrConstants : register(b0) {
-    uint4 easu0, easu1, easu2, easu3;
-    uint4 rcas;
     uint4 viewport_sizes; // xy = fitted output, zw = input
     uint4 viewport_origin;
     uint4 grading;        // x=saturation y=contrast z=gamma w=enable
@@ -36,15 +27,6 @@ float3 apply_dither(float3 c, float2 p) {
     float n = frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
     return saturate(c + (n - 0.5) / 255.0);
 }
-
-AF4 FsrEasuRF(AF2 p) { return input_color.GatherRed(clamp_sampler, p); }
-AF4 FsrEasuGF(AF2 p) { return input_color.GatherGreen(clamp_sampler, p); }
-AF4 FsrEasuBF(AF2 p) { return input_color.GatherBlue(clamp_sampler, p); }
-AF4 FsrRcasLoadF(ASU2 p) {
-    return input_color.Load(int3(clamp(p, int2(0, 0), int2(viewport_sizes.xy) - 1), 0));
-}
-void FsrRcasInputF(inout AF1 r, inout AF1 g, inout AF1 b) {}
-#include "ffx_fsr1.h"
 
 float3 smaa_load(int2 p, int2 sz) {
     int2 c = clamp(p, int2(0, 0), sz - 1);
@@ -197,14 +179,4 @@ float4 smaa_blend_main(float4 p : SV_Position) : SV_Target {
 float4 copy_main(float4 p : SV_Position) : SV_Target {
     float2 uv = (p.xy - viewport_origin.xy) / float2(viewport_sizes.xy);
     return float4(apply_dither(apply_grade(input_color.SampleLevel(clamp_sampler, uv, 0).rgb), p.xy), 1.0);
-}
-float4 easu_main(float4 p : SV_Position) : SV_Target {
-    float3 color;
-    FsrEasuF(color, uint2(p.xy), easu0, easu1, easu2, easu3);
-    return float4(color, 1);
-}
-float4 rcas_main(float4 p : SV_Position) : SV_Target {
-    float3 color;
-    FsrRcasF(color.r, color.g, color.b, uint2(p.xy - viewport_origin.xy), rcas);
-    return float4(apply_dither(apply_grade(saturate(color)), p.xy), 1);
 }

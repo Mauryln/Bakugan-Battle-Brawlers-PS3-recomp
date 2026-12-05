@@ -128,7 +128,7 @@ internal static class InstallerUpgradeTest
               "Xbox button prompt atlas missing.");
         Check(File.Exists(Path.Combine(folderInstall, "assets", "button_prompts", "nintendo", "a748b20fa470925a.png")),
               "Nintendo button prompt atlas missing.");
-        Check(File.Exists(Path.Combine(folderInstall, "shaders", "fsr1", "present.hlsl")), "FSR1 shader missing.");
+        Check(File.Exists(Path.Combine(folderInstall, "shaders", "present.hlsl")), "Presentation shader missing.");
         Check(File.ReadAllText(Path.Combine(folderInstall, "game", "PS3_DISC.SFB")) == "disc descriptor from folder",
               "PS3_DISC.SFB was not copied from dump root.");
         Check(File.ReadAllBytes(Path.Combine(folderInstall, "game", "PS3_GAME", "USRDIR", "EBOOT.elf")).SequenceEqual(elf),

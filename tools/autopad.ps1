@@ -183,9 +183,8 @@ function Set-RunEnvironment([pscustomobject]$route, [string]$run) {
     $env:PS3_GAMEDATA_ROOT = Join-Path $run 'gamedata'
     $env:PS3_VERBOSE = '0'   # obligatorio al redirigir: si no, el guest se queda sin CPU
     $env:PS3_INTERNAL = '720'
+    $env:PS3_RENDER_RESOLUTION = '720p'
     $env:PS3_OUTPUT = '1080p'
-    $env:PS3_FSR = 'auto'
-    $env:PS3_FSR_SHARPNESS = '0.60'
     $env:PS3_FPS_CAP = '30'
     $env:PS3_WINDOW_MODE = 'windowed'
     $env:PS3_WINDOW_MONITOR = 'primary'

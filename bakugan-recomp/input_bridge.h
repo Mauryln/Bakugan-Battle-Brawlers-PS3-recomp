@@ -11,6 +11,7 @@ int bakugan_input_button_prompt_style();
 void bakugan_input_update_battle_prompt_port(int port);
 void bakugan_input_update_duel_prompt_ports(int left, int right);
 void bakugan_input_update_pause_prompts();
+bool bakugan_input_pc_controls_enabled();
 int bakugan_input_pc_mouse_port();
 bool bakugan_input_pc_mouse_enabled();
 void bakugan_input_observe_title_screen(bool interactive);

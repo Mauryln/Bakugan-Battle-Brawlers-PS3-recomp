@@ -8,6 +8,7 @@
 #include <cstring>
 #include <cmath>
 using u32 = uint32_t;
+#include "rsx_d3d12_backend.h"
 #include "depth_pool.inc"
 
 static void require(bool ok, const char* message)
@@ -27,10 +28,10 @@ int main()
         IID_ID3D12DescriptorHeap, (void**)&heap)), "create depth view heap");
     s_depth_pool.device = device; s_depth_pool.dsv_heap = heap;
     s_depth_pool.dsv_increment = device->lpVtbl->GetDescriptorHandleIncrementSize(device, hd.Type);
-    int a = depth_pool_get(0xF100000, 16, 16), b = depth_pool_get(0xE460000, 16, 16);
-    int resized = depth_pool_get(0xF100000, 8, 8);
+    int a = depth_pool_get(0xF100000, 16, 16, 100), b = depth_pool_get(0xE460000, 16, 16, 100);
+    int resized = depth_pool_get(0xF100000, 8, 8, 100);
     require(a >= 0 && b >= 0 && a != b && resized != a, "surface address and extent identify native resources");
-    require(depth_pool_get(0xF100000, 16, 16) == a, "same surface keeps its resource");
+    require(depth_pool_get(0xF100000, 16, 16, 100) == a, "same surface keeps its resource");
     ID3D12CommandQueue* queue = nullptr; D3D12_COMMAND_QUEUE_DESC qd = {};
     require(SUCCEEDED(device->lpVtbl->CreateCommandQueue(device, &qd, IID_ID3D12CommandQueue, (void**)&queue)), "create queue");
     ID3D12CommandAllocator* allocator = nullptr;
@@ -93,11 +94,17 @@ int main()
         }
         readback[i]->lpVtbl->Unmap(readback[i], 0, nullptr); readback[i]->lpVtbl->Release(readback[i]);
     }
+    require(depth_pool_get(0xF100000, 8, 8, 150) == resized, "scaling preserves guest depth identity");
+    auto* scaled = s_depth_pool.surfaces[resized].resource;
+    D3D12_RESOURCE_DESC scaled_desc;
+    scaled->lpVtbl->GetDesc(scaled, &scaled_desc);
+    require(scaled_desc.Width == 12 && scaled_desc.Height == 12, "1080p scales the physical depth extent by 150%");
+    require(depth_pool_find(0xF100000, 8, 8) == resized, "sampling uses the guest extent as the key");
     for (u32 i = 3; i < MAX_DEPTH_SURFACES; ++i)
-        require(depth_pool_get(0x100000 + i * 0x10000, 16, 16) >= 0, "fill independent depth pool");
-    require(depth_pool_get(0x9990000, 16, 16) == -1, "never evict a surface pinned by this frame");
+        require(depth_pool_get(0x100000 + i * 0x10000, 16, 16, 100) >= 0, "fill independent depth pool");
+    require(depth_pool_get(0x9990000, 16, 16, 100) == -1, "never evict a surface pinned by this frame");
     s_depth_pool.surfaces[b].used = 0;
-    require(depth_pool_get(0x9990000, 16, 16) == b, "reuse only a retired surface");
+    require(depth_pool_get(0x9990000, 16, 16, 100) == b, "reuse only a retired surface");
     require(depth_pool_find(0xF100000, 16, 16) == a, "eviction retains active shadow map");
     CloseHandle(event); fence->lpVtbl->Release(fence); commands->lpVtbl->Release(commands);
     allocator->lpVtbl->Release(allocator); queue->lpVtbl->Release(queue);

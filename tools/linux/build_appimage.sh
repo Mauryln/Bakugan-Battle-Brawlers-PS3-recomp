@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-VERSION="1.5.2"
+VERSION="1.5.3"
 PAYLOAD_ARG=""
 ZIP_ARG=""
 OUTPUT_ARG=""
@@ -21,7 +21,7 @@ Uso:
 Opciones:
   --payload <dir>        Carpeta payload ya armada
   --zip <ruta.zip>       ZIP de release Windows v1.4.0 con payload/
-  --version <ver>        Versión del paquete (por defecto: 1.5.2)
+  --version <ver>        Versión del paquete (por defecto: 1.5.3)
   --output <ruta>        Ruta final del .AppImage
   --appimagetool <ruta>  Ruta a appimagetool
   --no-local-keys        No incluir keys/key_vault.json aunque exista keys/key_vault.cs
@@ -133,7 +133,7 @@ REQUIRED_FILES=(
     "assets/launcher/Control.png"
     "assets/button_prompts/xbox/a748b20fa470925a.png"
     "assets/button_prompts/nintendo/a748b20fa470925a.png"
-    "shaders/fsr1/present.hlsl"
+    "shaders/present.hlsl"
 )
 
 for rel in "${REQUIRED_FILES[@]}"; do

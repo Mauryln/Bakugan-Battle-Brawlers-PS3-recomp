@@ -51,11 +51,10 @@ int main() {
     auto path = std::filesystem::temp_directory_path() / L"bakugan-player-test-\u00f1.ini";
     std::filesystem::remove(path);
     c.language = L"es";
-    c.output = L"1440p";
+    c.render_resolution = L"1440p";
     c.display_mode = L"fullscreen";
     c.aa_mode = L"off";
     c.frame_gen = L"fsr3";
-    c.sharpness = 1.2f;
     c.aniso = 4;
     c.deadzone = 0.22f;
     c.keyboard[CROSS] = {BindingKind::Key, 'B'};
@@ -75,8 +74,8 @@ int main() {
     CHECK(load(loaded, path.wstring(), &error));
     CHECK(!loaded.pc_controls);
     CHECK(GetPrivateProfileStringW(L"Input", L"VibrationStrength", L"", fps, 16, path.c_str()) == 0);
-    CHECK(loaded.language == c.language && loaded.output == c.output);
-    CHECK(loaded.aa_mode == L"off" && std::abs(loaded.sharpness - 1.2f) < 0.001f && loaded.aniso == 4);
+    CHECK(loaded.language == c.language && loaded.render_resolution == c.render_resolution);
+    CHECK(loaded.aa_mode == L"off" && loaded.aniso == 4);
     CHECK(loaded.frame_gen == L"fsr3");
     CHECK(loaded.display_mode == L"fullscreen");
     CHECK(WritePrivateProfileStringW(L"Graphics", L"Window", L"windowed", path.c_str()));
@@ -96,12 +95,11 @@ int main() {
     CHECK(gamepad_bindings(loaded, GamepadProfile::Nintendo)[CROSS] == south);
     CHECK(gamepad_bindings(loaded, GamepadProfile::Generic)[CROSS] == south);
     CHECK(loaded.device_guid == c.device_guid && loaded.device_serial == c.device_serial);
-    CHECK(WritePrivateProfileStringW(L"Graphics", L"Sharpness", L"nan", path.c_str()));
-    CHECK(WritePrivateProfileStringW(L"Graphics", L"Output", L"nonsense", path.c_str()));
+    CHECK(WritePrivateProfileStringW(L"Graphics", L"RenderResolution", L"nonsense", path.c_str()));
     CHECK(WritePrivateProfileStringW(L"Graphics", L"AAMode", L"invalid", path.c_str()));
     CHECK(WritePrivateProfileStringW(L"Keyboard", L"14", L"key:9999", path.c_str()));
     CHECK(load(loaded, path.wstring(), &error));
-    CHECK(loaded.sharpness == 0.6f && loaded.output == L"720p" && loaded.aa_mode == L"smaa");
+    CHECK(loaded.render_resolution == L"1080p" && loaded.aa_mode == L"smaa");
     CHECK(loaded.frame_gen == L"off");
     CHECK(loaded.keyboard[CROSS].code == 'X');
 
@@ -125,8 +123,8 @@ int main() {
         CHECK(migrated.keymap_version == KEYMAP_VERSION);
         CHECK(GetPrivateProfileIntW(L"Keyboard", L"keymap_version", 0, upgrade_path.c_str()) == KEYMAP_VERSION);
         CHECK(migrated.keyboard == clean.keyboard);
-        CHECK(migrated.language == clean.language && migrated.output == clean.output &&
-              migrated.display_mode == clean.display_mode && migrated.fsr == clean.fsr &&
+        CHECK(migrated.language == clean.language && migrated.render_resolution == clean.render_resolution &&
+              migrated.display_mode == clean.display_mode &&
               migrated.hd_textures == clean.hd_textures);
         CHECK(!migrated.pc_controls && migrated.deadzone == clean.deadzone &&
               migrated.button_prompts == clean.button_prompts && !migrated.legacy_gamepad);
@@ -140,14 +138,14 @@ int main() {
     // A later launch must keep user changes, including a future compatible version number.
     for (const wchar_t *marker : {L"3", L"4"}) {
         CHECK(WritePrivateProfileStringW(L"Keyboard", L"keymap_version", marker, upgrade_path.c_str()));
-        CHECK(WritePrivateProfileStringW(L"Graphics", L"Output", L"1440p", upgrade_path.c_str()));
+        CHECK(WritePrivateProfileStringW(L"Graphics", L"RenderResolution", L"1440p", upgrade_path.c_str()));
         CHECK(WritePrivateProfileStringW(L"Keyboard", L"14", L"key:66", upgrade_path.c_str()));
         CHECK(WritePrivateProfileStringW(L"Gamepad.Nintendo", L"14", L"button:3", upgrade_path.c_str()));
         CHECK(WritePrivateProfileStringW(L"User", L"Extra", L"keep", upgrade_path.c_str()));
         Config customized;
         CHECK(load(customized, upgrade_path.wstring(), &error));
         CHECK(customized.keymap_version == wcstol(marker, nullptr, 10));
-        CHECK(customized.output == L"1440p" && customized.keyboard[CROSS].code == 'B');
+        CHECK(customized.render_resolution == L"1440p" && customized.keyboard[CROSS].code == 'B');
         CHECK(gamepad_bindings(customized, GamepadProfile::Nintendo)[CROSS].code == SDL_GAMEPAD_BUTTON_NORTH);
         CHECK(gamepad_bindings(customized, GamepadProfile::Xbox)[CROSS] == south);
         wchar_t value[16];
@@ -156,17 +154,16 @@ int main() {
     }
     std::filesystem::remove(upgrade_path);
 
-    // Aliases for aa_mode, fsr_sharpness, and anisotropic in player.ini
+    // Aliases for aa_mode and anisotropic in player.ini
     auto alias_path = std::filesystem::temp_directory_path() / L"bakugan-gfx-alias-test.ini";
     std::filesystem::remove(alias_path);
     CHECK(WritePrivateProfileStringW(L"Player", L"Version", L"1", alias_path.c_str()));
     CHECK(WritePrivateProfileStringW(L"Keyboard", L"keymap_version", L"3", alias_path.c_str()));
     CHECK(WritePrivateProfileStringW(L"Graphics", L"aa_mode", L"off", alias_path.c_str()));
-    CHECK(WritePrivateProfileStringW(L"Graphics", L"fsr_sharpness", L"high", alias_path.c_str()));
     CHECK(WritePrivateProfileStringW(L"Graphics", L"anisotropic", L"off", alias_path.c_str()));
     Config alias_cfg;
     CHECK(load(alias_cfg, alias_path.wstring(), &error));
-    CHECK(alias_cfg.aa_mode == L"off" && std::abs(alias_cfg.sharpness - 0.25f) < 0.001f && alias_cfg.aniso == 1);
+    CHECK(alias_cfg.aa_mode == L"off" && alias_cfg.aniso == 1);
     std::filesystem::remove(alias_path);
     CHECK(WritePrivateProfileStringW(L"Player", L"Version", L"999", path.c_str()));
     CHECK(!load(loaded, path.wstring(), &error));
@@ -183,7 +180,7 @@ int main() {
     wchar_t env[128];
     CHECK(!GetEnvironmentVariableW(L"PAD_AUTOPRESS", env, 128));
     CHECK(!GetEnvironmentVariableW(L"PS3_LANG", env, 128));
-    CHECK(GetEnvironmentVariableW(L"PS3_OUTPUT", env, 128) && std::wstring(env) == L"1440p");
+    CHECK(GetEnvironmentVariableW(L"PS3_RENDER_RESOLUTION", env, 128) && std::wstring(env) == L"1440p");
     CHECK(GetEnvironmentVariableW(L"PS3_AA", env, 128) && std::wstring(env) == L"off");
     CHECK(GetEnvironmentVariableW(L"PS3_ANISO", env, 128) && std::wstring(env) == L"4");
     CHECK(GetEnvironmentVariableW(L"PS3_FRAME_GEN", env, 128) && std::wstring(env) == L"fsr3");
@@ -1548,14 +1545,16 @@ int main() {
         check_auto(5, -1, 4);
 
         const PortAssignment unplugged = assign_player_ports(InputMode::Auto, 0, false);
-        CHECK(unplugged.gamepad_count == 0 && unplugged.keyboard_port == 0 && unplugged.count == 1);
+        CHECK(unplugged.gamepad_count == 0 && unplugged.keyboard_port == -1 && unplugged.count == 0);
         for (int pads = 1; pads <= kMaxPlayerPorts; ++pads) {
             const PortAssignment a = assign_player_ports(InputMode::Auto, pads, false);
             CHECK(a.gamepad_count == pads && a.keyboard_port == -1 && a.count == pads);
         }
 
-        const PortAssignment kb_only = assign_player_ports(InputMode::KeyboardMouse, 2, false);
+        const PortAssignment kb_only = assign_player_ports(InputMode::KeyboardMouse, 2, true);
         CHECK(kb_only.gamepad_count == 0 && kb_only.keyboard_port == 0 && kb_only.count == 1);
+        const PortAssignment kb_disabled = assign_player_ports(InputMode::KeyboardMouse, 2, false);
+        CHECK(kb_disabled.gamepad_count == 2 && kb_disabled.keyboard_port == -1 && kb_disabled.count == 2);
 
         const PortAssignment gp_only0 = assign_player_ports(InputMode::Gamepad, 0, false);
         CHECK(gp_only0.gamepad_count == 0 && gp_only0.keyboard_port == -1 && gp_only0.count == 0);
@@ -1574,7 +1573,7 @@ int main() {
             CHECK(a.keyboard_port == expected_kb);
             CHECK(should_show_os_cursor(expected_kb >= 0, true, false, nullptr) == (expected_kb < 0));
             const PortAssignment disabled = assign_player_ports(InputMode::Auto, n, false);
-            CHECK(disabled.keyboard_port == (n == 0 ? 0 : -1));
+            CHECK(disabled.keyboard_port == -1);
         }
     }
 
@@ -1587,7 +1586,7 @@ int main() {
         const std::wstring resolved = config_path();
         CHECK(resolved == (rl_dir / L"player.ini").wstring());
         Config rl_cfg = defaults();
-        rl_cfg.output = L"1440p";
+        rl_cfg.render_resolution = L"1440p";
         std::wstring rl_err;
         CHECK(save(rl_cfg, resolved, &rl_err));
         std::ifstream f(std::filesystem::path(resolved), std::ios::binary);
@@ -1600,7 +1599,7 @@ int main() {
             f.close();
         }
         Config rl_loaded;
-        CHECK(load(rl_loaded, resolved, &rl_err) && rl_loaded.output == L"1440p");
+        CHECK(load(rl_loaded, resolved, &rl_err) && rl_loaded.render_resolution == L"1440p");
         SetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", nullptr);
         std::filesystem::remove_all(rl_dir);
     }

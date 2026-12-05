@@ -78,7 +78,8 @@ def dilate(rgb: np.ndarray, alpha: np.ndarray, iters: int = DILATE_ITERS) -> np.
     return out
 
 
-def scale_image(src: Path, dst: Path, factor: int, use_ai: np.ndarray | None = None) -> None:
+def scale_image(src: Path, dst: Path, factor: int, use_ai: np.ndarray | None = None,
+                rgb_only: bool = False) -> None:
     im = Image.open(src).convert("RGBA")
     rgba = np.asarray(im, dtype=np.float32)
     alpha = rgba[..., 3]
@@ -86,8 +87,9 @@ def scale_image(src: Path, dst: Path, factor: int, use_ai: np.ndarray | None = N
     rgb = dilate(rgba[..., :3], alpha)
     size = (im.width * factor, im.height * factor)
     if factor == 1:
-        out = Image.fromarray(rgb.astype(np.uint8), "RGB").convert("RGBA")
-        out.putalpha(Image.fromarray(alpha.astype(np.uint8), "L"))
+        out = Image.fromarray(rgb.astype(np.uint8), "RGB")
+        if not rgb_only:
+            out.putalpha(Image.fromarray(alpha.astype(np.uint8), "L"))
     else:
         base = Image.fromarray(rgb.astype(np.uint8), "RGB")
         if use_ai is not None:
@@ -146,7 +148,7 @@ def main() -> int:
             scale_image(src, two_x / src.name, 2)
         else:
             ai_rows.append((r, m, src))
-            scale_image(src, ai_in / src.name, 1)  # dilated RGB, upscaled below
+            scale_image(src, ai_in / src.name, 1, rgb_only=True)
 
     if ai_rows:
         cmd = [str(rg), "-i", str(ai_in), "-o", str(ai_out), "-n", "realesr-animevideov3",
