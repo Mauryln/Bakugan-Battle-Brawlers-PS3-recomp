@@ -31,6 +31,7 @@ Desde la raíz del repositorio, con una build Release ya configurada:
 
 Se necesita clang-cl, el SDK de Windows, el toolkit y los lifts generados desde
 el dump propio. `cl` no admite las extensiones que requiere el port.
+Ver la guía paso a paso en [docs/BUILD_FROM_SOURCE.md](../docs/BUILD_FROM_SOURCE.md).
 Los antiguos `tools/build.py` y `tools/pipeline.py` ya no existen.
 
 ### Variante NTSC-U (`BLUS30356`)
