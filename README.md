@@ -2,15 +2,15 @@
 
 A static recompilation of the PlayStation 3 game. It runs natively on **Windows x64** with Direct3D 12 and on **Linux** via the AppImage and Proton.
 
-Use your own PS3 disc dump. v1.5.2 supports **PAL (`BLES00758`)** and **NTSC-U (`BLUS30356`)** as an ISO or an extracted `PS3_GAME` folder.
+Use your own PS3 disc dump. v1.5.2.5 supports **PAL (`BLES00758`)** and **NTSC-U (`BLUS30356`)** as an ISO or an extracted `PS3_GAME` folder.
 
-[Download v1.5.2](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.2) · [RecompLauncher](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp) · [Versión en español](README.es.md)
+[Download v1.5.2.5](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.2.5) · [RecompLauncher](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp) · [Versión en español](README.es.md)
 
 [![Verified developer on RecompStore](https://recompstore.com/assets/press/verified-dark.svg)](https://recompstore.com/dev/mauryln)
 
 [![Get it on RecompLauncher](https://recomplauncher.com/assets/press/launcher/badge-dark.svg)](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp)
 
-[What's New](docs/RELEASE_1.5.2.md) · [System Requirements](README.md#system-requirements) · [Installation Guide](README.md#how-to-install-and-play) · [Controls & Sixaxis](README.md#controls-and-sixaxis) · [Credits](README.md#credits-and-acknowledgments)
+[What's New](docs/RELEASE_1.5.2.5.md) · [System Requirements](README.md#system-requirements) · [Installation Guide](README.md#how-to-install-and-play) · [Controls & Sixaxis](README.md#controls-and-sixaxis) · [Credits](README.md#credits-and-acknowledgments)
 
 ---
 
@@ -39,9 +39,15 @@ The game is **fully playable from start to finish**: story mode, tutorials, batt
 
 ---
 
-## What's New and Fixes (v1.5.2)
+## What's New and Fixes (v1.5.2.5)
 
-[1.5.3 changes](docs/RELEASE_1.5.3.md) · [v1.5.2 release notes](docs/RELEASE_1.5.2.md) · [v1.5.1](docs/RELEASE_1.5.1.md) · [v1.5.1.1 hotfix](docs/RELEASE_1.5.1.1.md) · [v1.4.0](docs/RELEASE_1.4.0.md) · [v1.3.6](docs/RELEASE_1.3.6.md) · [v1.3.5](docs/RELEASE_1.3.5.md) · [v1.3.0](docs/RELEASE_1.3.0.md)
+[v1.5.2.5 notes](docs/RELEASE_1.5.2.5.md) · [v1.5.2](docs/RELEASE_1.5.2.md) · [v1.5.1](docs/RELEASE_1.5.1.md) · [v1.5.1.1 hotfix](docs/RELEASE_1.5.1.1.md) · [v1.4.0](docs/RELEASE_1.4.0.md) · [v1.3.6](docs/RELEASE_1.3.6.md) · [v1.3.5](docs/RELEASE_1.3.5.md) · [v1.3.0](docs/RELEASE_1.3.0.md)
+
+#### v1.5.2.5
+
+- **Native internal resolution (720p / 1080p / 1440p / 4K).** Replaces FSR 1.0 upscaling with true internal D3D12 raster scaling (defaults to 1080p), with AMD FSR 3.1 Frame Generation (up to 60 FPS) unlocked across all resolutions and SMAA applied only to the 3D scene before HUD/text.
+- **HD Texture Pack 2.0 (optional).** Rebuilt for 4K internal rendering: 76 BC7 DDS textures covering all main bitmap fonts, character portraits, menus, HUD frames and 2D backgrounds at 4K.
+- **Display, audio & launcher fixes.** Fullscreen fits 16:9 cleanly without HDMI stretching, WASAPI automatically follows Windows audio output changes/unplugs, graphics filters (`Vivid`/`Anime`, LOD bias, anisotropy) apply reliably, and the launcher scales cleanly on 4K high-DPI displays.
 
 #### v1.5.2
 
@@ -120,23 +126,6 @@ They keep their models, animations and audio; the element variants reuse the spe
 
 </details>
 
-### Dynamic button prompts
-
-With **Button icons → Auto**, every prompt uses the device of the player who receives it. In the capture, P1 plays with a PlayStation pad and P2 with a Nintendo pad in the same timing duel. In menus the style follows J1. Plugging or unplugging a pad updates the prompts without restarting, and the manual styles cover PlayStation, Xbox, Nintendo and keyboard and mouse. Gate Cards, Ability Cards, the ready screen and local timing duels show each participant's icons, while the shared hint bar lists both devices in portrait order.
-
-![PlayStation prompts for P1 and Nintendo prompts for P2 in a timing duel](docs/images/v1.5.1/prompts-battle-timing.webp)
-
-*Each side of a timing duel uses its own controller: PlayStation for P1, Nintendo for P2.*
-
-<details>
-<summary>More prompt examples</summary>
-
-| PlayStation and Nintendo prompts on a Gate Card | Ability Card and Battle Mode prompts | Ready screen with a prompt for each player |
-| --- | --- | --- |
-| ![PlayStation and Nintendo prompts on a Gate Card](docs/images/v1.5.1/prompts-gate-card.webp) | ![Ability Card and Battle Mode prompts](docs/images/v1.5.1/prompts-battle-cards.webp) | ![Ready screen with a prompt for each player](docs/images/v1.5.1/prompts-battle-ready.webp) |
-
-</details>
-
 ### DirectX 12 performance in four-player battles
 
 Measured with the 4P battle bench (`diagnostics/battle4p-bench`, same recorded route, Release build):
@@ -165,33 +154,19 @@ Measured with the 4P battle bench (`diagnostics/battle4p-bench`, same recorded r
 - **Installer hardening.** The uninstaller rejects install paths and children that resolve through reparse points or junctions before deleting anything.
 - **Documentation.** Both READMEs include 17 WebP screenshots of the restored shop and the dynamic prompts.
 
-### VirusTotal verification for v1.5.2
+### VirusTotal verification for v1.5.2.5
 
-All seven artifacts report 0/73 detections on VirusTotal.
-
-| File | SHA-256 | VirusTotal |
-| --- | --- | --- |
-| `BakuganRecomp.exe` | `ce231873d7544270bc9bb9f0a3ab3938c59efddd12fb2c79f81926d281135565` | [0/73](https://www.virustotal.com/gui/file/ce231873d7544270bc9bb9f0a3ab3938c59efddd12fb2c79f81926d281135565) |
-| `BakuganRecomp-US.exe` | `0c56db8b7136fa0b1bfcc3653fa30a8b89ab7b30aad41e14ad87cb5c09e2f04b` | [0/73](https://www.virustotal.com/gui/file/0c56db8b7136fa0b1bfcc3653fa30a8b89ab7b30aad41e14ad87cb5c09e2f04b) |
-| `BakuganLauncher.exe` | `79fc9e826bdec86c1e98439f79dc59aa521c9a0092fa7225a9658b19d9d26fe3` | [0/73](https://www.virustotal.com/gui/file/79fc9e826bdec86c1e98439f79dc59aa521c9a0092fa7225a9658b19d9d26fe3) |
-| `BakuganSetup.exe` | `ada4e75f92e2e7d196f55d3d4e6164549ee068b812ebed6a44b9f49b95cdec6a` | [0/73](https://www.virustotal.com/gui/file/ada4e75f92e2e7d196f55d3d4e6164549ee068b812ebed6a44b9f49b95cdec6a) |
-| `Uninstall.exe` | `24143035883ddce08530f3cc2751339d95e0501ff242c162ee49e7e4b7d343a9` | [0/73](https://www.virustotal.com/gui/file/24143035883ddce08530f3cc2751339d95e0501ff242c162ee49e7e4b7d343a9) |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip` | `cf42167e9a7b559428a7a656ff24be6dab44be7997db7f16afee29355282b1d8` | [0/73](https://www.virustotal.com/gui/file/cf42167e9a7b559428a7a656ff24be6dab44be7997db7f16afee29355282b1d8) |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage` | `44418e1cef5d514be3815679ffc5409e63c6b9f7540fd6cdbaed34cdfa3b2b71` | [0/73](https://www.virustotal.com/gui/file/44418e1cef5d514be3815679ffc5409e63c6b9f7540fd6cdbaed34cdfa3b2b71) |
-
-### VirusTotal verification for v1.5.1.1
-
-The v1.5.1.1 artifacts reported zero detections.
+All seven artifacts returned **0 detections** on VirusTotal.
 
 | File | SHA-256 | VirusTotal |
 | --- | --- | --- |
-| `BakuganRecomp.exe` | `0b8d381733cf2acb6220bf7123e90453ddf65f244d7a7e5d6d3f8ff80be0889e` | [0/68](https://www.virustotal.com/gui/file/0b8d381733cf2acb6220bf7123e90453ddf65f244d7a7e5d6d3f8ff80be0889e) |
-| `BakuganLauncher.exe` | `5ed37776a723ef8710d6e885f2c3caadff251f90edd130a6757d9be6be085611` | [0/69](https://www.virustotal.com/gui/file/5ed37776a723ef8710d6e885f2c3caadff251f90edd130a6757d9be6be085611) |
-| `BakuganSetup.exe` | `0eb26040d071fa02a764eac31762fbb1343e5424b50010f927275da1c6bdfc9b` | [0/69](https://www.virustotal.com/gui/file/0eb26040d071fa02a764eac31762fbb1343e5424b50010f927275da1c6bdfc9b) |
-| `Uninstall.exe` | `d55960377cdd7f57ee6187f6c30ebb503ea1d4412b705e23d82812072d0070a0` | [0/69](https://www.virustotal.com/gui/file/d55960377cdd7f57ee6187f6c30ebb503ea1d4412b705e23d82812072d0070a0) |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.1.1-win64.zip` | `1be8387531fa7bba8143ed42c68f8a0a2374ae43c3670b5bfe122162f7ae8321` | [0/67](https://www.virustotal.com/gui/file/1be8387531fa7bba8143ed42c68f8a0a2374ae43c3670b5bfe122162f7ae8321) |
-
-The capabilities below ship from earlier releases and remain active in v1.5.2.
+| `BakuganRecomp.exe` | `f94e789653d2b4516803db2c57c3a4f44380ced0ec6582415131c6930d6e674f` | [0/68](https://www.virustotal.com/gui/file/f94e789653d2b4516803db2c57c3a4f44380ced0ec6582415131c6930d6e674f) |
+| `BakuganRecomp-US.exe` | `8750d029e12c57fbae2d7c1815e84241e1c8e81d15c7aec4aac2587a1100122a` | [0/67](https://www.virustotal.com/gui/file/8750d029e12c57fbae2d7c1815e84241e1c8e81d15c7aec4aac2587a1100122a) |
+| `BakuganLauncher.exe` | `3b63b24f7c5fb7bf794b65fb8f6265eadc2ac9ef756ffdbcc6daaee9bd214e51` | [0/69](https://www.virustotal.com/gui/file/3b63b24f7c5fb7bf794b65fb8f6265eadc2ac9ef756ffdbcc6daaee9bd214e51) |
+| `BakuganSetup.exe` | `592255c2d765768240e58934fc6fa6c5019fe2fdc052afa76543c6d5291bf81f` | [0/69](https://www.virustotal.com/gui/file/592255c2d765768240e58934fc6fa6c5019fe2fdc052afa76543c6d5291bf81f) |
+| `Uninstall.exe` | `897a61716d45c2522059c3017f33844fdcf0f15d703610b644691a83e02ea7cf` | [0/69](https://www.virustotal.com/gui/file/897a61716d45c2522059c3017f33844fdcf0f15d703610b644691a83e02ea7cf) |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2.5-x86_64.AppImage` | `86bc59f4d03a809ba777e8a5b8f7c870f06a89e3bdd4be874e2e0d1161c50bd2` | [0/62](https://www.virustotal.com/gui/file/86bc59f4d03a809ba777e8a5b8f7c870f06a89e3bdd4be874e2e0d1161c50bd2) |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2.5-win64.zip` | `990e2c6e760411f4b7b74cf5465168547a89d30f8fd3029f6232c8dc3fc7d170` | [0/65](https://www.virustotal.com/gui/file/990e2c6e760411f4b7b74cf5465168547a89d30f8fd3029f6232c8dc3fc7d170) |
 
 ### D3D12 Performance & Graphics
 - **AMD FSR 3.1 Frame Generation (Optical Flow)**: Interpolates 30 native FPS to ~60 presented FPS in compatible arenas with **HUD separation (`hudless`)** so menus, cards, and UI elements stay sharp without ghosting.

@@ -79,24 +79,29 @@ def dilate(rgb: np.ndarray, alpha: np.ndarray, iters: int = DILATE_ITERS) -> np.
 
 
 def scale_image(src: Path, dst: Path, factor: int, use_ai: np.ndarray | None = None,
-                rgb_only: bool = False) -> None:
+                use_ai_alpha: np.ndarray | None = None, rgb_only: bool = False) -> None:
     im = Image.open(src).convert("RGBA")
     rgba = np.asarray(im, dtype=np.float32)
     alpha = rgba[..., 3]
     binary = bool(np.isin(alpha, (0, 255)).all())
-    rgb = dilate(rgba[..., :3], alpha)
     size = (im.width * factor, im.height * factor)
     if factor == 1:
+        rgb = dilate(rgba[..., :3], alpha)
         out = Image.fromarray(rgb.astype(np.uint8), "RGB")
         if not rgb_only:
             out.putalpha(Image.fromarray(alpha.astype(np.uint8), "L"))
     else:
-        base = Image.fromarray(rgb.astype(np.uint8), "RGB")
         if use_ai is not None:
             base = Image.fromarray(use_ai, "RGB")
+        else:
+            rgb = dilate(rgba[..., :3], alpha)
+            base = Image.fromarray(rgb.astype(np.uint8), "RGB")
         out = base.resize(size, Image.LANCZOS).convert("RGBA")
-        a = Image.fromarray(alpha.astype(np.uint8), "L").resize(size,
-                Image.NEAREST if binary else Image.LANCZOS)
+        if use_ai_alpha is not None:
+            a = Image.fromarray(use_ai_alpha, "L").resize(size, Image.LANCZOS)
+        else:
+            a = Image.fromarray(alpha.astype(np.uint8), "L").resize(size,
+                    Image.NEAREST if binary else Image.LANCZOS)
         out.putalpha(a)
     out.save(dst)
 
@@ -124,15 +129,13 @@ def main() -> int:
         raise SystemExit(f"{args.list} is empty")
 
     one_x = args.work / "1x"
-    two_x = args.work / "2x"
-    ai_in = args.work / "ai_in"
-    ai_out = args.work / "ai_out"
+    scaled_dir = args.work / "scaled"
     dds = args.work / "dds"
-    for d in (one_x, two_x, ai_in, ai_out, dds):
+    for d in (one_x, scaled_dir, dds):
         shutil.rmtree(d, ignore_errors=True)
         d.mkdir(parents=True)
 
-    ai_rows = []
+    ai_by_scale: dict[int, list[tuple[dict, dict, Path, bool]]] = {}
     for r in rows:
         m = man.get(r["hash"])
         if not m or not Path(m["png"]).is_file():
@@ -142,33 +145,59 @@ def main() -> int:
         scale = int(r["scale"])
         if scale == 1:
             scale_image(src, one_x / src.name, 1)
-        elif r["note"].startswith("lanczos"):
-            scale_image(src, two_x / src.name, 2)
-        elif args.skip_ai:
-            scale_image(src, two_x / src.name, 2)
+        elif r["note"].startswith("lanczos") or args.skip_ai:
+            scale_image(src, scaled_dir / src.name, scale)
         else:
-            ai_rows.append((r, m, src))
+            im_a = np.asarray(Image.open(src).convert("RGBA"))[..., 3]
+            soft_alpha = not bool(np.isin(im_a, (0, 255)).all())
+            ai_in = args.work / f"ai_in_{scale}x"
+            ai_a_in = args.work / f"ai_a_in_{scale}x"
+            ai_in.mkdir(parents=True, exist_ok=True)
             scale_image(src, ai_in / src.name, 1, rgb_only=True)
+            if soft_alpha:
+                ai_a_in.mkdir(parents=True, exist_ok=True)
+                Image.fromarray(im_a, "L").convert("RGB").save(ai_a_in / src.name)
+            ai_by_scale.setdefault(scale, []).append((r, m, src, soft_alpha))
 
-    if ai_rows:
+    for scale, ai_rows in sorted(ai_by_scale.items()):
+        ai_in = args.work / f"ai_in_{scale}x"
+        ai_out = args.work / f"ai_out_{scale}x"
+        ai_a_in = args.work / f"ai_a_in_{scale}x"
+        ai_a_out = args.work / f"ai_a_out_{scale}x"
+        shutil.rmtree(ai_out, ignore_errors=True)
+        ai_out.mkdir(parents=True)
         cmd = [str(rg), "-i", str(ai_in), "-o", str(ai_out), "-n", "realesr-animevideov3",
-               "-s", "2", "-f", "png", "-t", "64"]
+               "-s", str(scale), "-f", "png", "-t", "64"]
         print("running", " ".join(cmd), flush=True)
         res = subprocess.run(cmd, capture_output=True, text=True)
         if res.returncode != 0:
             print(res.stdout[-1500:])
             print(res.stderr[-1500:])
             return 1
-        for r, m, src in ai_rows:
+        if ai_a_in.is_dir() and any(ai_a_in.glob("*.png")):
+            shutil.rmtree(ai_a_out, ignore_errors=True)
+            ai_a_out.mkdir(parents=True)
+            cmd_a = [str(rg), "-i", str(ai_a_in), "-o", str(ai_a_out), "-n", "realesr-animevideov3",
+                     "-s", str(scale), "-f", "png", "-t", "64"]
+            print("running", " ".join(cmd_a), flush=True)
+            res_a = subprocess.run(cmd_a, capture_output=True, text=True)
+            if res_a.returncode != 0:
+                print(res_a.stdout[-1500:])
+                print(res_a.stderr[-1500:])
+                return 1
+        for r, m, src, soft_alpha in ai_rows:
             raw = ai_out / src.name
             if not raw.is_file():
                 print(f"missing AI output for {src.name}")
                 continue
             up = np.asarray(Image.open(raw).convert("RGB"))
-            if up.shape[1] != int(m["w"]) * 2 or up.shape[0] != int(m["h"]) * 2:
+            if up.shape[1] != int(m["w"]) * scale or up.shape[0] != int(m["h"]) * scale:
                 print(f"AI size mismatch {src.name}")
                 continue
-            scale_image(src, two_x / src.name, 2, use_ai=up)
+            up_a = None
+            if soft_alpha and (ai_a_out / src.name).is_file():
+                up_a = np.asarray(Image.open(ai_a_out / src.name).convert("L"))
+            scale_image(src, scaled_dir / src.name, scale, use_ai=up, use_ai_alpha=up_a)
 
     # Validate every output against the selection before compressing.
     bad = 0
@@ -177,7 +206,7 @@ def main() -> int:
         if not m:
             continue
         src = Path(m["png"])
-        dst = (one_x if int(r["scale"]) == 1 else two_x) / src.name
+        dst = (one_x if int(r["scale"]) == 1 else scaled_dir) / src.name
         if not dst.is_file():
             continue
         want = (int(m["w"]) * int(r["scale"]), int(m["h"]) * int(r["scale"]))
@@ -187,7 +216,7 @@ def main() -> int:
     if bad:
         raise SystemExit(f"{bad} asset(s) with bad dimensions; not compressing")
 
-    for folder in (one_x, two_x):
+    for folder in (one_x, scaled_dir):
         if any(folder.glob("*.png")):
             subprocess.run([str(texconv), "-f", "BC7_UNORM", "-m", "0", "-y",
                             "-o", str(dds)] + [str(p) for p in folder.glob("*.png")],

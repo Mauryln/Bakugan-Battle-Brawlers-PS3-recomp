@@ -19,6 +19,7 @@ constexpr u32 OUTPUT_FRAMES = 3;
 constexpr u32 SMAA_EDGES_DESCRIPTOR = OUTPUT_FRAMES;
 constexpr u32 SMAA_WEIGHTS_DESCRIPTOR = SMAA_EDGES_DESCRIPTOR + 1;
 constexpr u32 HUDLESS_DESCRIPTOR_BASE = SMAA_WEIGHTS_DESCRIPTOR + 1;
+constexpr u32 SCENE_AA_DESCRIPTOR_BASE = HUDLESS_DESCRIPTOR_BASE + OUTPUT_FRAMES;
 
 struct output_state {
     ComPtr<ID3D12Device> device;
@@ -26,8 +27,8 @@ struct output_state {
     ComPtr<ID3D12PipelineState> smaa_edge, smaa_weight, smaa_blend, copy;
     ComPtr<ID3D12DescriptorHeap> srv_heap, rtv_heap;
     ComPtr<ID3D12Resource> smaa_edges, smaa_weights;
-    ID3D12Resource* inputs[OUTPUT_FRAMES * 2]{};
-    ID3D12Resource* outputs[OUTPUT_FRAMES * 2]{};
+    ID3D12Resource* inputs[OUTPUT_FRAMES * 3]{};
+    ID3D12Resource* outputs[OUTPUT_FRAMES * 3]{};
     UINT srv_step{}, rtv_step{}, constants[16]{};
     rsx_d3d12_output_rect content{};
     UINT width{}, height{}, input_width{}, input_height{};
@@ -168,7 +169,7 @@ int initialize(void*, void* device, void*, u32 input_width, u32 input_height,
         ComPtr<ID3DBlob> edge_ps, weight_ps, blend_ps;
         if (!compile(path, "smaa_edge_main", "ps_5_0", edge_ps) ||
             !compile(path, "smaa_weight_main", "ps_5_0", weight_ps) ||
-            !compile(path, "smaa_blend_main", "ps_5_0", blend_ps))
+            !compile(path, "smaa_scene_blend_main", "ps_5_0", blend_ps))
             return -1;
         pipeline.RTVFormats[0] = DXGI_FORMAT_R8G8_UNORM;
         pipeline.PS = {edge_ps->GetBufferPointer(), edge_ps->GetBufferSize()};
@@ -182,15 +183,16 @@ int initialize(void*, void* device, void*, u32 input_width, u32 input_height,
         if (failed(output.device->CreateGraphicsPipelineState(&pipeline, IID_PPV_ARGS(&output.smaa_blend)), "SMAA blend"))
             return -1;
     }
-    if (!output.aa_enabled) {
+    {
         ComPtr<ID3DBlob> copy;
         if (!compile(path, "copy_main", "ps_5_0", copy)) return -1;
+        pipeline.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
         pipeline.PS = {copy->GetBufferPointer(), copy->GetBufferSize()};
         if (failed(output.device->CreateGraphicsPipelineState(&pipeline, IID_PPV_ARGS(&output.copy)), "copy pipeline"))
             return -1;
     }
     D3D12_DESCRIPTOR_HEAP_DESC heap{};
-    heap.NumDescriptors = HUDLESS_DESCRIPTOR_BASE + OUTPUT_FRAMES;
+    heap.NumDescriptors = SCENE_AA_DESCRIPTOR_BASE + OUTPUT_FRAMES;
     heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (failed(output.device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&output.srv_heap)), "SRV heap")) return -1;
@@ -244,29 +246,6 @@ int record_output(void* command_list, void* input, void* destination, u32 frame,
     list->SetGraphicsRoot32BitConstants(2, std::size(output.constants), output.constants, 0);
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
-    if (output.aa_enabled) {
-        set_viewport(list, {0, 0, output.input_width, output.input_height});
-
-        transition(list, output.smaa_edges.Get(), output.smaa_edges_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        auto rtv = cpu_handle(output.rtv_heap.Get(), output.rtv_step, SMAA_EDGES_DESCRIPTOR);
-        list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
-        list->SetPipelineState(output.smaa_edge.Get());
-        list->SetGraphicsRootDescriptorTable(0, gpu_handle(descriptor));
-        list->DrawInstanced(3, 1, 0, 0);
-        transition(list, output.smaa_edges.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-        output.smaa_edges_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-
-        transition(list, output.smaa_weights.Get(), output.smaa_weights_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        rtv = cpu_handle(output.rtv_heap.Get(), output.rtv_step, SMAA_WEIGHTS_DESCRIPTOR);
-        list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
-        list->SetPipelineState(output.smaa_weight.Get());
-        list->SetGraphicsRootDescriptorTable(0, gpu_handle(SMAA_EDGES_DESCRIPTOR));
-        list->DrawInstanced(3, 1, 0, 0);
-        transition(list, output.smaa_weights.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-        output.smaa_weights_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-
-    }
-
     set_viewport(list, output.content);
     transition(list, target, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
     const auto rtv = cpu_handle(output.rtv_heap.Get(), output.rtv_step, descriptor);
@@ -276,12 +255,69 @@ int record_output(void* command_list, void* input, void* destination, u32 frame,
     }
     list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
 
-    list->SetPipelineState(output.aa_enabled ? output.smaa_blend.Get() : output.copy.Get());
+    list->SetPipelineState(output.copy.Get());
     list->SetGraphicsRootDescriptorTable(0, gpu_handle(descriptor));
-    if (output.aa_enabled) list->SetGraphicsRootDescriptorTable(1, gpu_handle(SMAA_WEIGHTS_DESCRIPTOR));
     list->DrawInstanced(3, 1, 0, 0);
     transition(list, source, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
     transition(list, target, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
+    return 0;
+}
+/* 3D-only SMAA: anti-aliases the pre-HUD battle scene before 2D UI/text draws. */
+int record_scene_aa(void*, void* command_list, void* input, void* destination, u32 frame) {
+    if (!output.aa_enabled || frame >= OUTPUT_FRAMES) return 0;
+    const u32 descriptor = SCENE_AA_DESCRIPTOR_BASE + frame;
+    const u32 cache_slot = OUTPUT_FRAMES * 2 + frame;
+    auto* list = static_cast<ID3D12GraphicsCommandList*>(command_list);
+    auto* source = static_cast<ID3D12Resource*>(input);
+    auto* target = static_cast<ID3D12Resource*>(destination);
+    if (output.inputs[cache_slot] != source) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+        srv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        srv.Texture2D.MipLevels = 1;
+        output.device->CreateShaderResourceView(source, &srv,
+            cpu_handle(output.srv_heap.Get(), output.srv_step, descriptor));
+        output.inputs[cache_slot] = source;
+    }
+    if (output.outputs[cache_slot] != target) {
+        output.device->CreateRenderTargetView(target, nullptr,
+            cpu_handle(output.rtv_heap.Get(), output.rtv_step, descriptor));
+        output.outputs[cache_slot] = target;
+    }
+    transition(list, source, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    ID3D12DescriptorHeap* heaps[] = {output.srv_heap.Get()};
+    list->SetDescriptorHeaps(1, heaps);
+    list->SetGraphicsRootSignature(output.root.Get());
+    list->SetGraphicsRoot32BitConstants(2, std::size(output.constants), output.constants, 0);
+    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    set_viewport(list, {0, 0, output.input_width, output.input_height});
+
+    transition(list, output.smaa_edges.Get(), output.smaa_edges_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    auto rtv = cpu_handle(output.rtv_heap.Get(), output.rtv_step, SMAA_EDGES_DESCRIPTOR);
+    list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+    list->SetPipelineState(output.smaa_edge.Get());
+    list->SetGraphicsRootDescriptorTable(0, gpu_handle(descriptor));
+    list->DrawInstanced(3, 1, 0, 0);
+    transition(list, output.smaa_edges.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    output.smaa_edges_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+
+    transition(list, output.smaa_weights.Get(), output.smaa_weights_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    rtv = cpu_handle(output.rtv_heap.Get(), output.rtv_step, SMAA_WEIGHTS_DESCRIPTOR);
+    list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+    list->SetPipelineState(output.smaa_weight.Get());
+    list->SetGraphicsRootDescriptorTable(0, gpu_handle(SMAA_EDGES_DESCRIPTOR));
+    list->DrawInstanced(3, 1, 0, 0);
+    transition(list, output.smaa_weights.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    output.smaa_weights_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+
+    rtv = cpu_handle(output.rtv_heap.Get(), output.rtv_step, descriptor);
+    list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+    list->SetPipelineState(output.smaa_blend.Get());
+    list->SetGraphicsRootDescriptorTable(0, gpu_handle(descriptor));
+    list->SetGraphicsRootDescriptorTable(1, gpu_handle(SMAA_WEIGHTS_DESCRIPTOR));
+    list->DrawInstanced(3, 1, 0, 0);
+    transition(list, source, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
     return 0;
 }
 int record(void*, void* commands, void* input, void* output, u32 frame) {
@@ -348,19 +384,25 @@ int bakugan_output_configure(unsigned render_height) {
     std::memcpy(&output.constants[12], &deband_on, sizeof deband_on);
 
     float grade_sat = 1.0f, grade_con = 1.0f, grade_gam = 1.0f, grade_on = 0.0f;
+    const char* grade_name = "off";
     if (const char* g = std::getenv("PS3_GRADE"); g && *g) {
-        if (!_stricmp(g, "vivid"))      { grade_sat = 1.12f; grade_con = 1.05f; grade_on = 1.0f; }
-        else if (!_stricmp(g, "anime")) { grade_sat = 1.20f; grade_con = 1.10f; grade_gam = 0.98f; grade_on = 1.0f; }
+        if (!_stricmp(g, "vivid"))      { grade_sat = 1.18f; grade_con = 1.06f; grade_on = 1.0f; grade_name = "vivid"; }
+        else if (!_stricmp(g, "anime")) { grade_sat = 1.32f; grade_con = 1.14f; grade_gam = 0.94f; grade_on = 1.0f; grade_name = "anime"; }
         else if (_stricmp(g, "off")) {
             std::fprintf(stderr, "[OUTPUT] PS3_GRADE must be off, vivid or anime\n");
             return -1;
         }
     }
+    std::fprintf(stderr, "[OUTPUT] aa=%s (3D scene only) grade=%s (sat=%.2f con=%.2f gam=%.2f)\n",
+                 output.aa_enabled ? "smaa" : "off", grade_name, grade_sat, grade_con, grade_gam);
     std::memcpy(&output.constants[8], &grade_sat, sizeof grade_sat);
     std::memcpy(&output.constants[9], &grade_con, sizeof grade_con);
     std::memcpy(&output.constants[10], &grade_gam, sizeof grade_gam);
     std::memcpy(&output.constants[11], &grade_on, sizeof grade_on);
-    const rsx_d3d12_output_pass pass{window.width, window.height, nullptr, initialize, record, shutdown, record_hudless, resize};
+    const rsx_d3d12_output_pass pass{
+        window.width, window.height, nullptr, initialize, record, shutdown, record_hudless, resize,
+        output.aa_enabled ? record_scene_aa : nullptr
+    };
     return rsx_d3d12_backend_set_output_pass(&pass);
 }
 

@@ -38,7 +38,7 @@ juego, limitado por el área útil del monitor. **Sin bordes** y **Pantalla
 completa** ocupan el monitor y ajustan el fotograma en 16:9. F12 muestra las
 dimensiones de render y de presentación. La generación de cuadros FSR 3.1
 está disponible a 720p. `PS3_EXCLUSIVE=1` activa DXGI exclusivo para diagnóstico.
-Consulta [Notas de la 1.5.3](RELEASE_1.5.3.md).
+Consulta [Notas de la 1.5.2.5](RELEASE_1.5.2.5.md).
 
 ## Mapeo
 

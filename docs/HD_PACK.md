@@ -30,7 +30,7 @@ la textura de origen**, como los retratos del HUD y los iconos. La resolución
 interna se encarga de la geometría y de los pases que el juego puede volver a
 renderizar con más píxeles.
 
-La selección local de la 1.5.3 (`tools/hd_pack_final.tsv`) incluye 75 texturas
+La selección local de la 1.5.2.5 (`tools/hd_pack_final.tsv`) incluye 75 texturas
 de escenarios, HUD y efectos, con el atlas de retratos de combate ampliado a
 2048×2048. El zip publicado de la versión 1.0 contiene 74 texturas.
 
@@ -39,7 +39,7 @@ obra derivada de los assets del juego y cada usuario debe generarlos de su propi
 dump. El repositorio incluye las herramientas y la lista; el zip generado se
 publica como mod opcional en el repositorio separado
 <https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods> (release
-`hd-textures-1.0`, asset `bakugan-hd-textures-1.0.zip`).
+`hd-textures-2.0`, asset `bakugan-hd-textures-2.0.zip`).
 
 Integración con RecompLauncher (`recomplauncher.json`):
 
@@ -80,8 +80,8 @@ python tools\hd_pack_bake.py --manifest diagnostics\hd_dump\manifest-union.tsv `
     --install bakugan-recomp\assets\hd_textures
 # 4) empaquetar el mod; imprime la URL y el SHA-256 para recomplauncher.json
 python tools\hd_pack_release.py --version 1.0 --port-min 1.5.1.1
-# 5) subir dist\bakugan-hd-textures-1.0.zip al release del repo de mods
-gh release create hd-textures-1.0 dist\bakugan-hd-textures-1.0.zip `
+# 5) subir dist\bakugan-hd-textures-2.0.zip al release del repo de mods
+gh release create hd-textures-2.0 dist\bakugan-hd-textures-2.0.zip `
     -R Mauryln/Bakugan-Battle-Brawlers-PS3-Mods --title "HD texture pack 1.0"
 ```
 

@@ -32,6 +32,7 @@ using Clock = std::chrono::steady_clock;
 struct FrameGeneration {
     FfxSwapchain swapchain{};
     DXGI_SWAP_CHAIN_DESC1 display{};
+    FfxDimensions2D render_size{};
     std::unique_ptr<std::byte[]> scratch;
     std::unique_ptr<FfxFsr3Context> context;
     ComPtr<ID3D12Resource> motion;
@@ -55,6 +56,7 @@ struct FrameGeneration {
     void reset() {
         swapchain = {};
         display = {};
+        render_size = {};
         scratch.reset();
         context.reset();
         motion.Reset();
@@ -175,8 +177,8 @@ FfxErrorCode create_context(ID3D12Device *device) {
     heap.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_DESC motion{};
     motion.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    motion.Width = SCENE_SIZE.width;
-    motion.Height = SCENE_SIZE.height;
+    motion.Width = generation.render_size.width;
+    motion.Height = generation.render_size.height;
     motion.DepthOrArraySize = motion.MipLevels = 1;
     motion.Format = DXGI_FORMAT_R16G16_FLOAT;
     motion.SampleDesc.Count = 1;
@@ -204,7 +206,7 @@ FfxErrorCode create_context(ID3D12Device *device) {
     desc.flags = FFX_FSR3_ENABLE_INTERPOLATION_ONLY;
     if (generation.async_compute)
         desc.flags |= FFX_FSR3_ENABLE_ASYNC_WORKLOAD_SUPPORT;
-    desc.maxRenderSize = SCENE_SIZE;
+    desc.maxRenderSize = generation.render_size;
     desc.maxUpscaleSize = desc.displaySize = {generation.display.Width, generation.display.Height};
     desc.backBufferFormat = ffxGetSurfaceFormatDX12(generation.display.Format);
     result = ffxFsr3ContextCreate(generation.context.get(), &desc);
@@ -315,10 +317,13 @@ void record_frame(void *commands, const rsx_d3d12_present_scene *scene) {
 
     auto *command_list = static_cast<ID3D12GraphicsCommandList *>(commands);
     auto *depth = static_cast<ID3D12Resource *>(scene->depth);
+    const auto depth_desc = depth->GetDesc();
+    const FfxDimensions2D depth_size{static_cast<std::uint32_t>(depth_desc.Width), depth_desc.Height};
     if (!generation.context_ready) {
         const auto display = static_cast<ID3D12Resource *>(scene->hudless)->GetDesc();
         generation.display.Width = static_cast<UINT>(display.Width);
         generation.display.Height = display.Height;
+        generation.render_size = depth_size;
         ComPtr<ID3D12Device> device;
         const FfxErrorCode result = SUCCEEDED(depth->GetDevice(IID_PPV_ARGS(&device)))
             ? create_context(device.Get()) : FFX_ERROR_NULL_DEVICE;
@@ -328,8 +333,13 @@ void record_frame(void *commands, const rsx_d3d12_present_scene *scene) {
             return;
         }
         std::fprintf(stderr, "[FRAME GEN] FSR 3.1 interpolation %ux%u -> %ux%u; HUD-less; %s; zero motion vectors\n",
-                     SCENE_SIZE.width, SCENE_SIZE.height, generation.display.Width, generation.display.Height,
+                     generation.render_size.width, generation.render_size.height,
+                     generation.display.Width, generation.display.Height,
                      generation.async_compute ? "async compute" : "direct queue");
+    } else if (depth_size.width != generation.render_size.width ||
+               depth_size.height != generation.render_size.height) {
+        skip_frame();
+        return;
     }
 
     clear_motion_vectors(command_list);
@@ -338,8 +348,9 @@ void record_frame(void *commands, const rsx_d3d12_present_scene *scene) {
                                       L"RSX scene depth", FFX_RESOURCE_STATE_COMPUTE_READ);
     prepare.motionVectors = ffxGetResourceDX12(generation.motion.Get(),
         ffxGetResourceDescriptionDX12(generation.motion.Get()), L"Zero motion vectors", FFX_RESOURCE_STATE_COMPUTE_READ);
-    prepare.renderSize = SCENE_SIZE;
-    prepare.motionVectorScale = {static_cast<float>(SCENE_SIZE.width), static_cast<float>(SCENE_SIZE.height)};
+    prepare.renderSize = generation.render_size;
+    prepare.motionVectorScale = {static_cast<float>(generation.render_size.width),
+                                 static_cast<float>(generation.render_size.height)};
     const auto now = Clock::now();
     const std::uint64_t prev_prepared = generation.prepared_frame_id.load(std::memory_order_acquire);
     const bool consecutive = prev_prepared && prev_prepared + 1 == generation.frame_id;

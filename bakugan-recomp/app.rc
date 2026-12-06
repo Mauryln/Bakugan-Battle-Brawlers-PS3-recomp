@@ -3,8 +3,8 @@
 1 24 "app.manifest"
 
 1 VERSIONINFO
- FILEVERSION 1,5,3,0
- PRODUCTVERSION 1,5,3,0
+ FILEVERSION 1,5,2,5
+ PRODUCTVERSION 1,5,2,5
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -17,12 +17,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Bakugan Recomp"
             VALUE "FileDescription", "Bakugan: Battle Brawlers"
-            VALUE "FileVersion", "1.5.3.0"
+            VALUE "FileVersion", "1.5.2.5"
             VALUE "InternalName", "BakuganRecomp"
             VALUE "LegalCopyright", "Copyright (c) Bakugan Recomp Contributors (MIT)"
             VALUE "OriginalFilename", "BakuganRecomp.exe"
             VALUE "ProductName", "Bakugan: Battle Brawlers"
-            VALUE "ProductVersion", "1.5.3.0"
+            VALUE "ProductVersion", "1.5.2.5"
         END
     END
     BLOCK "VarFileInfo"

@@ -4,7 +4,7 @@ param([string]$BuildDir, [switch]$Preview, [switch]$SkipReleaseNotes,
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$version = '1.5.3'
+$version = '1.5.2.5'
 if ($ReleaseDir) {
     $rel = (Resolve-Path -LiteralPath $ReleaseDir).Path
     if (-not (Test-Path -LiteralPath $rel -PathType Container)) {
@@ -18,8 +18,8 @@ if ($ReleaseDir) {
 
 foreach ($binary in @('BakuganSetup.exe', 'payload\BakuganSetup.exe', 'payload\BakuganLauncher.exe', 'payload\BakuganRecomp.exe', 'payload\BakuganRecomp-US.exe', 'payload\Uninstall.exe')) {
     $file = Get-Item -LiteralPath (Join-Path $rel $binary)
-    if ($file.VersionInfo.FileVersion -ne "${version}.0") {
-        throw "Versión incorrecta de $binary ($($file.VersionInfo.FileVersion)). Se requiere ${version}.0."
+    if ($file.VersionInfo.FileVersion -ne $version) {
+        throw "Versión incorrecta de $binary ($($file.VersionInfo.FileVersion)). Se requiere $version."
     }
 }
 

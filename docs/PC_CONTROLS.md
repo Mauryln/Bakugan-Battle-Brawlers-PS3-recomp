@@ -72,7 +72,7 @@ de los retratos si usan dispositivos distintos.
 El estilo de teclado y ratón corresponde al mapa nativo de PC, que se
 activa con **Usar teclado y ratón como control** en el launcher o con
 **Use keyboard and mouse as a controller** en RecompLauncher. En el launcher,
-activa esa opción para editar el mapa de teclado. Desde la 1.5.3, al desactivarla
+activa esa opción para editar el mapa de teclado. Desde la 1.5.2.5, al desactivarla
 se conserva el mapa guardado y el juego recibe entrada de mandos físicos, incluso
 si se desconecta el último mando. El selector de partidas aplica el mismo ajuste.
 

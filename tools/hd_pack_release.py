@@ -32,15 +32,15 @@ DEFAULT_SOURCE = Path("bakugan-recomp/assets/hd_textures")
 DEFAULT_REPO = "Mauryln/Bakugan-Battle-Brawlers-PS3-Mods"
 GAME_IDS = ["BLES00758", "BLUS30356"]
 
-README = """Bakugan: Battle Brawlers - HD texture pack (optional)
+README = """Bakugan: Battle Brawlers - HD texture pack 2.0 (optional)
 
-Upscaled scenery, HUD and effects, generated from your own copy of the game.
+4K upscaled 2D UI, bitmap fonts, character portraits, menus, and 2D backgrounds
+(76 BC7 DDS textures), generated from your own copy of the game.
 This pack does not contain game code and is not required to play.
 
-Install it from RecompLauncher (Easy Setup tick) or extract this zip over the
-game's data folder: it writes only hd_textures/ next to the game's saved data.
-Turn it off in the launcher's settings, or remove hd_textures/ to restore the
-original textures.
+Install it from RecompLauncher (Easy Setup tick), BakuganLauncher.exe, or
+extract this zip into %LOCALAPPDATA%\\BakuganRecomp\\mods\\hd_textures.
+Turn it off in Settings, or remove hd_textures/ to restore the original textures.
 
 The pack is derivative artwork. Keep it for personal use with a copy of the
 game you own; do not sell it or bundle it with a game image.

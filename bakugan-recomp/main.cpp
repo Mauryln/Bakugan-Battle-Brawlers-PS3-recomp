@@ -1322,6 +1322,8 @@ int main(int argc, char** argv)
             set_default(PS3_ENV_RENDER_RESOLUTION, cfg.render_resolution);
             set_default("PS3_AA", cfg.aa_mode);
             set_default("PS3_ANISO", std::to_wstring(cfg.aniso));
+            set_default("PS3_LOD_BIAS", cfg.lod_bias);
+            set_default("PS3_GRADE", cfg.grade);
             set_default("PS3_WINDOW_MODE", cfg.display_mode);
             set_default("PS3_WINDOW_MONITOR", L"primary");
             /* The launcher's "HD texture pack" setting wins over a stale shell
@@ -1359,12 +1361,6 @@ int main(int argc, char** argv)
     if (requested_resolution && _stricmp(requested_resolution, "1440p") == 0) render_height = 1440;
     if (requested_resolution && _stricmp(requested_resolution, "2160p") == 0) render_height = 2160;
     _putenv_s(PS3_ENV_RENDER_RESOLUTION, (std::to_string(render_height) + "p").c_str());
-    const char* frame_gen = getenv(PS3_ENV_FRAME_GEN);
-    if (render_height != 720 && frame_gen && _stricmp(frame_gen, "fsr3") == 0) {
-        // The frame generation provider expects the native scene/depth layout.
-        fprintf(stderr, "[FRAME GEN] requires 720p internal resolution, disabled at %up\n", render_height);
-        _putenv_s(PS3_ENV_FRAME_GEN, "off");
-    }
     /* NTSC-U ships only English and French audio/menu data. Resolve "auto" to
      * the host language when it is one of the two, and clamp a stale value
      * (for example "es" copied from a PAL player.ini) to English. */
@@ -1409,7 +1405,7 @@ int main(int argc, char** argv)
                 "PS3_PLAYER_CONFIG", "PS3_INTERNAL", PS3_ENV_RENDER_RESOLUTION, "PS3_RENDER_SCALE", "PS3_OUTPUT", "PS3_AA",
                 PS3_ENV_FRAME_GEN, "PS3_FPS_CAP", "PS3_TICK_HZ", "PS3_WINDOW_MODE",
                 "PS3_WINDOW_MONITOR", "PS3_LANG", "PS3_ANISO",
-                "PS3_LOD_BIAS", "PS3_BUTTON_PROMPTS",
+                "PS3_LOD_BIAS", "PS3_GRADE", "PS3_BUTTON_PROMPTS",
                 "SPU_INTERP_UNLIFTED", "RSX_ACCUM_FRAME", "GCM_FULL_FRAMES",
                 "RSX_PACK_WORKERS", "PAD_REPLAY", "PAD_CLOCK", "PS3_SAVEDATA_CHOICE"};
             for (const char* key : keys)

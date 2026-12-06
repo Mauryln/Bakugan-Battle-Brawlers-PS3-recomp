@@ -31,7 +31,7 @@ def main():
             ("", "frame_gen=fsr3\ndisplay_mode=fullscreen\n", "", {}, "fsr3", "auto"),
             ("", "display_mode=borderless\n", "", {"PS3_WINDOW_MODE": "windowed"}, "off", "auto"),
             ("", "display_mode=fullscreen\n", "", {"PS3_RENDER_SCALE": "3"}, "off", "auto"),
-            ("", "frame_gen=fsr3\n", "", {"PS3_RENDER_SCALE": "2"}, "off", "auto"),
+            ("", "frame_gen=fsr3\n", "", {"PS3_RENDER_SCALE": "2"}, "fsr3", "auto"),
             ("", "frame_gen=fsr3\n", "", {"PS3_RENDER_SCALE": "1"}, "fsr3", "auto"),
             ("", "frame_gen=fsr3\n", "", {"PS3_FRAME_GEN": "off", "PS3_RENDER_RESOLUTION": "1080p",
                                           "PS3_AA": "off", "PS3_ANISO": "4",

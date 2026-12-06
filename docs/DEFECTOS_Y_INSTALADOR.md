@@ -130,15 +130,15 @@ manifiesto están en `release-candidate/validation-131521829/frame_00`.
 `ab-skip-overlay` solo sirvió para aislar el pase durante el diagnóstico.
 El defecto del cursor queda como tarea separada.
 
-## Presentación en pantalla completa desde la 1.5.3
+## Presentación en pantalla completa desde la 1.5.2.5
 
-El estirado reportado por HDMI aparecía con DXGI exclusivo. En la 1.5.3,
+El estirado reportado por HDMI aparecía con DXGI exclusivo. En la 1.5.2.5,
 **Pantalla completa** ocupa el monitor sin bordes y `fit_16_9` centra el contenido.
 `PS3_EXCLUSIVE=1` permite comparar la ruta anterior y registrar el modo activo,
 el tamaño del cliente y los buffers. La comparación en la TV permite identificar
 si la diferencia venía del modo DXGI o del escalado del panel. Consulta el
 [parche del backend](../patches/0120-d3d12-fullscreen-aspect-and-scene-ssaa.patch)
-y la matriz de pruebas en [Notas de la 1.5.3](RELEASE_1.5.3.md).
+y la matriz de pruebas en [Notas de la 1.5.2.5](RELEASE_1.5.2.5.md).
 
 ## Aceptación pendiente antes de empaquetar
 

@@ -1,76 +1,77 @@
 hash	scale	note
-02c833e392c17ab7	2	Simbolos violeta sobre rosa (menu)
-067fa02a5e152dd1	2	Panel dorado con simbolos
-09977e9b6406a409	2	Arena y roca
-16c25e5f557b1719	2	Lineas naranjas (efecto)
-181c54181616e149	2	Tira de iconos de interfaz
-1c7d86d04e4ab87e	2	Arte egipcio: ankh y faraon
-1cb57a1bbf9fde92	2	lanczos: interruptor ON/OFF
-1e6504124c635f22	2	Indicador circular verde
-30d94af6d05fe8fe	2	HUD con radar y botones
-32b4a8a29c9f5ca6	2	Esfera de luz (efecto)
-32f5b6bb0f342dfd	2	Icono amarillo de interfaz
-34cad8c875d78dce	2	Humo violeta (efecto)
-361a82f5f3366806	2	Simbolos violeta sobre rosa (menu)
-39ac2b0ad66bf9aa	2	Medidor de HUD
-3c9698b237146c49	2	Panel de pared rosa (menu)
-3f88aa3882b86ff5	2	Panel de HUD con marcos
-4082ff281a750444	2	Azulejos azules
-425c75a10a88c6a0	2	Muro violeta con relieve
-45249a626a00600d	2	Banner violeta y amarillo
-467c951aa58cdec5	2	Chispas (efecto)
-4891cc8c790084c1	2	Panel mecanico gris (UI)
-4d64378307475602	2	Retratos del HUD de combate
-4e384bb85336d431	2	Circulo oscuro con centro rosa (efecto)
-58066ec255407a43	2	Explosion (efecto)
-5bce21364b7132ca	2	Tira de piedra tallada
-5f787164d1ba58f3	2	lanczos: digitos del HUD
-5f83ac176e7b40f0	2	Humo y grieta (efecto)
-61d4fa44128ce83d	2	Muro rojo con icono de mina
-6934f9978550cad7	2	Patron dorado egipcio
-6bb33a379c55ce9b	2	Descarga electrica (efecto)
-7173dd465627bb42	2	Estallido de luz (efecto)
-784c7f008431a52a	2	Iconos de mando (UI)
-78ebb10a104045ff	2	Simbolos violeta sobre rosa (menu)
-7f37d6384df01e2a	2	Estandarte azul y dorado
-835bd9a0d43498bd	2	Panel violeta con simbolos (menu)
-8530bb3e455e430a	2	Nubes
-85946540befcc194	2	Panel de pared rosa (menu)
-860a069214730db2	2	Panel morado con marcas
-8cdf25a7b2cab882	2	Degradado verde (efecto)
-8e5a25a62114cfee	2	Nubes
-8e7ed4229f775227	2	Destello blanco (efecto)
-8f18c18ce3200868	2	HUD de batalla (marco y barras)
-8fb6b681d9272874	2	Campo de estrellas (cielo)
-913d33c17ae51037	2	Panel de pared rosa (menu)
-94e1ee6252e7f100	2	Resplandor rojo (efecto)
-99569acadcb48af3	2	Arte egipcio dorado
-9b6ef3328ea8118d	2	Arena y desierto
-a0be7858aa91f902	2	Circulo magico oscuro
-a0c8ddea319cfa52	2	Tira de iconos de interfaz
-a3ae6113765e8a60	2	lanczos: iconos y texto de menu
-a685602af229e2ce	2	Agua y escarcha
-adfc8426a6c1d455	2	Simbolos violeta sobre rosa (menu)
-aebae7ec12dc387c	2	Pantalla de carga (spinner)
-afdca8af1acba636	2	Iconos de acciones de combate
-b1f1d5343c17cf3c	2	Nubes grises
-b2d3e62106ff44ea	2	Tela rosa
-b5eb575f05ef0c9d	2	Muro de piedra morado
-bed04ed392cc1e1d	2	Medidor de HUD
-bee585a0e519167e	2	Rayo (efecto)
-c62b0a30a5584c71	2	lanczos: Lista vertical de atributos
-c8009b9f19bff3e4	2	Hojas (vegetacion)
-c8ee0132e0b392f3	2	Muro de piedra claro
-cd0c5684805aa85a	2	Iconos de interfaz
-d3f018190ab7c3cf	2	Panel oscuro con remaches (UI)
-d564a7b7a3fbc9dd	2	Piedra con jeroglificos
-d5a43744a835d4b2	2	Rayo (efecto)
-d62d97cd92917f7d	2	Indicador circular de HUD
-d76a377c56fc41cf	2	Botones de mando (UI)
-dbe2f36ff06b680c	2	Panel dorado
-dd7261c831c3146e	2	Muro violeta con relieve
-dde30618d3fd0667	2	Nubes oscuras
-e131cc44e6e103d5	2	Panel de pared rosa (menu)
-e29230d11c897150	2	Degradado amarillo (efecto)
-eb3a494b11cfbd7b	2	lanczos: etiqueta de jugador
-f28936cc11dbdf04	2	Lineas oscuras (efecto)
+007d7facc13b459c	2	Fondo 2D de historia (st_haikei_02)
+06de4de3e01f81f6	2	Fondo 2D de historia (st_haikei_07)
+0940ea2e9e1a3ef3	2	Miniaturas de seleccion de arenas
+181c54181616e149	4	Tira de iconos de interfaz
+1953c9ee84940584	4	dialogos OK/YES/NO/BRAWL y marcos de ventana
+19929c4efec21730	2	Retratos de personajes y aros del HUD
+1cb57a1bbf9fde92	4	interruptor ON/OFF
+1e6504124c635f22	4	Indicador circular verde
+20b5a97a04d42a21	4	Tira de retratos de ojos de los 16 luchadores
+2118c9a855b505dc	4	Orbes de atributo e iconos del HUD de combate
+22495ec8ecaa4b01	4	marcos y paneles de interfaz
+25393db6aded1ec1	4	Destello de carta Bakugan e icono
+2c52b3fe38a21757	4	etiquetas 1P-4P y CPU2-4
+2e954c635f0cfb45	2	Fondo 2D del mapa de la ciudad
+30d94af6d05fe8fe	4	HUD con radar y botones
+32f5b6bb0f342dfd	4	Icono amarillo de interfaz
+3635bdde4c1a97c3	4	Iconos de habilidades y objetos de combate
+3660b58d37eb0935	4	avisos de batalla DEFEAT/GATE CARD/CPU
+39ac2b0ad66bf9aa	4	Medidor de HUD
+39ba31781cd4ac90	4	avisos de combate READY/BATTLE/LEVEL/1P-4P
+39c8ba709c11894f	4	Fuente blanca secundaria de texto (BG_font_a_01)
+3b2c5b307508747f	2	Fondo 2D de historia (st_haikei_03)
+3bc597ba25e6301f	2	Anillo tecnologico de fondo del menu principal
+3f88aa3882b86ff5	4	Panel de HUD con marcos
+4891cc8c790084c1	4	Panel mecanico gris (UI)
+4d64378307475602	4	Retratos del HUD de combate
+4e273735a5202af8	4	barra de progreso y etiqueta NEW
+537077cfa8b8b7d4	4	fuente principal de texto (UI y dialogos)
+53fd6ac1b9126b27	4	indicaciones PRESS X de mando
+5f787164d1ba58f3	4	digitos del HUD
+63624ea9adae5fc6	2	Banners e iconos de tienda y atributos
+64d75e9c8b1bb1c2	4	Logo Bakugan y etiquetas 1P-4P
+669c6f29a0463b84	4	Borde tecnologico del HUD
+691589013da14e75	4	etiquetas verticales 1P-4P y CPU2-4
+6d73847cf34f2a0c	4	texto PLAYER BATTLE y TAG TEAM BATTLE
+7370981886461116	4	nombres de atributos y modos de arena
+784c7f008431a52a	4	Iconos de mando (UI)
+7a5c460340a64747	4	Cuadricula cian de avisos y menus
+7f045b0badd913e2	2	Fondo 2D de sede y tienda
+815a36a75be60432	2	Cabecera de nubes y banda MY ROOM
+825d8d4409d70515	2	Banners de vista previa de arenas
+8f18c18ce3200868	4	HUD de batalla (marco y barras)
+8fa8011fa817cae6	4	barras de botones de menu principal
+8fb6b681d9272874	4	Fuente blanca principal de texto (BG_font_b_01)
+98b59e1774424582	2	Hoja vertical de retratos de personajes
+99e984f930d88401	4	cabecera Name/Bakugan Ranking/Points
+9a375a57fa3af1ea	4	Banners de arenas e iconos de atributo
+9a5e3114a77104a2	4	menu DECK/PERSONAL/COLLECTION/TIPS/SAVE y candado
+a0c8ddea319cfa52	4	Tira de iconos de interfaz
+a3ae6113765e8a60	4	iconos y texto de menu
+a61f62f6f693f86e	4	paneles de informacion y bonus de cartas
+ab81b7187c5203ac	2	Retratos de personajes y tarjetas de equipo (menu/seleccion)
+aebae7ec12dc387c	4	Pantalla de carga (spinner)
+afdca8af1acba636	4	Iconos de acciones de combate
+b00ba04660350ec2	2	Logo de Bakugan y rueda de atributos
+b0e97ff808f4b675	2	Fondo 2D de historia (st_haikei_05)
+b7449bcf937ddb39	4	Miniaturas de ubicaciones del menu
+b8292adba4601a9b	4	Retratos de tutorial de Marucho e icono Aquos
+ba88018d3eb249aa	4	textos SUDDEN DEATH e instrucciones de combate
+bc65c42dcee1baf6	4	barra lateral y digitos de UI
+bed04ed392cc1e1d	4	Medidor de HUD
+bf367098dbbc01fc	2	Fondo 2D de mapa mundial y menu
+c62b0a30a5584c71	4	Lista vertical de atributos
+cadfaf06f889e33f	4	avisos YOUR BAKUGAN WON y guias Sixaxis
+cb178555b4334ff3	4	UI coleccion Bakugan/Cartas, numeros y marcos
+cd0c5684805aa85a	4	Iconos de interfaz
+d3f018190ab7c3cf	4	Panel oscuro con remaches (UI)
+d474de526b3bb869	4	Cartas de pantalla de carga y rueda
+d62d97cd92917f7d	4	Indicador circular de HUD
+d76a377c56fc41cf	4	Botones de mando (UI)
+e68a198d6643081c	4	Retrato de dialogo, marco e iconos de atributo
+e91932e2ef2c0ab4	4	Retratos, rostros y atuendos de personalizacion
+eb3a494b11cfbd7b	4	etiqueta de jugador
+ef2b92235f3ac427	2	Fondo 2D de historia (st_haikei_06)
+f4db6aa60b21e0f9	2	Retratos de personajes en historia y dialogos
+f4f41062ae5aa813	2	textos VICTORY/GAME OVER/GATE CARD WON

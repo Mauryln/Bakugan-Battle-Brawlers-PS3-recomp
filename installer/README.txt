@@ -1,7 +1,7 @@
 Bakugan: Battle Brawlers (BLES00758 / BLUS30356) - Port nativo para Windows x64
 ====================================================================
 
-Versión 1.5.3 - Windows x64
+Versión 1.5.2.5 - Windows x64
 
 QUÉ ES
 ------

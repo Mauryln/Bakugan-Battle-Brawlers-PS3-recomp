@@ -176,6 +176,21 @@ float4 smaa_blend_main(float4 p : SV_Position) : SV_Target {
         offset.x = (w.b > w.a ? -w.b : w.a) * texel.x;
     return float4(apply_dither(apply_grade(input_color.SampleLevel(clamp_sampler, uv + offset, 0).rgb), p.xy), 1.0);
 }
+float4 smaa_scene_blend_main(float4 p : SV_Position) : SV_Target {
+    int2 sz = int2(viewport_sizes.zw);
+    float2 uv = p.xy / float2(sz);
+    int2 ip = min(int2(p.xy), sz - 1);
+    float4 w = aux_texture.Load(int3(ip, 0));
+    if (dot(w, float4(1.0, 1.0, 1.0, 1.0)) < 1e-5)
+        return input_color.Load(int3(ip, 0));
+    float2 texel = 1.0 / float2(sz);
+    float2 offset = float2(0.0, 0.0);
+    if (max(w.r, w.g) > max(w.b, w.a))
+        offset.y = (w.r > w.g ? -w.r : w.g) * texel.y;
+    else
+        offset.x = (w.b > w.a ? -w.b : w.a) * texel.x;
+    return float4(input_color.SampleLevel(clamp_sampler, uv + offset, 0).rgb, 1.0);
+}
 float4 copy_main(float4 p : SV_Position) : SV_Target {
     float2 uv = (p.xy - viewport_origin.xy) / float2(viewport_sizes.xy);
     return float4(apply_dither(apply_grade(input_color.SampleLevel(clamp_sampler, uv, 0).rgb), p.xy), 1.0);

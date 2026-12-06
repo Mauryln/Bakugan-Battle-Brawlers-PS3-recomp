@@ -20,7 +20,7 @@
     }
   ],
   "prepare": {
-    "program": ["Bakugan-Battle-Brawlers-Recomp-1.5.3-x86_64.AppImage", "BakuganSetup.exe"],
+    "program": ["Bakugan-Battle-Brawlers-Recomp-1.5.2.5-x86_64.AppImage", "BakuganSetup.exe"],
     "args": ["--prepare", "--game={input:game}", "--data={data}"],
     "label": "Game data and EBOOT.elf extraction",
     "done": [
@@ -32,19 +32,19 @@
     "options": [
       {
         "id": "hd_textures",
-        "label": "HD texture pack (~71 MB, optional)",
-        "note": "Upscaled scenery, HUD and effects, generated from your own copy. Downloaded once; can be turned off in Settings.",
+        "label": "HD texture pack 2.0 (~300 MB, optional)",
+        "note": "4K upscaled 2D UI, fonts, character portraits and 2D backgrounds, generated from your own copy. Downloaded once; can be turned off in Settings.",
         "default": false,
         "args": [
-          "--hd-textures=https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/hd-textures-1.0/bakugan-hd-textures-1.0.zip",
-          "--hd-textures-sha256=16cd78313fa947a9a5502665f57f0bc535f643987c642c814dba493c0d4836ff",
+          "--hd-textures=https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/hd-textures-2.0/bakugan-hd-textures-2.0.zip",
+          "--hd-textures-sha256=bec6605ee970df262bc4ec34735c059ca0cb5e2c36f881f6185cda1e8247a5a7",
           "--hd-textures-dir={data}/mods/hd_textures"
         ]
       }
     ]
   },
   "start": {
-    "program": ["Bakugan-Battle-Brawlers-Recomp-1.5.3-x86_64.AppImage", "payload/BakuganLauncher.exe", "BakuganLauncher.exe"],
+    "program": ["Bakugan-Battle-Brawlers-Recomp-1.5.2.5-x86_64.AppImage", "payload/BakuganLauncher.exe", "BakuganLauncher.exe"],
     "args": ["--play", "--game", "{data}/game", "--data", "{data}"]
   },
   "config": [
@@ -127,7 +127,7 @@
       "id": "hd_textures",
       "label": "HD texture pack",
       "group": "Graphics",
-      "help": "Optional upscaled scenery, HUD and effects. Install it from Set Up first; this switch only turns it on or off.",
+      "help": "Optional 4K 2D UI, fonts, portraits and backgrounds pack. Install it from Set Up first; this switch only turns it on or off.",
       "choices": [
         { "label": "On", "set": { "Graphics/HDTextures": "1" } },
         { "label": "Off", "set": { "Graphics/HDTextures": "0" } }
@@ -138,7 +138,7 @@
       "id": "render_resolution",
       "label": "Internal resolution",
       "group": "Graphics",
-      "help": "Sets the resolution at which the game renders. Borderless and Fullscreen fit the rendered image to the monitor. Frame generation is available at 720p.",
+      "help": "Sets the resolution at which the game renders. Borderless and Fullscreen fit the rendered image to the monitor.",
       "choices": [
         { "label": "720p (original)", "set": { "Graphics/RenderResolution": "720p" } },
         { "label": "1080p", "set": { "Graphics/RenderResolution": "1080p" } },
@@ -163,7 +163,6 @@
       "id": "frame_gen",
       "label": "Frame generation",
       "group": "Graphics",
-      "when": { "Graphics/RenderResolution": "720p" },
       "help": "The game runs natively at 30 FPS. AMD FSR 3.1 interpolates up to 60 displayed FPS in compatible battles (requires D3D12 Feature Level 12_0).",
       "choices": [
         { "label": "Off (30 native FPS)", "set": { "Graphics/frame_gen": "off" } },
@@ -175,7 +174,7 @@
       "id": "aa_mode",
       "label": "Antialiasing",
       "group": "Graphics",
-      "help": "Smooths jagged edges using post-process SMAA.",
+      "help": "Smooths jagged 3D edges using SMAA before HUD and text are drawn.",
       "choices": [
         { "label": "SMAA", "set": { "Graphics/AAMode": "smaa" } },
         { "label": "Off", "set": { "Graphics/AAMode": "off" } }

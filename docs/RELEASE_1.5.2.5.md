@@ -1,4 +1,4 @@
-# Bakugan Battle Brawlers Recomp 1.5.3
+# Bakugan Battle Brawlers Recomp 1.5.2.5
 
 ## Corrección de controles
 

@@ -60,11 +60,11 @@ constexpr UINT WM_APP_HD_DONE = WM_APP + 3;
  * the separate mods repository, never in this one. */
 constexpr wchar_t HD_PACK_URL[] =
     L"https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/"
-    L"hd-textures-1.0/bakugan-hd-textures-1.0.zip";
+    L"hd-textures-2.0/bakugan-hd-textures-2.0.zip";
 constexpr wchar_t HD_PACK_SHA256[] =
-    L"16cd78313fa947a9a5502665f57f0bc535f643987c642c814dba493c0d4836ff";
+    L"bec6605ee970df262bc4ec34735c059ca0cb5e2c36f881f6185cda1e8247a5a7";
 constexpr wchar_t HD_PACK_PAGE[] =
-    L"https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/hd-textures-1.0";
+    L"https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/hd-textures-2.0";
 constexpr int MAP_KEYBOARD = static_cast<int>(GamepadProfile::Count);
 constexpr DWORD WINDOW_STYLE = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
 constexpr int CANVAS_WIDTH = 628, CANVAS_HEIGHT = 364;
@@ -452,7 +452,6 @@ void fill_controls() {
     choose(ID_GRADE, grade_values, config.grade);
     choose(ID_AA_MODE, config.aa_mode == L"off" ? 1 : 0);
     choose(ID_FRAME_GEN, config.frame_gen == bakugan::FRAME_GEN_FSR3 ? 1 : 0);
-    EnableWindow(GetDlgItem(window, ID_FRAME_GEN), selected(ID_OUTPUT) == 0);
     choose(ID_SIXAXIS_PROFILE, (int)config.sixaxis_profile);
     choose(ID_MOTION_MODE, (int)config.motion);
     choose(ID_BUTTON_PROMPTS, button_prompt_values, normalize_button_prompts(config.button_prompts, L"auto"));
@@ -649,12 +648,19 @@ void layout() {
 void fit_window(UINT dpi) {
     MONITORINFO info{sizeof(info)};
     GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &info);
-    RECT r{0, 0, MulDiv(launcher_theme::WIDTH, dpi, 96), MulDiv(launcher_theme::HEIGHT, dpi, 96)};
-    AdjustWindowRectExForDpi(&r, WINDOW_STYLE, FALSE, 0, dpi);
-    int w = std::min(r.right - r.left, info.rcWork.right - info.rcWork.left);
-    int h = std::min(r.bottom - r.top, info.rcWork.bottom - info.rcWork.top);
-    int x = info.rcWork.left + (info.rcWork.right - info.rcWork.left - w) / 2;
-    int y = info.rcWork.top + (info.rcWork.bottom - info.rcWork.top - h) / 2;
+    RECT chrome{0, 0, 0, 0};
+    AdjustWindowRectExForDpi(&chrome, WINDOW_STYLE, FALSE, 0, dpi);
+    const int chrome_w = chrome.right - chrome.left;
+    const int chrome_h = chrome.bottom - chrome.top;
+    const int max_cw = std::max(320, (int)(info.rcWork.right - info.rcWork.left) - chrome_w);
+    const int max_ch = std::max(240, (int)(info.rcWork.bottom - info.rcWork.top) - chrome_h);
+    const double scale = std::min({(double)dpi / 96.0,
+                                   (double)max_cw / launcher_theme::WIDTH,
+                                   (double)max_ch / launcher_theme::HEIGHT});
+    const int w = (int)std::lround(launcher_theme::WIDTH * scale) + chrome_w;
+    const int h = (int)std::lround(launcher_theme::HEIGHT * scale) + chrome_h;
+    const int x = info.rcWork.left + (info.rcWork.right - info.rcWork.left - w) / 2;
+    const int y = info.rcWork.top + (info.rcWork.bottom - info.rcWork.top - h) / 2;
     SetWindowPos(window, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
@@ -1219,7 +1225,7 @@ void draw_gamepad(Gdiplus::Graphics &g, int width, int height) {
             SolidBrush warn_bg(Color(255, 230, 50, 50));
             g.FillEllipse(&warn_bg, RectF(b.x + b.w - 8.f, b.y - 4.f, 10.f, 10.f));
             SolidBrush warn_txt(Color(255, 255, 255, 255));
-            Font warn_font(L"Segoe UI", 6.5f, FontStyleBold);
+            Font warn_font(L"Segoe UI", 8.5f, FontStyleBold, UnitPixel);
             g.DrawString(L"!", -1, &warn_font, RectF(b.x + b.w - 8.f, b.y - 4.f, 10.f, 10.f), &sf_center, &warn_txt);
         }
     }
@@ -1234,9 +1240,9 @@ void draw_gamepad(Gdiplus::Graphics &g, int width, int height) {
     const auto &cur_b = kButtons[cur_act];
     ConflictResult cur_cr = check_conflict(cur_act, is_gamepad, bindings);
 
-    Font head_font(L"Segoe UI", 11.f, FontStyleBold);
-    Font sub_font(L"Segoe UI", 9.f, FontStyleRegular);
-    Font val_font(L"Segoe UI", 10.5f, FontStyleBold);
+    Font head_font(L"Segoe UI", 14.5f, FontStyleBold, UnitPixel);
+    Font sub_font(L"Segoe UI", 12.f, FontStyleRegular, UnitPixel);
+    Font val_font(L"Segoe UI", 14.f, FontStyleBold, UnitPixel);
 
     // Left info sub-box
     SolidBrush gold_txt(Color(255, 238, 193, 97));
@@ -1386,8 +1392,8 @@ void create_controls() {
     combo(ID_FRAME_GEN, 32, 301, 268,
           {S(L"30 FPS nativos (recomendado)", L"30 native FPS (recommended)"),
            S(L"FSR 3.1 · Hasta 60 FPS visuales", L"FSR 3.1 · Up to 60 displayed FPS")});
-    add(L"STATIC", S(L"La generación de cuadros está disponible a 720p en combates compatibles.",
-                     L"Frame generation is available at 720p in compatible battles."),
+    add(L"STATIC", S(L"30 FPS nativos; FSR 3.1 interpola en combates compatibles.",
+                     L"30 native FPS; FSR 3.1 interpolates in compatible battles."),
         0, 32, 339, 268, 40);
     add(L"BUTTON", S(L"Texturas HD", L"HD textures"), ID_HD_TEX, 32, 383, 150, 24,
         BS_AUTOCHECKBOX | WS_TABSTOP);
@@ -1565,9 +1571,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_COMMAND: {
         int id = LOWORD(wp);
-        if (id == ID_OUTPUT && HIWORD(wp) == CBN_SELCHANGE) {
-            EnableWindow(GetDlgItem(window, ID_FRAME_GEN), selected(ID_OUTPUT) == 0);
-        } else if (id == ID_MAP_MODE && HIWORD(wp) == CBN_SELCHANGE) {
+        if (id == ID_MAP_MODE && HIWORD(wp) == CBN_SELCHANGE) {
             if (capture >= 0)
                 finish_capture({}, true);
             const int selection = selected(ID_MAP_MODE);
