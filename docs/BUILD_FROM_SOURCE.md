@@ -22,6 +22,7 @@ No copyrighted game binaries, disc images, encryption keys, or generated PPU/SPU
   - **AMD FidelityFX SDK 1.1.4** (`c6efa6bf7f2027b3ec94f28578bb5965eabb9e55`).
   - **RecompAchievements SDK** (`ba51afdb16f59bd6bb3a7171a39c9b7ef2ae96f6`).
 - **CPU support for default SPU SIMD flags:** x86-64 with **SSE4.1 and AVX2** (`PORT_SPU_SSE41=ON` and `PORT_SPU_AVX2=ON` by default).
+- **Short repository path (Windows `MAX_PATH`):** clone the repository into a short path such as `C:\src\bakugan`. AMD FidelityFX's shader compiler (`ffx_sc.exe`) fails on deep paths exceeding 260 characters (`error: missing entry point definition`).
 - **Your own decrypted game dump:** extract your disc's `PS3_GAME/` directory into `game/PS3_GAME/` and place your decrypted `EBOOT.elf` at `game/PS3_GAME/USRDIR/EBOOT.elf`.
   - Expected PAL (`BLES00758`) `EBOOT.elf` SHA-256: `2bfd1732128fa58cfbc2f1c76b46f78dfc97c0ac9bc87a2f9176bf005a06aba1`.
 
