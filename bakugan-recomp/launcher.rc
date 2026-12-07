@@ -17,12 +17,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Bakugan Recomp"
             VALUE "FileDescription", "Bakugan: Battle Brawlers Launcher"
-            VALUE "FileVersion", "1.5.2.5"
+            VALUE "FileVersion", "1.5.2.7"
             VALUE "InternalName", "BakuganLauncher"
             VALUE "LegalCopyright", "Copyright (c) Bakugan Recomp Contributors (MIT)"
             VALUE "OriginalFilename", "BakuganLauncher.exe"
             VALUE "ProductName", "Bakugan: Battle Brawlers"
-            VALUE "ProductVersion", "1.5.2.5"
+            VALUE "ProductVersion", "1.5.2.7"
         END
     END
     BLOCK "VarFileInfo"

@@ -38,7 +38,16 @@ juego, limitado por el área útil del monitor. **Sin bordes** y **Pantalla
 completa** ocupan el monitor y ajustan el fotograma en 16:9. F12 muestra las
 dimensiones de render y de presentación. La generación de cuadros FSR 3.1
 está disponible a 720p. `PS3_EXCLUSIVE=1` activa DXGI exclusivo para diagnóstico.
-Consulta [Notas de la 1.5.2.5](RELEASE_1.5.2.5.md).
+Consulta [Notas de la 1.5.2.7](RELEASE_1.5.2.7.md).
+
+## Aviso de actualización
+
+Al abrirse, el launcher consulta la última release del repositorio (una petición
+`HEAD` a `releases/latest` con 3 s de límite) y la compara con la versión del
+ejecutable. Si hay una más nueva muestra el aviso bajo los controles y un botón
+que abre la página de descarga en GitHub. La comprobación se ejecuta en segundo
+plano y se omite cuando RecompLauncher gestiona el juego (`--data` o
+`RECOMPLAUNCHER_DATA`).
 
 ## Mapeo
 

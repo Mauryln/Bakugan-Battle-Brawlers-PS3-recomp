@@ -1,11 +1,11 @@
 # Building from Source (Windows x64)
 
-This guide covers reproducing the **v1.5.2.5** Windows x64 build of **Bakugan: Battle Brawlers** from your own legally dumped PS3 disc (`BLES00758` PAL / EU, or `BLUS30356` NTSC-U / US).
+This guide covers reproducing the **v1.5.2.7** Windows x64 build of **Bakugan: Battle Brawlers** from your own legally dumped PS3 disc (`BLES00758` PAL / EU, or `BLUS30356` NTSC-U / US).
 
 No copyrighted game binaries, disc images, encryption keys, or generated PPU/SPU lift sources are distributed in this repository.
 
 > [!NOTE]
-> **About v1.5.2 vs v1.5.2.5:** The upstream toolkit base (`a6d76c89`) and every PPU/SPU lift command below are identical between `v1.5.2` and `v1.5.2.5`. The consolidated toolkit patch in this repository targets **`v1.5.2.5`** (which adds native internal resolution presets and the HUD filter on top of `v1.5.2`). Building from `main` (`v1.5.2.5`) is recommended.
+> **About v1.5.2 vs v1.5.2.7:** The upstream toolkit base (`a6d76c89`) and every PPU/SPU lift command below are identical between `v1.5.2`, `v1.5.2.5` and `v1.5.2.7`. The consolidated toolkit patch in this repository targets **`v1.5.2.5`** (native internal resolution presets and the HUD filter); the runtime changes of 1.5.2.7 are the numbered patches `0123` to `0126`, applied on top. Building from `main` (`v1.5.2.7`) is recommended.
 
 ---
 
@@ -39,6 +39,11 @@ Do **not** apply the numbered `patches/0001-*.patch` .. `patches/0122-*.patch` f
 git clone https://github.com/sp00nznet/ps3recomp.git ps3recomp-src
 git -C ps3recomp-src checkout a6d76c895f77eb30b90a806c830544e61821b77f
 git -C ps3recomp-src apply --whitespace=nowarn ..\patches\bakugan-v1.5.2.5-ps3recomp-a6d76c89.patch
+# v1.5.2.7 runtime: cutscene audio sync, shadow bias/sampling, HD pack budget
+git -C ps3recomp-src apply --whitespace=nowarn ..\patches\0123-d3d12-cutscene-stall-and-audio-sync.patch
+git -C ps3recomp-src apply --whitespace=nowarn ..\patches\0124-d3d12-shadow-scale-and-bias-clamp.patch
+git -C ps3recomp-src apply --whitespace=nowarn ..\patches\0125-d3d12-hd-pack-hdp-budget-and-prompts.patch
+git -C ps3recomp-src apply --whitespace=nowarn ..\patches\0126-d3d12-shadow-samplers-targets-and-bias.patch
 ```
 
 Install the toolkit's Python dependencies (recommended inside a virtual environment):

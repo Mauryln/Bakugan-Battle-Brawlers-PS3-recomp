@@ -2,15 +2,15 @@
 
 Recompilación estática del juego de PlayStation 3. Se ejecuta de forma nativa en **Windows x64** con Direct3D 12 y en **Linux** mediante el AppImage y Proton.
 
-Usa una copia de tu propio disco de PS3. La v1.5.2.5 admite **PAL (`BLES00758`)** y **NTSC-U (`BLUS30356`)** en formato ISO o como carpeta `PS3_GAME` extraída.
+Usa una copia de tu propio disco de PS3. La v1.5.2.7 admite **PAL (`BLES00758`)** y **NTSC-U (`BLUS30356`)** en formato ISO o como carpeta `PS3_GAME` extraída.
 
-[Descargar v1.5.2.5](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.2.5) · [RecompLauncher](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp?lang=es) · [English version](README.md)
+[Descargar v1.5.2.7](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.2.7) · [RecompLauncher](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp?lang=es) · [English version](README.md)
 
 [![Desarrollador verificado en RecompStore](https://recompstore.com/assets/press/verified-dark.svg)](https://recompstore.com/dev/mauryln)
 
 [![Disponible en RecompLauncher](https://recomplauncher.com/assets/press/launcher/badge-dark.svg)](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp?lang=es)
 
-[Novedades](docs/RELEASE_1.5.2.5.md) · [Requisitos del sistema](README.es.md#requisitos-del-sistema) · [Guía de instalación](README.es.md#instalación-y-cómo-jugar) · [Controles y Sixaxis](README.es.md#controles-y-sixaxis) · [Créditos](README.es.md#agradecimientos-y-créditos)
+[Novedades](docs/RELEASE_1.5.2.7.md) · [Requisitos del sistema](README.es.md#requisitos-del-sistema) · [Guía de instalación](README.es.md#instalación-y-cómo-jugar) · [Controles y Sixaxis](README.es.md#controles-y-sixaxis) · [Créditos](README.es.md#agradecimientos-y-créditos)
 
 ---
 
@@ -39,9 +39,18 @@ El juego es **completamente jugable de principio a fin**: modo historia, tutoria
 
 ---
 
-## Novedades y Correcciones (v1.5.2.5)
+## Novedades y Correcciones (v1.5.2.7)
 
-[Notas de la v1.5.2.5](docs/RELEASE_1.5.2.5.md) · [v1.5.2](docs/RELEASE_1.5.2.md) · [v1.5.1](docs/RELEASE_1.5.1.md) · [hotfix v1.5.1.1](docs/RELEASE_1.5.1.1.md) · [v1.4.0](docs/RELEASE_1.4.0.md) · [v1.3.6](docs/RELEASE_1.3.6.md) · [v1.3.5](docs/RELEASE_1.3.5.md) · [v1.3.0](docs/RELEASE_1.3.0.md)
+[Notas de la v1.5.2.7](docs/RELEASE_1.5.2.7.md) · [v1.5.2.5](docs/RELEASE_1.5.2.5.md) · [v1.5.2](docs/RELEASE_1.5.2.md) · [v1.5.1](docs/RELEASE_1.5.1.md) · [hotfix v1.5.1.1](docs/RELEASE_1.5.1.1.md) · [v1.4.0](docs/RELEASE_1.4.0.md) · [v1.3.6](docs/RELEASE_1.3.6.md) · [v1.3.5](docs/RELEASE_1.3.5.md) · [v1.3.0](docs/RELEASE_1.3.0.md)
+
+#### v1.5.2.7
+
+- **Audio de cinemáticas sincronizado.** Las paradas largas del host (compilación de shaders y PSO, inicialización de FSR 3.1, cambio de Frame Generation, redimensionado de la swap chain) retienen el consumo de audio del guest y lo reanudan en el mismo bloque, así las cinemáticas 3D dejan de desfasarse.
+- **Sombras corregidas.** El sesgo de profundidad se limita según el ancho del shadow map: el pelo, el cuello y las golas a contraluz ya no agujerean la sombra del personaje. La profundidad y las sombras en crudo usan filtro punto y LOD bias 0. Cubre 720p, 1080p y 4K.
+- **Todos los Bakugan en los seis atributos.** Las 38 ranuras de la tienda aceptan Fi/Agua/Tierra/Luz/Oscuridad/Viento, con los retratos reescritos dentro de `D00.ARC` y geometría completa en cada compañero. Preyas, Angelo y Diablo siguen vendiéndose en Aquos con sus atributos nativos de combate.
+- **Minijuegos corregidos.** La Attribute Roulette de Preyas recibe siempre tres atributos válidos y distintos, y se precargan todos los slots de retrato; un mando sin giroscopio agita con la lectura cruda del stick derecho sin mover el stick que ve el juego.
+- **Pack HD y prompts.** El pack `.hdp` respeta el presupuesto por modelo y publica tamaño y SHA-256; los atlas de botones del launcher, el HUD y los avisos siguen el dispositivo seleccionado.
+- **Aviso de actualización en el launcher.** `BakuganLauncher.exe` consulta la última release de GitHub, la compara con su propia versión y ofrece la página de descarga, sin bloquear la ventana y sin ejecutarse bajo RecompLauncher.
 
 #### v1.5.2.5
 
@@ -154,7 +163,13 @@ Medido con el banco de batalla 4P (`diagnostics/battle4p-bench`, misma ruta grab
 - **Endurecimiento del instalador.** El desinstalador rechaza rutas e hijos que resuelven a través de reparse points o junctions antes de borrar nada.
 - **Documentación.** Ambos README incluyen 17 capturas WebP de la tienda restaurada y los avisos dinámicos.
 
-### Verificación de la v1.5.2.5 en VirusTotal
+### Verificación de la v1.5.2.7 en VirusTotal
+
+El SHA-256 de cada artefacto de la 1.5.2.7 y su informe de VirusTotal se añaden
+aquí junto con los paquetes publicados, igual que en la versión anterior.
+
+<details>
+<summary>Versión anterior (v1.5.2.5)</summary>
 
 Los siete artefactos dieron **0 detecciones** en VirusTotal.
 
@@ -167,6 +182,8 @@ Los siete artefactos dieron **0 detecciones** en VirusTotal.
 | `Uninstall.exe` | `897a61716d45c2522059c3017f33844fdcf0f15d703610b644691a83e02ea7cf` | [0/69](https://www.virustotal.com/gui/file/897a61716d45c2522059c3017f33844fdcf0f15d703610b644691a83e02ea7cf) |
 | `Bakugan-Battle-Brawlers-Recomp-1.5.2.5-x86_64.AppImage` | `86bc59f4d03a809ba777e8a5b8f7c870f06a89e3bdd4be874e2e0d1161c50bd2` | [0/62](https://www.virustotal.com/gui/file/86bc59f4d03a809ba777e8a5b8f7c870f06a89e3bdd4be874e2e0d1161c50bd2) |
 | `Bakugan-Battle-Brawlers-Recomp-1.5.2.5-win64.zip` | `990e2c6e760411f4b7b74cf5465168547a89d30f8fd3029f6232c8dc3fc7d170` | [0/65](https://www.virustotal.com/gui/file/990e2c6e760411f4b7b74cf5465168547a89d30f8fd3029f6232c8dc3fc7d170) |
+
+</details>
 
 ### Rendimiento D3D12 y Gráficos
 - **AMD FSR 3.1 Frame Generation (Optical Flow)**: Interpolación de 30 FPS nativos hasta ~60 FPS presentados en arenas compatibles con **separación de HUD (`hudless`)**, manteniendo menús, cartas e interfaz nítidos y sin artefactos.

@@ -20,7 +20,7 @@
     }
   ],
   "prepare": {
-    "program": ["Bakugan-Battle-Brawlers-Recomp-1.5.2.5-x86_64.AppImage", "BakuganSetup.exe"],
+    "program": ["Bakugan-Battle-Brawlers-Recomp-1.5.2.7-x86_64.AppImage", "BakuganSetup.exe"],
     "args": ["--prepare", "--game={input:game}", "--data={data}"],
     "label": "Game data and EBOOT.elf extraction",
     "done": [
@@ -44,7 +44,7 @@
     ]
   },
   "start": {
-    "program": ["Bakugan-Battle-Brawlers-Recomp-1.5.2.5-x86_64.AppImage", "payload/BakuganLauncher.exe", "BakuganLauncher.exe"],
+    "program": ["Bakugan-Battle-Brawlers-Recomp-1.5.2.7-x86_64.AppImage", "payload/BakuganLauncher.exe", "BakuganLauncher.exe"],
     "args": ["--play", "--game", "{data}/game", "--data", "{data}"]
   },
   "config": [
