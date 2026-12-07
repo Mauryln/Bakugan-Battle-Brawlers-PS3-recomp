@@ -18,6 +18,9 @@
 #include <new>
 #include <string_view>
 
+extern "C" void cellAudioHostStallBegin(void);
+extern "C" void cellAudioHostStallEnd(void);
+
 namespace {
 using Microsoft::WRL::ComPtr;
 // Scene surface from the battle composite's RSX capture.
@@ -256,10 +259,17 @@ FfxErrorCode configure_dispatch(bool enabled, ID3D12Resource *hudless = nullptr,
                                static_cast<int>(content.width), static_cast<int>(content.height)};
     config.frameID = generation.frame_id;
     const bool prev_enabled = generation.enabled.load(std::memory_order_acquire);
+    const bool state_change = prev_enabled != enabled;
     // The proxy releases the previous interpolation before the next Present
     // returns. Its two Prepare slots and the display-indexed HUD-less buffers
-    // therefore stay live until the compute queue has consumed them.
+    // therefore stay live until the compute queue has consumed them. Toggling
+    // frameGenerationEnabled drains all presents and spawns/joins the proxy
+    // threads synchronously on frame_clock; hold guest audio if that stalls.
+    if (state_change)
+        cellAudioHostStallBegin();
     const FfxErrorCode result = ffxFsr3ConfigureFrameGeneration(generation.context.get(), &config);
+    if (state_change)
+        cellAudioHostStallEnd();
     if (result == FFX_OK) {
         generation.enabled.store(enabled, std::memory_order_release);
         if (av_sync_debug() && prev_enabled != enabled) {
@@ -325,8 +335,10 @@ void record_frame(void *commands, const rsx_d3d12_present_scene *scene) {
         generation.display.Height = display.Height;
         generation.render_size = depth_size;
         ComPtr<ID3D12Device> device;
+        cellAudioHostStallBegin();
         const FfxErrorCode result = SUCCEEDED(depth->GetDevice(IID_PPV_ARGS(&device)))
             ? create_context(device.Get()) : FFX_ERROR_NULL_DEVICE;
+        cellAudioHostStallEnd();
         if (result != FFX_OK) {
             generation.failed.store(true, std::memory_order_release);
             log_error("context creation", result);
@@ -415,6 +427,7 @@ void *create_swapchain(void *window, const void *desc, void *queue, void *factor
 
 void prepare_swapchain_resize(void*) {
     if (!generation.swapchain) return;
+    cellAudioHostStallBegin();
     const FfxErrorCode wait_result = ffxWaitForPresents(generation.swapchain);
     if (wait_result != FFX_OK)
         log_error("waiting for proxy presents", wait_result);
@@ -431,6 +444,7 @@ void prepare_swapchain_resize(void*) {
         generation.motion.Reset();
         generation.rtv.Reset();
     }
+    cellAudioHostStallEnd();
     generation.prepared_frame_id.store(0, std::memory_order_release);
     generation.reset_history.store(true, std::memory_order_release);
     generation.enabled.store(false, std::memory_order_release);

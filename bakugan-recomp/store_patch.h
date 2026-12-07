@@ -3,11 +3,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <utility>
 
 #include "port_region.h"
 
 namespace bakugan {
 
+constexpr uint32_t kStoreTableBaseVa = port_va(0x624920u);
+constexpr uint32_t kBakuganParamBaseVa = port_va(0x5FAC70u);
+constexpr uint32_t kModelTableBaseVa = port_va(0x5FDD68u);
 constexpr uint32_t kStoreTerrorclawVa = port_va(0x624B64u);
 constexpr uint32_t kStoreManionVa = port_va(0x624B8Cu);
 constexpr uint32_t kStoreRavenoidVa = port_va(0x624BA0u);
@@ -175,6 +179,81 @@ inline bool apply_naga_store_patch(uint8_t *vm, size_t vm_size) {
 
     // Unlock slot 38 via unused vanilla no-op Rule 7 without touching save data.
     detail::patch_unlock_rule(vm, kUnlockRule7Va, kUnlockPair7Va, 38u);
+    return true;
+}
+
+/* Preyas and its evolutions are Aquos in the shop, but keep their native
+ * battle attributes: Preyas rolls Aquos/Subterra/Darkus, Angelo is Aquos/Haos
+ * and Diablo is Aquos/Pyrus. */
+inline bool is_preyas_family_species(uint32_t sp) {
+    return sp == 6u || sp == 7u || sp == 8u || sp == 72u || sp == 81u || sp == 82u;
+}
+
+inline const std::array<uint8_t, 6> &preyas_battle_attrs(uint32_t sp) {
+    static constexpr std::array<uint8_t, 6> kPreyas = {0u, 1u, 1u, 0u, 1u, 0u};
+    static constexpr std::array<uint8_t, 6> kAngelo = {0u, 1u, 0u, 1u, 0u, 0u};
+    static constexpr std::array<uint8_t, 6> kDiablo = {1u, 1u, 0u, 0u, 0u, 0u};
+    if (sp == 6u || sp == 72u)
+        return kPreyas;
+    if (sp == 7u || sp == 81u)
+        return kAngelo;
+    return kDiablo;
+}
+
+inline bool apply_all_attributes_store_patch(uint8_t *vm, size_t vm_size) {
+    if (!vm || vm_size < kStoreTableBaseVa + 38u * 20u)
+        return false;
+
+    // Verify slot 0 (Dragonoid: sp=0, 20000 BP, 340G) and slot 37 (Battle Ax Vladitor: sp=65, 100000 BP, 470G).
+    static constexpr std::array<uint32_t, 3> kSlot0Header = {0u, 20000u, 340u};
+    static constexpr std::array<uint32_t, 3> kSlot37Header = {65u, 100000u, 470u};
+    if (!detail::match_be32s(vm, kStoreTableBaseVa, kSlot0Header) ||
+        !detail::match_be32s(vm, kStoreTableBaseVa + 37u * 20u, kSlot37Header)) {
+        return false;
+    }
+
+    static constexpr std::array<uint8_t, 6> kAllAttrs = {1u, 1u, 1u, 1u, 1u, 1u};
+    static constexpr std::array<uint8_t, 6> kAquosOnly = {0u, 1u, 0u, 0u, 0u, 0u};
+    for (uint32_t slot = 0; slot < 38u; ++slot) {
+        const uint32_t entry_va = kStoreTableBaseVa + slot * 20u;
+        const uint32_t sp = detail::read_be32(vm + entry_va);
+        const auto &shop_attrs = is_preyas_family_species(sp) ? kAquosOnly : kAllAttrs;
+        std::memcpy(vm + entry_va + 12u, shop_attrs.data(), shop_attrs.size());
+        if (sp < 66u) {
+            const uint32_t param_va = kBakuganParamBaseVa + sp * 24u;
+            const auto &battle_attrs =
+                is_preyas_family_species(sp) ? preyas_battle_attrs(sp) : kAllAttrs;
+            std::memcpy(vm + param_va + 9u, battle_attrs.data(), battle_attrs.size());
+        }
+    }
+
+    /* Player-owned main-character Bakugan remap to PM species 70..82 in battle.
+     * Enable all 6 attributes in BakuganParam[70..82] and redirect ModelTable[70..82]
+     * to the full partner rows (0..14) so Dragonoid, Hydranoid, Delta Dragonoid,
+     * Dual Hydranoid, Tigrerra, etc. retain their horns and complete geometry. */
+    static constexpr std::array<std::pair<uint32_t, uint32_t>, 13> kPmToPartner = {{
+        {70u, 0u},  {71u, 4u},  {72u, 6u},  {73u, 9u},  {74u, 11u}, {75u, 13u},
+        {76u, 1u},  {77u, 5u},  {78u, 10u}, {79u, 12u}, {80u, 14u}, {81u, 7u}, {82u, 8u},
+    }};
+    for (const auto &[pm_sp, partner_sp] : kPmToPartner) {
+        const uint32_t pm_param_va = kBakuganParamBaseVa + pm_sp * 24u;
+        if (pm_param_va + 24u <= vm_size) {
+            const auto &battle_attrs =
+                is_preyas_family_species(pm_sp) ? preyas_battle_attrs(pm_sp) : kAllAttrs;
+            std::memcpy(vm + pm_param_va + 9u, battle_attrs.data(), battle_attrs.size());
+        }
+    }
+    const uint32_t pm70_row_va = kModelTableBaseVa + 70u * 24u;
+    const uint32_t pm75_row_va = kModelTableBaseVa + 75u * 24u;
+    if (kModelTableBaseVa + 83u * 24u <= vm_size &&
+        detail::read_be32(vm + pm70_row_va) == 817u &&
+        detail::read_be32(vm + pm75_row_va) == 859u) {
+        for (const auto &[pm_sp, partner_sp] : kPmToPartner) {
+            std::memcpy(vm + kModelTableBaseVa + pm_sp * 24u,
+                        vm + kModelTableBaseVa + partner_sp * 24u,
+                        24u);
+        }
+    }
     return true;
 }
 

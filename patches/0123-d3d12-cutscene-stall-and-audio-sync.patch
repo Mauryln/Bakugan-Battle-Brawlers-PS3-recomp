@@ -1,0 +1,290 @@
+diff --git a/libs/audio/cellAudio.h b/libs/audio/cellAudio.h
+--- a/libs/audio/cellAudio.h
++++ b/libs/audio/cellAudio.h
+@@ -112,6 +112,11 @@
+ s32 cellAudioGetPortBlockTag(u32 portNum, u64 blockNo, u64* tag);
+ s32 cellAudioSetPersonalDevice(s32 iPersonalStream, s32 iDevice);
+ 
++/* Hold guest audio consumption during long host-only graphics stalls
++ * (shader/PSO compile, FSR context init) so real-time 3D cutscenes stay synced. */
++void cellAudioHostStallBegin(void);
++void cellAudioHostStallEnd(void);
++
+ /* NID: 0x28BC1409 */
+ s32 cellAudioUnsetPersonalDevice(s32 iPersonalStream);
+ 
+diff --git a/libs/audio/cellAudio.c b/libs/audio/cellAudio.c
+--- a/libs/audio/cellAudio.c
++++ b/libs/audio/cellAudio.c
+@@ -162,6 +162,42 @@
+ static u8      s_prev_mix_muted = 0;
+ static u64     s_debug_mix_seq = 0;
+ 
++#ifdef _WIN32
++static volatile LONG     s_host_stall_depth = 0;
++static volatile LONGLONG s_host_stall_start_qpc = 0;
++
++void cellAudioHostStallBegin(void)
++{
++    if (InterlockedIncrement(&s_host_stall_depth) == 1) {
++        LARGE_INTEGER now;
++        QueryPerformanceCounter(&now);
++        InterlockedExchange64(&s_host_stall_start_qpc, now.QuadPart);
++    }
++}
++
++void cellAudioHostStallEnd(void)
++{
++    if (InterlockedDecrement(&s_host_stall_depth) <= 0) {
++        InterlockedExchange64(&s_host_stall_start_qpc, 0);
++    }
++}
++
++static int audio_host_stall_holding(LONGLONG now_qpc, LONGLONG qpc_freq)
++{
++    if (InterlockedCompareExchange(&s_host_stall_depth, 0, 0) <= 0)
++        return 0;
++    const LONGLONG start = InterlockedCompareExchange64(&s_host_stall_start_qpc, 0, 0);
++    if (start <= 0 || now_qpc <= start)
++        return 0;
++    const LONGLONG elapsed = now_qpc - start;
++    /* Hold once a host-only compile/init exceeds one 30 FPS frame (~33.3 ms),
++     * capped at 10 s so audio can never freeze permanently. */
++    return elapsed >= qpc_freq / 30 && elapsed < qpc_freq * 10;
++}
++#else
++void cellAudioHostStallBegin(void) {}
++void cellAudioHostStallEnd(void) {}
++#endif
+ 
+ static int audio_debug_enabled(void)
+ {
+@@ -1063,6 +1099,25 @@
+             }
+         }
+         stall_waits = 0;
++        {
++            LARGE_INTEGER hold_now;
++            QueryPerformanceCounter(&hold_now);
++            if (audio_host_stall_holding(hold_now.QuadPart, qf.QuadPart)) {
++                blocks++;
++                memset(s_mix_buffer, 0, sizeof(s_mix_buffer));
++                if (s_prev_mix_lr[0] != 0.0f || s_prev_mix_lr[1] != 0.0f) {
++                    for (u32 s = 0; s < 64u; ++s) {
++                        float gain = (float)(63u - s) / 64.0f;
++                        s_mix_buffer[s * 2 + 0] = s_prev_mix_lr[0] * gain;
++                        s_mix_buffer[s * 2 + 1] = s_prev_mix_lr[1] * gain;
++                    }
++                    s_prev_mix_lr[0] = s_prev_mix_lr[1] = 0.0f;
++                }
++                s_prev_mix_muted = 1;
++                audio_backend_submit(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);
++                continue;
++            }
++        }
+         {
+             u32 queued = audio_backend_queued_frames(room);
+             unsigned max_wait = (queued >= 320u) ? 4u : (queued >= 192u ? 2u : 0u);
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -49,6 +49,8 @@
+ #include <d3dcompiler.h>
+ #include "rsx_fp_decompiler.h"
+ static int retire_frame_resources(ID3D12Resource** resource, ID3D12Resource** upload);
++extern void cellAudioHostStallBegin(void);
++extern void cellAudioHostStallEnd(void);
+ #include "rsx_d3d12_depth.h"
+ #if __has_include("stb_image.h")
+ #include "stb_image.h"
+@@ -268,7 +270,7 @@
+     int uses_c03, max_const_index;
+     u32 input_mask;
+ } VPVSEntry;
+-#define VP_VS_CACHE 128 /* wave uses 5+ distinct VPs; at 4 the cache
++#define VP_VS_CACHE 512 /* wave uses 5+ distinct VPs; at 4 the cache
+                          * thrashed every frame and eviction shifted slots
+                          * under recorded vs_idx values -- the display mesh
+                          * drew with the WRONG vertex program (sub-rect +
+@@ -309,7 +311,7 @@
+  * single frame, so the FIFO evicted entries that were needed again immediately
+  * and ~17 shaders were recompiled EVERY frame -- about half the frame's CPU
+  * time. Entries are small (a PSO pointer plus key fields). */
+-#define VP_FP_CACHE 256
++#define VP_FP_CACHE 2048
+ static wchar_t s_fp_cache_identity[160], s_pso_cache_identity[80];
+ static u64 pso_hash_bytes(u64 hash, const void* data, SIZE_T size);
+ static HRESULT create_graphics_pso(const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc,
+@@ -3032,8 +3034,10 @@
+     }
+     if (!vb) {
+         const double compile_start = rsx_stall_mark();
++        cellAudioHostStallBegin();
+         hr = D3DCompile(hlsl, strlen(hlsl), "guest_vp2", NULL, NULL,
+                         "main", "vs_5_0", 0, 0, &vb, &e);
++        cellAudioHostStallEnd();
+         rsx_stall_end("vs-compile", compile_start, hash);
+         if (e) e->lpVtbl->Release(e);
+         if (FAILED(hr) || !vb) {
+@@ -3610,18 +3614,51 @@
+ static void shader_cache_load(DiskShaderCache* c)
+ {
+     if (c->ready) return;
+-    if (!s_fp_cache_identity[0]) return;
+     c->ready = 1;
+     c->path[0] = 0;
+     wchar_t directory[MAX_PATH];
+     if (!shader_cache_directory(directory)) return;
+-    if (swprintf(c->path, MAX_PATH, L"%ls\\%ls_v%d_%ls.cache", directory,
+-                 c->prefix, c->version, s_fp_cache_identity) < 0) {
++    /* DXBC bytecode is driver- and GPU-independent; keep one file per format
++     * version so driver updates do not force cold shader compiles mid-cutscene. */
++    if (swprintf(c->path, MAX_PATH, L"%ls\\%ls_v%d_dxbc.cache", directory,
++                 c->prefix, c->version) < 0) {
+         c->path[0] = 0;
+         return;
+     }
+     printf("[%s] local shader cache: %ls\n", c->tag, c->path);
++    int migrated = 0;
+     FILE* file = _wfopen(c->path, L"rb");
++    if (!file) {
++        wchar_t legacy[MAX_PATH] = {0};
++        if (s_fp_cache_identity[0] &&
++            swprintf(legacy, MAX_PATH, L"%ls\\%ls_v%d_%ls.cache", directory,
++                     c->prefix, c->version, s_fp_cache_identity) > 0)
++            file = _wfopen(legacy, L"rb");
++        if (!file) {
++            wchar_t pattern[MAX_PATH];
++            WIN32_FIND_DATAW entry;
++            if (swprintf(pattern, MAX_PATH, L"%ls\\%ls_v%d_*.cache", directory,
++                         c->prefix, c->version) > 0) {
++                HANDLE find = FindFirstFileW(pattern, &entry);
++                if (find != INVALID_HANDLE_VALUE) {
++                    ULARGE_INTEGER newest = {0};
++                    wchar_t best[MAX_PATH] = {0};
++                    do {
++                        if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
++                        ULARGE_INTEGER ft = {{entry.ftLastWriteTime.dwLowDateTime,
++                                              entry.ftLastWriteTime.dwHighDateTime}};
++                        if (ft.QuadPart >= newest.QuadPart) {
++                            newest = ft;
++                            swprintf(best, MAX_PATH, L"%ls\\%ls", directory, entry.cFileName);
++                        }
++                    } while (FindNextFileW(find, &entry));
++                    FindClose(find);
++                    if (best[0]) file = _wfopen(best, L"rb");
++                }
++            }
++        }
++        migrated = file != NULL;
++    }
+     if (!file) return;
+     int truncated = 0;
+     fseek(file, 0, SEEK_END); long size = ftell(file); fseek(file, 0, SEEK_SET);
+@@ -3651,7 +3688,7 @@
+         } else free(data);
+     }
+     fclose(file);
+-    if (truncated) shader_cache_save(c);
++    if (truncated || (migrated && c->size > 0)) shader_cache_save(c);
+ }
+ 
+ static const void* fp_cache_get(u64 hash, u32* size)
+@@ -3758,7 +3795,7 @@
+     memcpy(hlsl, helper, sizeof helper - 1);
+ }
+ 
+-#define VP_FP_HT_CAP 1024u
++#define VP_FP_HT_CAP 8192u
+ typedef struct { u64 key_hash; u16 slot_plus1; } VPFPHtSlot;
+ static VPFPHtSlot s_vp_fp_ht[VP_FP_HT_CAP];
+ static int s_vp_fp_evict = 0;
+@@ -3988,8 +4025,10 @@
+         }
+     }
+     const double create_start = rsx_stall_mark();
++    cellAudioHostStallBegin();
+     HRESULT hr = s_d3d.device->lpVtbl->CreateGraphicsPipelineState(s_d3d.device, desc,
+                                                                   &IID_ID3D12PipelineState, (void**)out);
++    cellAudioHostStallEnd();
+     rsx_stall_end("pso-create", create_start, (u32)family);
+     if (SUCCEEDED(hr) && library) {
+         const double store_start = rsx_stall_mark();
+@@ -4081,7 +4120,7 @@
+         u32 cube_mask;
+         u32 depth_key;
+         u32 alpha_ctl;
+-        float depth_bias;
++        int depth_bias;
+         float slope_bias;
+         u32 packed_depth_units;
+         u32 page_gen;
+@@ -4451,8 +4490,10 @@
+         ps_code = pb->lpVtbl->GetBufferPointer(pb); ps_len = ps_disk_size;
+     } else {
+         const double compile_start = rsx_stall_mark();
++        cellAudioHostStallBegin();
+         hr = D3DCompile(hlsl, strlen(hlsl), "guest_fp", NULL, NULL,
+                         "main", "ps_5_0", 0, 0, &pb, &e);
++        cellAudioHostStallEnd();
+         rsx_stall_end("fp-compile", compile_start, fp_addr);
+         if (FAILED(hr) || !pb) {
+             static int _e2=0; if (PS3_LOG_FIRST(_e2, 16))
+@@ -7486,7 +7527,22 @@
+                   (want_fmt == DXGI_FORMAT_R32_FLOAT) ? 4u : 4u;
+         u32 pitch = (host_w * bpp + 255) & ~255u;
+         u32 src = cellGcmResolveOffset(off);
++        int has_guest_data = 0;
+         if (vm_base && src != 0xFFFFFFFFu) {
++            const u8* sp = vm_base + src;
++            const size_t total = (size_t)w * (size_t)h * (size_t)bpp;
++            size_t i = 0;
++            for (; i + 8 <= total; i += 8) {
++                u64 v;
++                memcpy(&v, sp + i, 8);
++                if (v) { has_guest_data = 1; break; }
++            }
++            for (; !has_guest_data && i < total; ++i)
++                if (sp[i]) has_guest_data = 1;
++        }
++        /* D3D12 committed DEFAULT textures start zero-initialized, so skip
++         * staging buffers and CPU copies when the guest surface is all zero. */
++        if (has_guest_data) {
+             D3D12_HEAP_PROPERTIES hu = {0}; hu.Type = D3D12_HEAP_TYPE_UPLOAD;
+             D3D12_RESOURCE_DESC bd = {0};
+             bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+@@ -7500,10 +7556,14 @@
+                 void* mp = NULL; D3D12_RANGE nr = {0,0};
+                 if (SUCCEEDED(r->up->lpVtbl->Map(r->up, 0, &nr, &mp)) && mp) {
+                     const u8* sp = vm_base + src;
++                    /* Expand scaled rows in cached RAM to avoid uncached reads
++                     * from the write-combined D3D12 upload heap. */
++                    const size_t host_row_bytes = (size_t)host_w * bpp;
++                    u8* row_buf = scale > 100 ? (u8*)malloc(host_row_bytes) : NULL;
+                     for (u32 y = 0; y < h; y++) {
+                         const u8* srow = sp + (u64)y * w * bpp;
+                         const u32 row = rsx_d3d12_scaled_extent(y, scale);
+-                        u8* drow = (u8*)mp + (u64)row * pitch;
++                        u8* drow = row_buf ? row_buf : ((u8*)mp + (u64)row * pitch);
+                         if (want_fmt == DXGI_FORMAT_R8G8B8A8_UNORM) {
+                             /* guest A8R8G8B8 (bytes A,R,G,B) -> R,G,B,A */
+                             for (u32 x = 0; x < w; x++) {
+@@ -7538,10 +7598,16 @@
+                                     memcpy(expanded + dx * bpp, expanded, bpp);
+                             }
+                             const u32 height = rsx_d3d12_scaled_extent(y + 1, scale) - row;
+-                            for (u32 dy = 1; dy < height; ++dy)
+-                                memcpy(drow + dy * pitch, drow, host_w * bpp);
++                            if (row_buf) {
++                                for (u32 dy = 0; dy < height; ++dy)
++                                    memcpy((u8*)mp + (u64)(row + dy) * pitch, row_buf, host_row_bytes);
++                            } else {
++                                for (u32 dy = 1; dy < height; ++dy)
++                                    memcpy(drow + dy * pitch, drow, host_row_bytes);
++                            }
+                         }
+                     }
++                    free(row_buf);
+                     r->up->lpVtbl->Unmap(r->up, 0, NULL);
+                     D3D12_TEXTURE_COPY_LOCATION cdst = {0}, csrc = {0};
+                     cdst.pResource = r->res;

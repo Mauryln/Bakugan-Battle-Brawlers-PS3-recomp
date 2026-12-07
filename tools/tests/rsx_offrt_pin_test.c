@@ -170,6 +170,8 @@ int main(void)
     s_d3d.draw_count = 4;
     off_rt_prepass();
     CHECK(off_rt_find(0x00010000u) == 0);
+    /* All-zero guest RTs rely on D3D12 zero-init and skip staging buffers. */
+    CHECK(s_d3d.off_rt[0].up == NULL);
 
     /* Frame 2: only sample 0x010000 while updating 0x020000 and introducing 0x050000. */
     s_d3d.draws[0] = (D3D12DrawRecord){

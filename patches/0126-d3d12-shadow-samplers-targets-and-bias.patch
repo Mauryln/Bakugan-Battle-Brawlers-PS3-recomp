@@ -1,0 +1,217 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -747,7 +747,11 @@
+     return d;
+ }
+ 
+-/* Called after retiring this parity, before opening its command list. */
++/* Called after the SRV/shadow pre-pass so dr->tex_depth and dr->shadow are
++ * populated for every draw. Raw depth/shadow textures must use point filtering
++ * with zero LOD bias because the decompiler performs manual 2x2 PCF after
++ * per-texel depth comparison; linear filtering would average raw depth values
++ * before comparing them. */
+ static int rsx_prepare_samplers(void)
+ {
+     for (u32 p = 0; p < SAMPLER_MAX_PAGES; ++p) s_sampler_pages[s_d3d.vp_parity][p].count = 0;
+@@ -761,10 +765,17 @@
+         for (u32 u = 0; u < RSX_MAX_TEXTURES; ++u) {
+             table[u] = rsx_sampler_desc(0x30303u, 0x01012000u, 0, 0, 0);
+             if (dr->tex[u].set && (dr->sampled_units & (1u << u))) {
+-                int allow_aniso = (dr->tex[u].mips > 1 && !dr->tex[u].cube && !dr->shadow[u].enabled);
++                const int raw_depth = dr->tex_depth[u] >= 0 || dr->shadow[u].enabled ||
++                    ((dr->packed_depth_units & (1u << u)) != 0);
++                int allow_aniso = (dr->tex[u].mips > 1 && !dr->tex[u].cube && !raw_depth);
+                 table[u] = rsx_sampler_desc(dr->tex[u].sampler_address,
+                     dr->tex[u].sampler_filter, dr->tex[u].sampler_control, dr->tex[u].sampler_border,
+                     allow_aniso);
++                if (raw_depth) {
++                    table[u].Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
++                    table[u].MaxAnisotropy = 1;
++                    table[u].MipLODBias = 0.0f;
++                }
+             }
+         }
+         u32 slot;
+@@ -3734,6 +3745,22 @@
+     if (isfinite(st->polygon_offset_scale)) *slope = st->polygon_offset_scale;
+ }
+ 
++/* Cap grazing-angle slope bias spikes on depth-only shadow passes without
++ * clamping normal curved-surface slopes (~72 deg). Scales inversely with the
++ * shadow map width so 720p/1080p stay acne-free and 4K stops steep triangles
++ * from pushing past the floor and punching holes in shadows. */
++static float rsx_shadow_depth_bias_clamp(u32 cmask, int depth_bias, float slope_bias,
++                                         u32 render_scale, u32 scene_scale)
++{
++    if (cmask || slope_bias == 0.0f) return 0.0f;
++    const u32 shadow_scale = (render_scale >= 300u && scene_scale == 100u)
++        ? 400u : (render_scale > 100u ? render_scale : 100u);
++    const float shadow_w = 1024.0f * (float)shadow_scale / 100.0f;
++    const float const_bias = fabsf((float)depth_bias / 16777215.0f);
++    float limit = const_bias + (fabsf(slope_bias) * 3.0f) / shadow_w;
++    if (limit > 0.02f) limit = 0.02f;
++    return slope_bias > 0.0f ? limit : -limit;
++}
+ 
+ static int fp_apply_packed_depth(char* hlsl, size_t capacity, u32 units, u32 cube_mask)
+ {
+@@ -4086,8 +4113,22 @@
+                                           u32 packed_depth_units,
+                                           D3D12_INDEX_BUFFER_STRIP_CUT_VALUE strip_cut)
+ {
+-    if (nrt < 1) nrt = 1; if (nrt > 4) nrt = 4;
+-    if (rtfmt == 0) rtfmt = DXGI_FORMAT_R8G8B8A8_UNORM;
++    /* CMASK_FORCE=1: ignore the guest colour mask (write RGBA on every draw). */
++    { static int _cf = -1; if (_cf < 0) _cf = getenv("CMASK_FORCE") ? 1 : 0;
++      if (_cf) cmask = 0xF; }
++    const DXGI_FORMAT alpha_rtfmt = !cmask
++        ? DXGI_FORMAT_R8G8B8A8_UNORM
++        : (rtfmt ? rtfmt : DXGI_FORMAT_R8G8B8A8_UNORM);
++    if (!cmask) {
++        /* Depth-only passes bind 0 RTVs in OMSetRenderTargets; match that in
++         * the PSO instead of declaring a phantom RGBA8 RTV format. */
++        nrt = 0;
++        rtfmt = DXGI_FORMAT_UNKNOWN;
++    } else {
++        if (nrt < 1) nrt = 1;
++        if (nrt > 4) nrt = 4;
++        if (rtfmt == 0) rtfmt = DXGI_FORMAT_R8G8B8A8_UNORM;
++    }
+     extern uint8_t* vm_base;
+     extern u32 cellGcmResolveOffset(u32);
+     if (!fp_addr || !vm_base) return NULL;
+@@ -4298,12 +4339,12 @@
+     if (n <= 0) { static int _e=0; if(PS3_LOG_FIRST(_e, 16)) printf("[FP] decompile fail (fp=0x%08X)\n", fp_addr); return NULL; }
+     if (fp_apply_packed_depth(hlsl, sizeof hlsl, packed_depth_units, cube_mask) < 0)
+         return NULL;
+-    if (s_render_scale > 100 && !cube_mask && !(packed_depth_units & 1u))
++    if (s_render_scale > 100 && !cube_mask && !(packed_depth_units & 1u) && !shadow[0].enabled)
+         fp_apply_hud_filter(hlsl, sizeof hlsl);
+     /* Alpha-masked depth passes must discard transparent fragments before
+      * writing depth. The reference is part of the PSO key, so each compiled
+      * comparison retains the state of its own draw. */
+-    if (fp_apply_alpha_test_for_draw(hlsl, sizeof(hlsl), alpha_ctl, rtfmt) < 0)
++    if (fp_apply_alpha_test_for_draw(hlsl, sizeof(hlsl), alpha_ctl, alpha_rtfmt) < 0)
+         return NULL;
+     /* FP_LIST=1: every program the title actually compiles, with its size. A
+      * fragment program that hangs the GPU shows up here as an implausible
+@@ -4522,12 +4563,8 @@
+     pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+     pd.RasterizerState.DepthBias = depth_bias;
+     pd.RasterizerState.SlopeScaledDepthBias = slope_bias;
+-    /* Cap grazing-angle slope bias spikes on depth-only shadow passes so
+-     * steep head/hair/collar triangles cannot push past the floor and punch
+-     * bright holes inside character shadows. Constant 6000/2^24 (~0.00036)
+-     * and normal slopes stay well below 0.0015. */
+-    if (!cmask && depth_bias > 0 && slope_bias > 0.0f)
+-        pd.RasterizerState.DepthBiasClamp = 0.0015f;
++    pd.RasterizerState.DepthBiasClamp = rsx_shadow_depth_bias_clamp(
++        cmask, depth_bias, slope_bias, s_render_scale, s_scene_scale);
+     /* Guest face culling. CULL_OFF=1 forces double-sided, the old
+      * unconditional behaviour -- geometry that vanishes under culling is a
+      * winding/front-face problem, not a missing draw. */
+@@ -4569,11 +4606,6 @@
+      * therefore means the guest EXPLICITLY masked every channel -- a depth-only
+      * pass (e.g. DeferredShading's shadow-map generation). Honour it: forcing 0
+      * back to 0xF splatters the depth pass's fragment colour onto the target. */
+-    /* CMASK_FORCE=1: ignore the guest colour mask (write RGBA on every draw).
+-     * A mis-decoded mask makes geometry rasterize correctly and write nothing,
+-     * which is indistinguishable from "the draw never happened". */
+-    { static int _cf = -1; if (_cf < 0) _cf = getenv("CMASK_FORCE") ? 1 : 0;
+-      if (_cf) cmask = 0xF; }
+     for (int _r = 0; _r < nrt; _r++)
+         pd.BlendState.RenderTarget[_r].RenderTargetWriteMask = (UINT8)(cmask & 0xF);
+     pd.DSVFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
+@@ -9296,7 +9328,6 @@
+     double flush_start = perf_on() ? perf_now() : 0.0;
+     release_retired_resources(recorded_parity);
+     vp_release_frame_psos(recorded_parity);
+-    if (!rsx_prepare_samplers()) { render_frame_abort(0); return; }
+     if (perf_on()) s_perf_flush += perf_now() - flush_start;
+     /* Compile the real vertex program once its microcode is captured, and keep
+      * the constant bank uploaded for the VS. */
+@@ -9992,6 +10023,8 @@
+         if (perf_on()) s_perf_pso += perf_now() - _ps0;
+     }
+ 
++    if (!rsx_prepare_samplers()) { render_frame_abort(1); return; }
++
+     /* Transition render target to RENDER_TARGET state */
+     D3D12_RESOURCE_BARRIER barrier = {0};
+     barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+@@ -10176,6 +10209,8 @@
+             u32 vp_last_topology = RSX_TOPOLOGY_TRIANGLES;
+             u32 bound_sampler_page = ~0u;
+             int cur_zeta = -2;
++            int cur_readonly_depth = -1;
++            int cur_depth_only = -1;
+             D3D12_CPU_DESCRIPTOR_HANDLE default_dsv = dsv_handle;
+             int cur_rt = -1;                       /* target A: -1 = backbuffer */
+             float vp_last_w = 0, vp_last_h = 0;    /* for DRAWARGS */
+@@ -10201,6 +10236,10 @@
+                         subvp_capture(fi);
+                         s_d3d.cmd_list->lpVtbl->OMSetRenderTargets(
+                             s_d3d.cmd_list, 1, &rtv_handle, FALSE, &dsv_handle);
++                        cur_rt = -2;
++                        cur_zeta = -2;
++                        cur_readonly_depth = -1;
++                        cur_depth_only = -1;
+                     }
+                 }
+                 int want_zeta = dr->zeta_slot;
+@@ -10209,7 +10248,8 @@
+                     for (u32 u = 0; u < RSX_MAX_TEXTURES; ++u)
+                         if (dr->tex_depth[u] == want_zeta) readonly_depth = 1;
+                 dsv_handle = want_zeta >= 0 ? depth_pool_dsv(want_zeta, readonly_depth) : default_dsv;
+-                if (want_zeta >= 0 && (dr->is_clear || (dr->depth_key & 1u)))
++                const int want_dsv = dr->is_clear || (dr->depth_key & 1u);
++                if (want_zeta >= 0 && want_dsv)
+                     depth_pool_transition(s_d3d.cmd_list, want_zeta, readonly_depth
+                         ? (D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)
+                         : D3D12_RESOURCE_STATE_DEPTH_WRITE);
+@@ -10223,8 +10263,11 @@
+                 int wantm[3];
+                 for (int _m = 0; _m < 3; _m++)
+                     wantm[_m] = dr->rt_mrt[_m] ? off_rt_find(dr->rt_mrt[_m]) : -1;
+-                if (want_zeta != cur_zeta || want != cur_rt || wantm[0] != cur_m[0] ||
+-                    wantm[1] != cur_m[1] || wantm[2] != cur_m[2]) {
++                const int depth_only = dr->is_clear ? !(dr->clear_mask & 0xF0u) : !dr->cmask;
++                const int target_changed = want_zeta != cur_zeta || want != cur_rt ||
++                    wantm[0] != cur_m[0] || wantm[1] != cur_m[1] || wantm[2] != cur_m[2];
++                if (target_changed || readonly_depth != cur_readonly_depth ||
++                    depth_only != cur_depth_only) {
+                     D3D12_CPU_DESCRIPTOR_HANDLE rh[4];
+                     UINT nrt = 1;
+                     rh[0] = rtv_handle;
+@@ -10242,10 +10285,10 @@
+                     D3D12_RECT sc = {0, 0, (LONG)vp.Width, (LONG)vp.Height};
+                     vp_last_w = vp.Width; vp_last_h = vp.Height;
+                     s_d3d.cmd_list->lpVtbl->OMSetRenderTargets(s_d3d.cmd_list,
+-                        !dr->cmask ? 0 : nrt, rh, FALSE, &dsv_handle);
++                        depth_only ? 0 : nrt, rh, FALSE, want_dsv ? &dsv_handle : NULL);
+                     s_d3d.cmd_list->lpVtbl->RSSetViewports(s_d3d.cmd_list, 1, &vp);
+                     s_d3d.cmd_list->lpVtbl->RSSetScissorRects(s_d3d.cmd_list, 1, &sc);
+-                    if (want_zeta < 0)
++                    if (want_zeta < 0 && target_changed)
+                         s_d3d.cmd_list->lpVtbl->ClearDepthStencilView(s_d3d.cmd_list, dsv_handle,
+                             D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.0f, 0, 0, NULL);
+                     /* RT_CLEARDBG=2: magenta-clear the surface the DRAWS bind,
+@@ -10273,6 +10316,8 @@
+                         s_d3d.cmd_list->lpVtbl->DrawInstanced(s_d3d.cmd_list, 3, 1, 0, 0);
+                     }
+                     cur_zeta = want_zeta;
++                    cur_readonly_depth = readonly_depth;
++                    cur_depth_only = depth_only;
+                     cur_rt = want;
+                     for (int _m = 0; _m < 3; _m++) cur_m[_m] = wantm[_m];
+                 }
+@@ -10526,6 +10571,8 @@
+                             s_d3d.cmd_list->lpVtbl->SetGraphicsRootDescriptorTable(s_d3d.cmd_list, 1, gh_base);
+                             cur_rt = -2;
+                             cur_zeta = -2;
++                            cur_readonly_depth = -1;
++                            cur_depth_only = -1;
+                             bound_sampler_page = ~0u;
+                             vp_last_topology = ~0u;
+                         }

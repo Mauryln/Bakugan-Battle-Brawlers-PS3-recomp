@@ -776,6 +776,38 @@ int main() {
             CHECK(fast.sensors[axis] > slow.sensors[axis]);
         CHECK(mouse_peak(8, false).sensors == mouse_peak(0, false).sensors);
 
+        // A mouse only has X and Y, so the driven axis follows the pointer while
+        // Z stays synthesized and the per-axis deltas the guest compares stay
+        // above its 1.0/1.2/1.5 G thresholds.
+        const auto mouse_shake = [&](int dx, int dy) {
+            SixaxisState state;
+            MotionPulse button;
+            return make_keyboard_mouse_report({}, 0, 0, cfg, 0.004f, 20,
+                state, button, true, {}, true, dx, dy);
+        };
+        const auto horizontal = mouse_shake(20, 0);
+        const auto vertical = mouse_shake(0, 20);
+        CHECK(horizontal.sensors[0] > 512 + 250);
+        CHECK(vertical.sensors[1] > 399 + 250);
+        CHECK(horizontal.sensors[1] > 399 + 100); /* cross axis keeps moving */
+        CHECK(vertical.sensors[0] > 512 + 100);
+        CHECK(horizontal.sensors[2] != 512); /* Z is never left flat */
+        CHECK(vertical.sensors[2] != 512);
+        {
+            // The vertical pulse stays centered on the -1G rest so both
+            // polarities reach the guest across a held shake.
+            SixaxisState state;
+            MotionPulse button;
+            uint16_t lo = 1023, hi = 0;
+            for (uint64_t ms = 20; ms < 200; ms += 4) {
+                const auto rep = make_keyboard_mouse_report({}, 0, 0, cfg, 0.004f, ms,
+                    state, button, true, {}, true, 0, 12);
+                lo = std::min(lo, rep.sensors[1]);
+                hi = std::max(hi, rep.sensors[1]);
+            }
+            CHECK(lo < 399 && hi > 399);
+        }
+
         const auto stick_peak = [&](float travel) {
             SixaxisState state;
             MotionPulse button;
@@ -787,6 +819,37 @@ int main() {
         const auto slow_stick = stick_peak(0.015f), fast_stick = stick_peak(0.10f);
         for (size_t axis = 0; axis < 3; ++axis)
             CHECK(fast_stick.sensors[axis] > slow_stick.sensors[axis]);
+
+        // Pads without a gyro (or in Right stick only mode) shake with the raw
+        // right stick: the deadzoned mapping would erase a small wiggle, and the
+        // raw sample must only affect the minigame, never the reported stick.
+        {
+            Config pad_cfg = cfg;
+            pad_cfg.motion = MotionMode::RightStick;
+            const std::array<uint16_t, 4> neutral{512, 399, 512, 512};
+            SixaxisState raw_state, mapped_state;
+            MotionPulse raw_button, mapped_button;
+            make_gamepad_report({}, pad_cfg, false, fa, {}, 0.004f, 0, raw_state, raw_button, true, 0.05f, 0.0f);
+            make_gamepad_report({}, pad_cfg, false, fa, {}, 0.004f, 0, mapped_state, mapped_button, true);
+            const auto raw_rep = make_gamepad_report({}, pad_cfg, false, fa, {}, 0.004f, 4,
+                raw_state, raw_button, true, -0.05f, 0.0f);
+            const auto mapped_rep = make_gamepad_report({}, pad_cfg, false, fa, {}, 0.004f, 4,
+                mapped_state, mapped_button, true);
+            CHECK(mapped_rep.sensors == neutral); /* inside the deadzone */
+            CHECK(raw_rep.sensors[0] != 512);     /* driven X */
+            CHECK(raw_rep.sensors[2] != 512);     /* synthesized Z */
+            CHECK(raw_rep.rx == 128 && raw_rep.ry == 128);
+            const auto idle_rep = make_gamepad_report({}, pad_cfg, false, fa, {}, 0.004f, 8,
+                raw_state, raw_button, false, -0.05f, 0.0f);
+            CHECK(idle_rep.sensors == neutral);   /* minigame only */
+
+            SixaxisState vy_state;
+            MotionPulse vy_button;
+            make_gamepad_report({}, pad_cfg, false, fa, {}, 0.004f, 0, vy_state, vy_button, true, 0.0f, 0.05f);
+            const auto vy_rep = make_gamepad_report({}, pad_cfg, false, fa, {}, 0.004f, 4,
+                vy_state, vy_button, true, 0.0f, -0.05f);
+            CHECK(vy_rep.sensors[1] > 700);       /* vertical drives Y */
+        }
     }
 
     // Physical motion interrupts a synthetic shake immediately and holds
@@ -2107,6 +2170,185 @@ int main() {
         bakugan::D00Overlay bad_ov;
         CHECK(!bakugan::load_d00_overlay(syn_bin_path.string(), (tmp_root / "mods").string(), bad_ov, true));
         std::filesystem::remove_all(tmp_root, ec);
+    }
+
+    // All-attribute Bakugan store patch + universal 3D/2D attribute recolor tests.
+    {
+        std::vector<uint8_t> vm(bakugan::kNagaPatchMinVmSize + 0x100u, 0u);
+        // Slot 0: Dragonoid (sp=0, 20000 BP, 340G, Pyrus only)
+        bakugan::detail::write_be32(vm.data() + bakugan::kStoreTableBaseVa + 0u, 0u);
+        bakugan::detail::write_be32(vm.data() + bakugan::kStoreTableBaseVa + 4u, 20000u);
+        bakugan::detail::write_be32(vm.data() + bakugan::kStoreTableBaseVa + 8u, 340u);
+        vm[bakugan::kStoreTableBaseVa + 12u] = 1u;
+        // Slot 37: Battle Ax Vladitor (sp=65, 100000 BP, 470G, Darkus only)
+        const uint32_t s37 = bakugan::kStoreTableBaseVa + 37u * 20u;
+        bakugan::detail::write_be32(vm.data() + s37 + 0u, 65u);
+        bakugan::detail::write_be32(vm.data() + s37 + 4u, 100000u);
+        bakugan::detail::write_be32(vm.data() + s37 + 8u, 470u);
+        vm[s37 + 16u] = 1u;
+        // Preyas family shop slots: 4/5/6 = Preyas/Angelo/Diablo, sold as Aquos only.
+        const uint32_t preyas_slots[3] = {4u, 5u, 6u};
+        const uint32_t preyas_species[3] = {6u, 7u, 8u};
+        for (uint32_t i = 0; i < 3u; ++i) {
+            const uint32_t s = bakugan::kStoreTableBaseVa + preyas_slots[i] * 20u;
+            bakugan::detail::write_be32(vm.data() + s + 0u, preyas_species[i]);
+            bakugan::detail::write_be32(vm.data() + s + 4u, 20000u);
+            bakugan::detail::write_be32(vm.data() + s + 8u, 340u);
+            vm[s + 12u + 1u] = 1u; // vanilla shop availability: Aquos
+        }
+        auto set_param = [&](uint32_t sp, std::array<uint8_t, 6> avail, std::array<uint8_t, 6> tail) {
+            const uint32_t p = bakugan::kBakuganParamBaseVa + sp * 24u;
+            std::memcpy(vm.data() + p + 9u, avail.data(), avail.size());
+            std::memcpy(vm.data() + p + 15u, tail.data(), tail.size());
+        };
+        set_param(6u,  {0u, 1u, 0u, 0u, 0u, 0u}, {0u, 0u, 1u, 0u, 1u, 0u});
+        set_param(7u,  {0u, 1u, 0u, 0u, 0u, 0u}, {0u, 0u, 0u, 1u, 0u, 0u});
+        set_param(8u,  {0u, 1u, 0u, 0u, 0u, 0u}, {1u, 0u, 0u, 0u, 0u, 0u});
+        set_param(72u, {0u, 1u, 0u, 0u, 0u, 0u}, {0u, 0u, 1u, 0u, 1u, 0u});
+        set_param(81u, {0u, 1u, 0u, 0u, 0u, 0u}, {0u, 0u, 0u, 1u, 0u, 0u});
+        set_param(82u, {0u, 1u, 0u, 0u, 0u, 0u}, {1u, 0u, 0u, 0u, 0u, 0u});
+
+        // Populate partner and PM ModelTable rows so apply_all_attributes_store_patch redirects PM 70..82 -> 0..14.
+        for (uint32_t a = 0; a < 6u; ++a) {
+            bakugan::detail::write_be32(vm.data() + bakugan::kModelTableBaseVa + 0u * 24u + a * 4u, 43u);
+            bakugan::detail::write_be32(vm.data() + bakugan::kModelTableBaseVa + 13u * 24u + a * 4u, 121u);
+            bakugan::detail::write_be32(vm.data() + bakugan::kModelTableBaseVa + 70u * 24u + a * 4u, 817u);
+            bakugan::detail::write_be32(vm.data() + bakugan::kModelTableBaseVa + 75u * 24u + a * 4u, 859u);
+        }
+
+        CHECK(bakugan::apply_all_attributes_store_patch(vm.data(), vm.size()));
+        for (uint32_t a = 0; a < 6u; ++a) {
+            CHECK(vm[bakugan::kStoreTableBaseVa + 12u + a] == 1u);
+            CHECK(vm[s37 + 12u + a] == 1u);
+            CHECK(vm[bakugan::kBakuganParamBaseVa + 0u * 24u + 9u + a] == 1u);
+            CHECK(vm[bakugan::kBakuganParamBaseVa + 65u * 24u + 9u + a] == 1u);
+            CHECK(vm[bakugan::kBakuganParamBaseVa + 70u * 24u + 9u + a] == 1u);
+            CHECK(vm[bakugan::kBakuganParamBaseVa + 75u * 24u + 9u + a] == 1u);
+            CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kModelTableBaseVa + 70u * 24u + a * 4u) == 43u);
+            CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kModelTableBaseVa + 75u * 24u + a * 4u) == 121u);
+        }
+
+        auto check_mask = [&](uint32_t va, const std::array<uint8_t, 6>& expected) {
+            for (uint32_t a = 0; a < 6u; ++a)
+                CHECK(vm[va + a] == expected[a]);
+        };
+        // Preyas family is Aquos-only in the shop.
+        for (uint32_t slot = 4u; slot <= 6u; ++slot)
+            check_mask(bakugan::kStoreTableBaseVa + slot * 20u + 12u, {0u, 1u, 0u, 0u, 0u, 0u});
+        // Native battle attributes: Preyas keeps its roulette; Angelo/Diablo keep their dual attribute.
+        check_mask(bakugan::kBakuganParamBaseVa + 6u * 24u + 9u, {0u, 1u, 1u, 0u, 1u, 0u});
+        check_mask(bakugan::kBakuganParamBaseVa + 7u * 24u + 9u, {0u, 1u, 0u, 1u, 0u, 0u});
+        check_mask(bakugan::kBakuganParamBaseVa + 8u * 24u + 9u, {1u, 1u, 0u, 0u, 0u, 0u});
+        check_mask(bakugan::kBakuganParamBaseVa + 72u * 24u + 9u, {0u, 1u, 1u, 0u, 1u, 0u});
+        check_mask(bakugan::kBakuganParamBaseVa + 81u * 24u + 9u, {0u, 1u, 0u, 1u, 0u, 0u});
+        check_mask(bakugan::kBakuganParamBaseVa + 82u * 24u + 9u, {1u, 1u, 0u, 0u, 0u, 0u});
+        // Evolution masks stay intact.
+        check_mask(bakugan::kBakuganParamBaseVa + 7u * 24u + 15u, {0u, 0u, 0u, 1u, 0u, 0u});
+        check_mask(bakugan::kBakuganParamBaseVa + 8u * 24u + 15u, {1u, 0u, 0u, 0u, 0u, 0u});
+        check_mask(bakugan::kBakuganParamBaseVa + 81u * 24u + 15u, {0u, 0u, 0u, 1u, 0u, 0u});
+        check_mask(bakugan::kBakuganParamBaseVa + 82u * 24u + 15u, {1u, 0u, 0u, 0u, 0u, 0u});
+        // Slot 38 (Naga mod) must remain untouched.
+        CHECK(vm[bakugan::kStoreNagaSlotVa + 12u] == 0u);
+        CHECK(bakugan::PortraitPatchCache::kMaxSpecies >= 83u);
+
+        // Filename attribute parser (including Battle Ax Vladitor's 31-char truncated "_DA.").
+        CHECK(bakugan::portrait_detail::parse_attr_from_gtf_name("00_Dragonoid_P_FI.gtf") == 0u);
+        CHECK(bakugan::portrait_detail::parse_attr_from_gtf_name("65_Battle_Ax_Vladitor2_U_03_DA.") == 4u);
+        CHECK(bakugan::portrait_detail::is_non_diffuse_gtf_name("ramp_FI.gtf"));
+        CHECK(bakugan::portrait_detail::is_non_diffuse_gtf_name("09_Gorem_P_n_EA.gtf"));
+        CHECK(!bakugan::portrait_detail::is_non_diffuse_gtf_name("00_Dragonoid_P_FI.gtf"));
+
+        // Color remapper sanity: preserves dark ink, shifts Pyrus red -> Aquos blue, lifts Darkus -> Pyrus red.
+        CHECK(bakugan::portrait_detail::map_rgb565_attr(0x0000u, 0u, 1u) == 0x0000u);
+        const uint16_t pyrus_red = static_cast<uint16_t>((28u << 11) | (4u << 5) | 3u);
+        const uint16_t aquos_out = bakugan::portrait_detail::map_rgb565_attr(pyrus_red, 0u, 1u);
+        CHECK((aquos_out & 31u) > ((aquos_out >> 11) & 31u)); // Blue channel dominates Red
+        const uint16_t darkus_charcoal = static_cast<uint16_t>((8u << 11) | (16u << 5) | 9u);
+        const uint16_t pyrus_from_da = bakugan::portrait_detail::map_rgb565_attr(darkus_charcoal, 4u, 0u);
+        CHECK(((pyrus_from_da >> 11) & 31u) > (pyrus_from_da & 31u)); // Red dominates Blue
+        // Dragonoid golden horn (H~31 deg, S~0.73, V~0.81) must stay golden in Darkus/Aquos/Haos.
+        const uint16_t drago_horn_gold = static_cast<uint16_t>((25u << 11) | (34u << 5) | 7u);
+        CHECK(bakugan::portrait_detail::map_rgb565_attr(drago_horn_gold, 0u, 4u) == drago_horn_gold);
+        CHECK(bakugan::portrait_detail::map_rgb565_attr(drago_horn_gold, 0u, 1u) == drago_horn_gold);
+        CHECK(bakugan::portrait_detail::map_rgb565_attr(drago_horn_gold, 0u, 3u) == drago_horn_gold);
+        // Darkus -> Haos shadow curve must be smooth and monotonic without harsh jump/clipping.
+        const uint16_t da_shadow = static_cast<uint16_t>((3u << 11) | (6u << 5) | 3u);
+        const uint16_t da_mid    = static_cast<uint16_t>((6u << 11) | (12u << 5) | 6u);
+        const uint16_t da_hi     = static_cast<uint16_t>((12u << 11) | (24u << 5) | 12u);
+        const uint16_t haos_sh   = bakugan::portrait_detail::map_rgb565_attr(da_shadow, 4u, 3u);
+        const uint16_t haos_md   = bakugan::portrait_detail::map_rgb565_attr(da_mid, 4u, 3u);
+        const uint16_t haos_hi   = bakugan::portrait_detail::map_rgb565_attr(da_hi, 4u, 3u);
+        CHECK(((haos_sh >> 5) & 63u) < ((haos_md >> 5) & 63u));
+        CHECK(((haos_md >> 5) & 63u) < ((haos_hi >> 5) & 63u));
+        CHECK(((haos_hi >> 5) & 63u) < 62u); // No blown-out clipping
+        // Hydranoid / Dual Hydranoid bright blue-indigo battle neck (H~234, S~0.67, V~0.68) must become neutral Haos silver, not stay blue-purple.
+        const uint16_t hydra_neck = static_cast<uint16_t>((7u << 11) | (16u << 5) | 21u);
+        const uint16_t hydra_haos = bakugan::portrait_detail::map_rgb565_attr(hydra_neck, 4u, 3u);
+        const uint32_t hr = (hydra_haos >> 11) & 31u;
+        const uint32_t hb = hydra_haos & 31u;
+        CHECK(hr >= 18u && hb >= 20u && (hb - hr) <= 6u);
+
+        // Synthetic 3D model PAR\x02: slot 0 diffuse (_DA.), slot 1 normal (_n_DA.gtf), slot 2 ramp (ramp_DA.gtf).
+        std::vector<uint8_t> par(0x300u, 0u);
+        std::memcpy(par.data(), "PAR\x02", 4);
+        bakugan::detail::write_be32(par.data() + 8u, 3u);
+        const uint32_t gtf_offs[3] = {0x100u, 0x160u, 0x1C0u};
+        const char* names[3] = {"65_Battle_Ax_Vladitor2_U_03_DA.", "65_Vlad_P_n_DA.gtf", "ramp_DA.gtf"};
+        for (uint32_t k = 0; k < 3u; ++k) {
+            bakugan::detail::write_be32(par.data() + 16u + k * 4u, gtf_offs[k]);
+            const size_t nlen = std::strlen(names[k]);
+            std::memcpy(par.data() + 0x20u + k * 32u, names[k], nlen < 31u ? nlen : 31u);
+            bakugan::detail::write_be32(par.data() + gtf_offs[k] + 0x10u, 0x30u);
+            bakugan::detail::write_be32(par.data() + gtf_offs[k] + 0x14u, 8u);
+            par[gtf_offs[k] + 0x18u] = 0x86u;
+            bakugan::portrait_detail::write_le16(par.data() + gtf_offs[k] + 0x30u, darkus_charcoal);
+            bakugan::portrait_detail::write_le16(par.data() + gtf_offs[k] + 0x32u, 0x2104u);
+        }
+        // Matching attribute (DA -> DA) must do nothing.
+        CHECK(bakugan::patch_bakugan_model_par_for_attr(par.data(), par.size(), 4u) == 0u);
+        // Different attribute (DA -> FI) must patch only slot 0 (skip normal + ramp), and be idempotent.
+        CHECK(bakugan::patch_bakugan_model_par_for_attr(par.data(), par.size(), 0u) == 1u);
+        CHECK(bakugan::portrait_detail::read_le16(par.data() + gtf_offs[0] + 0x30u) != darkus_charcoal);
+        CHECK(bakugan::portrait_detail::read_le16(par.data() + gtf_offs[1] + 0x30u) == darkus_charcoal);
+        CHECK(bakugan::portrait_detail::read_le16(par.data() + gtf_offs[2] + 0x30u) == darkus_charcoal);
+        CHECK(bakugan::patch_bakugan_model_par_for_attr(par.data(), par.size(), 0u) == 0u);
+
+        // Synthetic 3D model PAR\x02 with DXT3 (0x87, Storm Skyress) and DXT5 (0x88, Sirenoid) diffuse textures.
+        std::vector<uint8_t> par_dxt35(0x300u, 0u);
+        std::memcpy(par_dxt35.data(), "PAR\x02", 4);
+        bakugan::detail::write_be32(par_dxt35.data() + 8u, 2u);
+        const uint32_t offs35[2] = {0x100u, 0x180u};
+        const char* names35[2] = {"12_Storm_Skyress_1_WI.gtf", "27sirenoid02_WA.gtf"};
+        const uint8_t fmts35[2] = {0x87u, 0x88u};
+        for (uint32_t k = 0; k < 2u; ++k) {
+            bakugan::detail::write_be32(par_dxt35.data() + 16u + k * 4u, offs35[k]);
+            std::memcpy(par_dxt35.data() + 0x20u + k * 32u, names35[k], std::strlen(names35[k]));
+            bakugan::detail::write_be32(par_dxt35.data() + offs35[k] + 0x10u, 0x30u);
+            bakugan::detail::write_be32(par_dxt35.data() + offs35[k] + 0x14u, 16u);
+            par_dxt35[offs35[k] + 0x18u] = fmts35[k];
+            const uint16_t src_c = (k == 0u) ? static_cast<uint16_t>((4u << 11) | (52u << 5) | 8u)
+                                             : static_cast<uint16_t>((3u << 11) | (24u << 5) | 28u);
+            bakugan::portrait_detail::write_le16(par_dxt35.data() + offs35[k] + 0x30u + 8u, src_c);
+            bakugan::portrait_detail::write_le16(par_dxt35.data() + offs35[k] + 0x30u + 10u, 0x2104u);
+        }
+        CHECK(bakugan::patch_bakugan_model_par_for_attr(par_dxt35.data(), par_dxt35.size(), 0u) == 2u);
+        CHECK(bakugan::patch_bakugan_model_par_for_attr(par_dxt35.data(), par_dxt35.size(), 0u) == 0u);
+
+        // Gorem / Hammer Gorem olive-green shoulder (H~86 deg, S~0.41, V~0.65) must recolor smoothly to Pyrus red, not stay green.
+        const uint16_t gorem_olive = static_cast<uint16_t>((16u << 11) | (41u << 5) | 12u);
+        const uint16_t gorem_pyrus = bakugan::portrait_detail::map_rgb565_attr(gorem_olive, 2u, 0u);
+        CHECK(((gorem_pyrus >> 11) & 31u) > (((gorem_pyrus >> 5) & 63u) / 2u)); // Red dominates Green
+        // Hammer Gorem bright gold forehead trim (H~46 deg, S~0.68, V~0.87) stays gold; emerald eyes (H~132 deg) stay green.
+        const uint16_t gorem_gold = static_cast<uint16_t>((27u << 11) | (46u << 5) | 9u);
+        CHECK(bakugan::portrait_detail::map_rgb565_attr(gorem_gold, 2u, 0u) == gorem_gold);
+        const uint16_t emerald_eye = static_cast<uint16_t>((5u << 11) | (44u << 5) | 9u);
+        CHECK(bakugan::portrait_detail::map_rgb565_attr(emerald_eye, 2u, 0u) == emerald_eye);
+        // Preyas purple battle body (H~270 deg, S~0.65, V~0.65) must recolor cleanly from Aquos to Ventus & Pyrus.
+        const uint16_t preyas_purple = static_cast<uint16_t>((14u << 11) | (14u << 5) | 20u);
+        const uint16_t preyas_ventus = bakugan::portrait_detail::map_rgb565_attr(preyas_purple, 1u, 5u);
+        CHECK((((preyas_ventus >> 5) & 63u) / 2u) > (preyas_ventus & 31u)); // Green dominates Blue
+        const uint16_t preyas_pyrus = bakugan::portrait_detail::map_rgb565_attr(preyas_purple, 1u, 0u);
+        CHECK(((preyas_pyrus >> 11) & 31u) > (preyas_pyrus & 31u)); // Red dominates Blue
     }
 
     std::printf("Player config / input model: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);

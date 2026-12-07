@@ -2,13 +2,18 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <mutex>
 #include <string>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace bakugan {
@@ -31,9 +36,25 @@ struct PortraitPatchCache {
     PortraitPack3 manion_aquos;
     PortraitPack3 manion_darkus;
     PortraitPack3 terrorclaw_ventus;
+    static constexpr size_t kMaxSpecies = 96u;
+    std::array<PortraitPack3, kMaxSpecies> species_base;
+    std::array<uint8_t, kMaxSpecies> species_base_attr = [] {
+        std::array<uint8_t, kMaxSpecies> a{};
+        a.fill(0xFFu);
+        return a;
+    }();
+    size_t species_loaded = 0;
 };
 
 namespace portrait_detail {
+
+/* Diagnostic only: BAKUGAN_MODEL_TRACE=1 logs which 3D textures are recolored,
+ * skipped by the idempotency set, or left untouched for each model bank. */
+inline bool model_trace_enabled()
+{
+    static const bool enabled = std::getenv("BAKUGAN_MODEL_TRACE") != nullptr;
+    return enabled;
+}
 
 inline uint32_t read_be32(const uint8_t* p)
 {
@@ -240,22 +261,274 @@ inline uint16_t map_rgb565(uint16_t c565, PortraitStyle style)
     return static_cast<uint16_t>((ri << 11) | (gi << 5) | bi);
 }
 
+/* Universal (src_attr -> dst_attr) color remapper for 2D portraits and 3D models.
+ * Tuned against native 6-attribute textures (41_Saurus_FI..WI, 00_Dragonoid_FI,
+ * 04_Tigrerra_LI, 13_Hydranoid_DA) so recolored Bakugan match native attribute
+ * materials, preserve golden/metallic horns & eyes, and keep smooth shadows.
+ * Attributes: 0=Pyrus(FI), 1=Aquos(WA), 2=Subterra(EA), 3=Haos(LI), 4=Darkus(DA), 5=Ventus(WI). */
+inline uint16_t map_rgb565_attr(uint16_t c565, uint32_t src_attr, uint32_t dst_attr)
+{
+    if (src_attr == dst_attr || src_attr >= 6u || dst_attr >= 6u)
+        return c565;
+
+    const float orig_r = static_cast<float>((c565 >> 11) & 31u) / 31.0f;
+    const float orig_g = static_cast<float>((c565 >> 5) & 63u) / 63.0f;
+    const float orig_b = static_cast<float>(c565 & 31u) / 31.0f;
+    float r = orig_r, g = orig_g, b = orig_b;
+    float h_deg = 0.0f, s = 0.0f, v = 0.0f;
+    rgb_to_hsv(r, g, b, h_deg, s, v);
+
+    /* Preserve deep cel-shading ink outlines with a smooth ramp (avoids harsh shadow banding).
+     * Darkus sources have shaded charcoal armor down to V~0.06, so keep their ink cutoff lower. */
+    const float ink_lo = (src_attr == 4u) ? 0.015f : 0.04f;
+    const float ink_hi = (src_attr == 4u) ? 0.055f : 0.13f;
+    if (v <= ink_lo)
+        return c565;
+    const float ink_blend = smoothstep(ink_lo, ink_hi, v);
+
+    /* Preserve bright emerald-green eyes on non-Ventus sources (e.g. Dragonoid, Manion, Vladitor, Gorem).
+     * Keep the cutoff at 108 deg so Gorem/Hammer Gorem olive shoulders (70..100 deg) still recolor. */
+    if (src_attr != 5u && s >= 0.42f && h_deg >= 108.0f && h_deg <= 155.0f && v >= 0.25f)
+        return c565;
+
+    bool is_primary = false;
+    bool is_gold_detail = false;
+    bool is_accent = false;
+
+    switch (src_attr) {
+    case 0u: /* Pyrus: crimson shell (H<20 or H>=335), golden horn/trim (20<=H<=66) */
+        if (s >= 0.16f && (h_deg < 20.0f || h_deg >= 332.0f))
+            is_primary = true;
+        else if (s >= 0.28f && h_deg >= 20.0f && h_deg <= 66.0f && v >= 0.25f)
+            is_gold_detail = true;
+        break;
+    case 1u: /* Aquos: cobalt/cyan/purple-indigo shell (155..315, covers Preyas body), golden trim (22..66) */
+        if (s >= 0.14f && h_deg >= 155.0f && h_deg <= 315.0f)
+            is_primary = true;
+        else if (s >= 0.28f && h_deg >= 22.0f && h_deg <= 66.0f && v >= 0.28f)
+            is_gold_detail = true;
+        else if (s >= 0.24f && (h_deg < 22.0f || h_deg >= 320.0f))
+            is_accent = true;
+        break;
+    case 2u: /* Subterra: ochre/bronze/olive-stone armor (<108 or >=338), narrow bright gold trim (40..56) */
+        if (s >= 0.54f && h_deg >= 40.0f && h_deg <= 56.0f && v >= 0.72f)
+            is_gold_detail = true;
+        else if (s >= 0.12f && (h_deg < 108.0f || h_deg >= 338.0f))
+            is_primary = true;
+        break;
+    case 3u: /* Haos: pearl-white/silver/pale-blue body, golden trim, crimson/purple accents (Tigrerra/Tentaclear) */
+        if (s >= 0.26f && h_deg >= 30.0f && h_deg <= 68.0f && v >= 0.28f)
+            is_gold_detail = true;
+        else if (s >= 0.28f && (h_deg >= 285.0f || h_deg < 28.0f))
+            is_accent = true;
+        else
+            is_primary = true;
+        break;
+    case 4u: /* Darkus: charcoal + blue-indigo-purple body (Hydranoid/Dual Hydranoid/Vladitor), magenta/crimson accents, gold details */
+        if (s >= 0.30f && h_deg >= 32.0f && h_deg <= 66.0f && v >= 0.28f)
+            is_gold_detail = true;
+        else if (s >= 0.30f && (h_deg >= 305.0f || h_deg < 20.0f) && v >= 0.18f)
+            is_accent = true;
+        else
+            is_primary = true;
+        break;
+    case 5u: /* Ventus: emerald/teal shell (72..204), golden/warm details (22..68) */
+        if (s >= 0.12f && h_deg >= 72.0f && h_deg <= 204.0f)
+            is_primary = true;
+        else if (s >= 0.28f && h_deg >= 22.0f && h_deg <= 68.0f && v >= 0.28f)
+            is_gold_detail = true;
+        else if (s >= 0.24f && (h_deg < 22.0f || h_deg >= 325.0f))
+            is_accent = true;
+        break;
+    default:
+        break;
+    }
+
+    /* Keep golden/metallic details (Dragonoid's horn, claws, crests, trims) golden! */
+    if (is_gold_detail)
+        return c565;
+
+    /* Smooth continuous luminance normalization anchored at 0 (no shadow step or clipping).
+     * Works for both dark spheres (V~0.14) and brighter battle monsters (V~0.30..0.85). */
+    float lv = v;
+    if (src_attr == 4u && dst_attr != 4u)
+        lv = clamp01(0.14f * smoothstep(0.015f, 0.08f, v) + std::pow(v, 0.62f) * 0.86f);
+    else if (src_attr == 3u && dst_attr != 3u)
+        lv = clamp01(std::pow(v, 1.08f) * 0.94f);
+
+    const float ls = (src_attr == 3u || src_attr == 4u)
+                         ? clamp01(0.62f + 0.20f * smoothstep(0.16f, 0.75f, lv))
+                         : clamp01(std::max(s, 0.56f));
+
+    if (is_primary) {
+        const float hi = smoothstep(0.38f, 0.86f, lv);
+        switch (dst_attr) {
+        case 0u: /* Native Pyrus: rich crimson red (H~358..8, S~0.80, V~0.62) */
+            hsv_to_rgb(358.0f + 10.0f * hi, clamp01(ls * 1.06f), clamp01(lv * 0.94f), r, g, b);
+            break;
+        case 1u: /* Native Aquos: deep cobalt/sapphire blue -> cyan highlight (H~216..196) */
+            hsv_to_rgb(216.0f - 20.0f * hi, clamp01(ls * 1.15f), clamp01(lv * 0.92f), r, g, b);
+            break;
+        case 2u: /* Native Subterra: earthy terracotta/ochre bronze (H~27..35, S~0.64) */
+            hsv_to_rgb(27.0f + 8.0f * hi, clamp01(ls * 0.78f), clamp01(lv * 0.96f), r, g, b);
+            break;
+        case 3u: /* Native Haos: cool pearl-silver (H~202, S~0.15) with smooth shadow curve */
+        {
+            const float haos_v = clamp01(std::pow(lv, 0.62f) * 0.86f);
+            const float haos_s = clamp01(0.18f - 0.06f * hi);
+            hsv_to_rgb(202.0f, haos_s, haos_v, r, g, b);
+            break;
+        }
+        case 4u: /* Native Darkus: jet-black charcoal shell + royal purple specular ridges */
+        {
+            const float ridge = smoothstep(0.62f, 0.92f, lv);
+            const float nh = 264.0f + 14.0f * ridge;
+            const float ns = clamp01(0.14f + 0.44f * ridge);
+            const float nv = clamp01(lv * 0.30f + 0.32f * ridge);
+            hsv_to_rgb(nh, ns, nv, r, g, b);
+            break;
+        }
+        case 5u: /* Native Ventus: emerald/teal-green -> seafoam highlight (H~152..178) */
+            hsv_to_rgb(150.0f + 26.0f * hi, clamp01(ls * 0.96f), clamp01(lv * 0.94f), r, g, b);
+            break;
+        }
+    } else if (is_accent) {
+        switch (dst_attr) {
+        case 0u: /* Pyrus warm orange-gold */
+            hsv_to_rgb(32.0f, clamp01(std::max(s, 0.74f)), clamp01(lv * 1.02f), r, g, b);
+            break;
+        case 1u: /* Aquos bright aqua/cyan */
+            hsv_to_rgb(183.0f, clamp01(std::max(s, 0.78f)), clamp01(lv * 1.02f), r, g, b);
+            break;
+        case 2u: /* Subterra warm tan/gold */
+            hsv_to_rgb(38.0f, clamp01(std::max(s, 0.62f)), clamp01(lv * 1.00f), r, g, b);
+            break;
+        case 3u: /* Haos bright gold */
+            hsv_to_rgb(50.0f, clamp01(std::max(s, 0.68f)), clamp01(std::pow(lv, 0.70f) * 0.88f), r, g, b);
+            break;
+        case 4u: /* Darkus royal violet-purple */
+            hsv_to_rgb(268.0f, clamp01(std::max(s, 0.58f)), clamp01(0.28f + lv * 0.52f), r, g, b);
+            break;
+        case 5u: /* Ventus bright mint-teal */
+            hsv_to_rgb(176.0f, clamp01(std::max(s, 0.66f)), clamp01(lv * 1.02f), r, g, b);
+            break;
+        }
+    } else {
+        /* Subtle neutral harmonization (keeps dark shadows smooth in Haos and trims dark in Darkus). */
+        if (dst_attr == 4u && s < 0.25f) {
+            const float nv = clamp01(v * 0.36f);
+            r = clamp01(nv * 0.94f);
+            g = clamp01(nv * 0.88f);
+            b = clamp01(nv * 1.06f);
+        } else if (dst_attr == 3u && s < 0.25f) {
+            const float nv = clamp01(std::pow(lv, 0.68f) * 0.86f);
+            r = clamp01(nv * 0.95f);
+            g = clamp01(nv * 0.98f);
+            b = clamp01(nv * 1.02f);
+        }
+    }
+
+    r = orig_r + (r - orig_r) * ink_blend;
+    g = orig_g + (g - orig_g) * ink_blend;
+    b = orig_b + (b - orig_b) * ink_blend;
+
+    const uint16_t ri = static_cast<uint16_t>(clamp01(r) * 31.0f + 0.5f);
+    const uint16_t gi = static_cast<uint16_t>(clamp01(g) * 63.0f + 0.5f);
+    const uint16_t bi = static_cast<uint16_t>(clamp01(b) * 31.0f + 0.5f);
+    return static_cast<uint16_t>((ri << 11) | (gi << 5) | bi);
+}
+
+inline const char* attr_code2(uint32_t attr)
+{
+    static constexpr const char* kCodes[6] = {"FI", "WA", "EA", "LI", "DA", "WI"};
+    return attr < 6u ? kCodes[attr] : "??";
+}
+
+inline uint32_t parse_attr_code2(char c0, char c1)
+{
+    const char a = static_cast<char>(std::toupper(static_cast<unsigned char>(c0)));
+    const char b = static_cast<char>(std::toupper(static_cast<unsigned char>(c1)));
+    if (a == 'F' && b == 'I') return 0u;
+    if (a == 'W' && b == 'A') return 1u;
+    if (a == 'E' && b == 'A') return 2u;
+    if (a == 'L' && b == 'I') return 3u;
+    if (a == 'D' && b == 'A') return 4u;
+    if (a == 'W' && b == 'I') return 5u;
+    return 0xFFu;
+}
+
+/* Extracts attribute index from a 3D GTF name such as "00_Dragonoid_P_FI.gtf"
+ * or truncated 31-char names like "65_Battle_Ax_Vladitor2_U_03_DA.". */
+inline uint32_t parse_attr_from_gtf_name(const char* name)
+{
+    if (!name || !name[0])
+        return 0xFFu;
+    const size_t len = ::strnlen(name, 32u);
+    size_t end = len;
+    for (size_t i = len; i > 0; --i) {
+        if (name[i - 1] == '.') {
+            end = i - 1;
+            break;
+        }
+    }
+    if (end < 3u || name[end - 3u] != '_')
+        return 0xFFu;
+    return parse_attr_code2(name[end - 2u], name[end - 1u]);
+}
+
+/* Skips toon ramps (ramp_*) and normal maps (*_n_* / *_n.*), including DXT1 normal maps. */
+inline bool is_non_diffuse_gtf_name(const char* name)
+{
+    if (!name || !name[0])
+        return true;
+    const size_t len = ::strnlen(name, 32u);
+    char lower[33] = {};
+    for (size_t i = 0; i < len; ++i)
+        lower[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(name[i])));
+    if (std::strncmp(lower, "ramp", 4) == 0)
+        return true;
+    if (std::strstr(lower, "_n_") != nullptr || std::strstr(lower, "_n.") != nullptr)
+        return true;
+    return false;
+}
+
+/* Parses "baku1_XX_YY.gtf" (3-pack) or "baku1_XX_FI.gtf" (18-pack). */
+inline bool parse_baku1_name(const char* name, uint32_t& out_sp, uint32_t& out_attr)
+{
+    if (!name || std::strncmp(name, "baku1_", 6) != 0)
+        return false;
+    if (!std::isdigit(static_cast<unsigned char>(name[6])) ||
+        !std::isdigit(static_cast<unsigned char>(name[7])) ||
+        name[8] != '_') {
+        return false;
+    }
+    out_sp = static_cast<uint32_t>((name[6] - '0') * 10 + (name[7] - '0'));
+    out_attr = parse_attr_code2(name[9], name[10]);
+    return out_attr < 6u;
+}
+
 inline bool is_dummy_portrait_payload(const uint8_t* pixels, size_t len, size_t kind)
 {
-    /* Exact FNV-1a 64-bit hashes of BLES00758 "Dummy Data" baku1/baku2/baku3 DXT5 payloads. */
+    /* Exact FNV-1a 64-bit hashes of BLES00758 "Dummy Data" baku1/baku2/baku3 DXT5 payloads.
+     * Species 67..82 (PM_* player-owned partner Bakugan) use a second baku1 dummy hash. */
     static constexpr std::array<uint64_t, 3> kDummyHashes = {
         0x4840EEA08A425B26ULL,
         0xC5AB67D6AACA7A49ULL,
         0xD46AF4E2294C87CCULL,
     };
+    static constexpr uint64_t kDummyBaku1PmHash = 0x1364EC13E77F2BD4ULL;
     if (kind >= 3 || len != PortraitPack3::kExpectedSizes[kind])
         return false;
-    return fnv1a64(pixels, len) == kDummyHashes[kind];
+    const uint64_t h = fnv1a64(pixels, len);
+    if (h == kDummyHashes[kind])
+        return true;
+    return kind == 0u && h == kDummyBaku1PmHash;
 }
 
 struct ParGtfView {
     uint8_t* pixels = nullptr;
     size_t size = 0;
+    uint8_t fmt = 0;
 };
 
 inline bool get_par_gtf(uint8_t* par, size_t par_size, uint32_t index, uint32_t count,
@@ -272,14 +545,18 @@ inline bool get_par_gtf(uint8_t* par, size_t par_size, uint32_t index, uint32_t 
     const uint32_t pix_off = read_be32(par + gtf_off + 0x10u);
     const uint32_t pix_sz = read_be32(par + gtf_off + 0x14u);
     const uint8_t fmt = par[gtf_off + 0x18u];
-    /* 0xA8 = linear DXT5 (2D portraits), 0x86 = swizzled DXT1 (3D models). */
-    if (fmt != expected_fmt || pix_sz == 0)
+    /* 0xA8 = linear DXT5 (2D portraits); 0x86/0x87/0x88 = swizzled DXT1/DXT3/DXT5 (3D models). */
+    const bool fmt_ok = (expected_fmt != 0u)
+                            ? (fmt == expected_fmt)
+                            : (fmt == 0x86u || fmt == 0x87u || fmt == 0x88u);
+    if (!fmt_ok || pix_sz == 0)
         return false;
     const size_t abs_pix = static_cast<size_t>(gtf_off) + static_cast<size_t>(pix_off);
     if (abs_pix > par_size || static_cast<size_t>(pix_sz) > par_size - abs_pix)
         return false;
     out.pixels = par + abs_pix;
     out.size = pix_sz;
+    out.fmt = fmt;
     return true;
 }
 
@@ -398,6 +675,59 @@ inline void recolor_pack3(PortraitPack3& pack, PortraitStyle style)
         recolor_dxt5_rgb565(buf.data(), buf.size(), style);
 }
 
+inline void recolor_dxt5_rgb565_attr(uint8_t* blocks, size_t byte_len,
+                                     uint32_t src_attr, uint32_t dst_attr)
+{
+    if (src_attr == dst_attr || src_attr >= 6u || dst_attr >= 6u)
+        return;
+    for (size_t p = 0; p + 16u <= byte_len; p += 16u) {
+        const uint16_t c0 = portrait_detail::read_le16(blocks + p + 8u);
+        const uint16_t c1 = portrait_detail::read_le16(blocks + p + 10u);
+        portrait_detail::write_le16(blocks + p + 8u, portrait_detail::map_rgb565_attr(c0, src_attr, dst_attr));
+        portrait_detail::write_le16(blocks + p + 10u, portrait_detail::map_rgb565_attr(c1, src_attr, dst_attr));
+    }
+}
+
+inline void recolor_dxt1_rgb565_attr(uint8_t* blocks, size_t byte_len,
+                                     uint32_t src_attr, uint32_t dst_attr)
+{
+    if (src_attr == dst_attr || src_attr >= 6u || dst_attr >= 6u)
+        return;
+    for (size_t p = 0; p + 8u <= byte_len; p += 8u) {
+        const uint16_t c0 = portrait_detail::read_le16(blocks + p);
+        const uint16_t c1 = portrait_detail::read_le16(blocks + p + 2u);
+        uint32_t cbits = portrait_detail::read_le32(blocks + p + 4u);
+        uint16_t nc0 = portrait_detail::map_rgb565_attr(c0, src_attr, dst_attr);
+        uint16_t nc1 = portrait_detail::map_rgb565_attr(c1, src_attr, dst_attr);
+        if (c0 > c1) {
+            if (nc0 < nc1) {
+                std::swap(nc0, nc1);
+                cbits ^= 0x55555555u;
+            } else if (nc0 == nc1) {
+                if (nc0 < 0xFFFFu)
+                    ++nc0;
+                else if (nc1 > 0u)
+                    --nc1;
+            }
+        } else if (nc0 > nc1) {
+            std::swap(nc0, nc1);
+            uint32_t swapped = 0;
+            for (unsigned k = 0; k < 32u; k += 2u) {
+                uint32_t v = (cbits >> k) & 3u;
+                if (v == 0u)
+                    v = 1u;
+                else if (v == 1u)
+                    v = 0u;
+                swapped |= (v << k);
+            }
+            cbits = swapped;
+        }
+        portrait_detail::write_le16(blocks + p, nc0);
+        portrait_detail::write_le16(blocks + p + 2u, nc1);
+        portrait_detail::write_le32(blocks + p + 4u, cbits);
+    }
+}
+
 /* Preloads and recolors the 3 missing portrait packs once from D00.BIN/D00.ARC.
  * Returns true if all three target packs are ready for lock-free runtime substitution. */
 inline bool load_portrait_patch_cache(const char* vfs_root, PortraitPatchCache& cache)
@@ -407,8 +737,28 @@ inline bool load_portrait_patch_cache(const char* vfs_root, PortraitPatchCache& 
         return false;
 
     const std::string root(vfs_root);
-    const std::string bin_path = root + "/PS3_GAME/USRDIR/D00.BIN";
-    const std::string arc_path = root + "/PS3_GAME/USRDIR/D00.ARC";
+    const std::array<std::string, 3> bin_candidates = {
+        root + "/PS3_GAME/USRDIR/D00.BIN",
+        root + "/USRDIR/D00.BIN",
+        root + "/D00.BIN",
+    };
+    const std::array<std::string, 3> arc_candidates = {
+        root + "/PS3_GAME/USRDIR/D00.ARC",
+        root + "/USRDIR/D00.ARC",
+        root + "/D00.ARC",
+    };
+    std::string bin_path;
+    std::string arc_path;
+    for (size_t i = 0; i < bin_candidates.size(); ++i) {
+        std::ifstream probe(bin_candidates[i], std::ios::binary);
+        if (probe) {
+            bin_path = bin_candidates[i];
+            arc_path = arc_candidates[i];
+            break;
+        }
+    }
+    if (bin_path.empty())
+        return false;
 
     std::ifstream fbin(bin_path, std::ios::binary | std::ios::ate);
     if (!fbin)
@@ -441,6 +791,72 @@ inline bool load_portrait_patch_cache(const char* vfs_root, PortraitPatchCache& 
     if (got_terror) {
         if (portrait_detail::extract_pack3_from_par(terror_wa_par.data(), terror_wa_par.size(), cache.terrorclaw_ventus))
             recolor_pack3(cache.terrorclaw_ventus, PortraitStyle::TerrorclawVentus);
+    }
+
+    /* Single-pass scan of D00.BIN to preload one real canonical 3-pack (baku1/baku2/baku3)
+     * per species so any dummy 3-pack loaded later can be recolored lock-free in RAM. */
+    if (paa.size() >= 0x20u && std::memcmp(paa.data(), "PAA\x00", 4) == 0) {
+        const uint32_t count = portrait_detail::read_be32(paa.data() + 8u);
+        const uint32_t table_off = portrait_detail::read_be32(paa.data() + 12u);
+        if (static_cast<size_t>(table_off) + static_cast<size_t>(count) * 16u <= paa.size()) {
+            uint64_t arc_off = 0x10ULL;
+            std::vector<uint8_t> tmp;
+            for (uint32_t i = 0; i < count; ++i) {
+                const uint8_t* ent = paa.data() + table_off + static_cast<size_t>(i) * 16u;
+                const uint32_t name_off = portrait_detail::read_be32(ent);
+                const uint32_t sz = portrait_detail::read_be32(ent + 4u);
+                if (name_off < paa.size()) {
+                    const char* name = reinterpret_cast<const char*>(paa.data() + name_off);
+                    const size_t max_name = paa.size() - name_off;
+                    const size_t nlen = ::strnlen(name, max_name);
+                    /* Match "texture/bakugan/XX_YY.bin" (25 chars). */
+                    if (nlen == 25u && std::strncmp(name, "texture/bakugan/", 16) == 0 &&
+                        std::isdigit(static_cast<unsigned char>(name[16])) &&
+                        std::isdigit(static_cast<unsigned char>(name[17])) &&
+                        name[18] == '_' && std::strcmp(name + 21, ".bin") == 0) {
+                        const uint32_t sp = static_cast<uint32_t>((name[16] - '0') * 10 + (name[17] - '0'));
+                        const uint32_t attr = portrait_detail::parse_attr_code2(name[19], name[20]);
+                        if (sp < PortraitPatchCache::kMaxSpecies && attr < 6u &&
+                            !cache.species_base[sp].ready && sz >= 0x100u && sz <= 512u * 1024u) {
+                            farc.clear();
+                            farc.seekg(static_cast<std::streamoff>(arc_off), std::ios::beg);
+                            tmp.resize(sz);
+                            if (farc && farc.read(reinterpret_cast<char*>(tmp.data()), static_cast<std::streamsize>(sz)) &&
+                                farc.gcount() == static_cast<std::streamsize>(sz)) {
+                                PortraitPack3 cand{};
+                                if (portrait_detail::extract_pack3_from_par(tmp.data(), tmp.size(), cand) &&
+                                    !portrait_detail::is_dummy_portrait_payload(cand.pixels[0].data(), cand.pixels[0].size(), 0u) &&
+                                    !portrait_detail::is_dummy_portrait_payload(cand.pixels[1].data(), cand.pixels[1].size(), 1u) &&
+                                    !portrait_detail::is_dummy_portrait_payload(cand.pixels[2].data(), cand.pixels[2].size(), 2u)) {
+                                    cache.species_base[sp] = std::move(cand);
+                                    cache.species_base_attr[sp] = static_cast<uint8_t>(attr);
+                                    ++cache.species_loaded;
+                                }
+                            }
+                        }
+                    }
+                }
+                arc_off = (arc_off + static_cast<uint64_t>(sz) + 15ULL) & ~15ULL;
+            }
+        }
+    }
+
+    /* Player-owned partner Bakugan (sp 70..82) use full horned partner 3D models (0..14);
+     * mirror the corresponding partner portraits so their added attribute cards match. */
+    static constexpr std::array<std::pair<uint32_t, uint32_t>, 16> kPmPartnerPairs = {{
+        {67u, 0u},  {68u, 0u},  {69u, 0u},
+        {70u, 0u},  {71u, 4u},  {72u, 6u},  {73u, 9u},  {74u, 11u}, {75u, 13u},
+        {76u, 1u},  {77u, 5u},  {78u, 10u}, {79u, 12u}, {80u, 14u}, {81u, 7u}, {82u, 8u},
+    }};
+    for (const auto& [pm_sp, partner_sp] : kPmPartnerPairs) {
+        if (pm_sp < PortraitPatchCache::kMaxSpecies && partner_sp < PortraitPatchCache::kMaxSpecies &&
+            cache.species_base[partner_sp].ready) {
+            const bool was_ready = cache.species_base[pm_sp].ready;
+            cache.species_base[pm_sp] = cache.species_base[partner_sp];
+            cache.species_base_attr[pm_sp] = cache.species_base_attr[partner_sp];
+            if (!was_ready)
+                ++cache.species_loaded;
+        }
     }
 
     return cache.manion_aquos.ready && cache.manion_darkus.ready && cache.terrorclaw_ventus.ready;
@@ -534,6 +950,146 @@ inline size_t patch_bakugan_model_container(uint8_t* buf, uint32_t buf_va, size_
     return patched;
 }
 
+/* Universal 3D model PAR\x02 recolorer for a target attribute (0..5).
+ * Recolors all diffuse DXT1 (0x86) textures whose filename attribute differs from
+ * target_attr, leaving normal maps (*_n_*), toon ramps (ramp_*), and already-matching
+ * official variants (e.g. Preyas EA/DA) untouched. Uses a thread-safe set of post-recolor
+ * hashes so repeated hook invocations on the same buffer are strictly idempotent. */
+inline size_t patch_bakugan_model_par_for_attr(uint8_t* par, size_t par_size,
+                                               uint32_t target_attr)
+{
+    if (!par || par_size < 0x100u || target_attr >= 6u || std::memcmp(par, "PAR\x02", 4) != 0)
+        return 0;
+
+    const uint32_t count = portrait_detail::read_be32(par + 8u);
+    if (count == 0u || count > 16u)
+        return 0;
+
+    const size_t name_table = (16u + static_cast<size_t>(count) * 4u + 15u) & ~15u;
+    if (name_table + static_cast<size_t>(count) * 32u > par_size)
+        return 0;
+
+    const bool trace = portrait_detail::model_trace_enabled();
+    if (trace) {
+        std::fprintf(stderr, "[modeltrace] par_begin par=%p target=%u count=%u\n",
+                     static_cast<const void*>(par), target_attr, count);
+    }
+
+    static std::mutex s_patched_mtx;
+    static std::unordered_set<uint64_t> s_patched_hashes;
+
+    size_t patched = 0;
+    for (uint32_t idx = 0; idx < count; ++idx) {
+        const char* tname = reinterpret_cast<const char*>(par + name_table + static_cast<size_t>(idx) * 32u);
+        if (portrait_detail::is_non_diffuse_gtf_name(tname))
+            continue;
+        uint32_t src_attr = portrait_detail::parse_attr_from_gtf_name(tname);
+        /* Vanilla Preyas Subterra/Darkus sphere textures (06_Preyas_P_EA/DA.gtf) are blue
+         * Aquos copies; treat them as Aquos so the sphere matches the selected attribute,
+         * while leaving Preyas's real EA/DA battle monster textures untouched. */
+        if (std::strncmp(tname, "06_Preyas_P_EA.gtf", 32) == 0 ||
+            std::strncmp(tname, "06_Preyas_P_DA.gtf", 32) == 0) {
+            src_attr = 1u;
+        }
+        /* Preyas II Diablo's battle monster (*_WA.gtf) is visually red (Pyrus); keep vanilla
+         * for Aquos/Pyrus and recolor from red when targeting Subterra/Haos/Darkus/Ventus. */
+        if ((std::strncmp(tname, "08_", 3) == 0 || std::strncmp(tname, "82_", 3) == 0) &&
+            src_attr == 1u &&
+            (std::strstr(tname, "_U_") != nullptr || std::strstr(tname, "_u_") != nullptr)) {
+            if (target_attr == 1u)
+                continue;
+            src_attr = 0u;
+        }
+        if (src_attr >= 6u || src_attr == target_attr)
+            continue;
+        portrait_detail::ParGtfView v{};
+        if (!portrait_detail::get_par_gtf(par, par_size, idx, count, v, 0u))
+            continue;
+        const uint64_t pre_hash = portrait_detail::fnv1a64(v.pixels, v.size);
+        bool already_patched = false;
+        {
+            std::lock_guard<std::mutex> lock(s_patched_mtx);
+            already_patched = s_patched_hashes.find(pre_hash) != s_patched_hashes.end();
+        }
+        if (trace) {
+            std::fprintf(stderr,
+                         "[modeltrace] tex par=%p target=%u name=%.31s src=%u pre=%016llX skip=%d\n",
+                         static_cast<const void*>(par), target_attr, tname, src_attr,
+                         static_cast<unsigned long long>(pre_hash), already_patched ? 1 : 0);
+        }
+        if (already_patched)
+            continue;
+        /* The game's texture manager keys GTF entries by name; all attribute
+         * variants share e.g. 00_Dragonoid_P_FI.gtf, so the first upload wins.
+         * Rename the recolored entry so each attribute gets its own texture. */
+        {
+            const size_t len = ::strnlen(tname, 32u);
+            size_t end = len;
+            for (size_t i = len; i > 0; --i) {
+                if (tname[i - 1] == '.') {
+                    end = i - 1;
+                    break;
+                }
+            }
+            if (end >= 3u && tname[end - 3u] == '_') {
+                char* name_mut = const_cast<char*>(tname);
+                const char* code = portrait_detail::attr_code2(target_attr);
+                if (trace) {
+                    std::fprintf(stderr,
+                                 "[modeltrace] rename par=%p src=%u target=%u name=%.31s\n",
+                                 static_cast<const void*>(par), src_attr, target_attr, tname);
+                }
+                name_mut[end - 2u] = code[0];
+                name_mut[end - 1u] = code[1];
+            }
+        }
+        if (v.fmt == 0x86u)
+            recolor_dxt1_rgb565_attr(v.pixels, v.size, src_attr, target_attr);
+        else
+            recolor_dxt5_rgb565_attr(v.pixels, v.size, src_attr, target_attr);
+        const uint64_t post_hash = portrait_detail::fnv1a64(v.pixels, v.size);
+        {
+            std::lock_guard<std::mutex> lock(s_patched_mtx);
+            if (s_patched_hashes.size() > 8192u)
+                s_patched_hashes.clear();
+            s_patched_hashes.insert(post_hash);
+        }
+        ++patched;
+    }
+    if (trace) {
+        std::fprintf(stderr, "[modeltrace] par_done par=%p target=%u patched=%zu\n",
+                     static_cast<const void*>(par), target_attr, patched);
+    }
+    return patched;
+}
+
+inline size_t patch_bakugan_model_container_for_attr(uint8_t* buf, uint32_t buf_va,
+                                                     size_t max_len, uint32_t target_attr)
+{
+    if (!buf || max_len < 0x80u || target_attr >= 6u)
+        return 0;
+    const uint32_t hdr0 = portrait_detail::read_be32(buf);
+    if ((hdr0 & 0x7FFFFFFFu) != 0x18u)
+        return 0;
+    const bool relocated = (hdr0 & 0x80000000u) != 0u;
+    size_t patched = 0;
+    for (uint32_t pair : {2u, 8u}) {
+        const size_t pos = 4u + static_cast<size_t>(pair) * 8u;
+        const uint32_t raw_off = portrait_detail::read_be32(buf + pos);
+        const uint32_t sz = portrait_detail::read_be32(buf + pos + 4u);
+        if (raw_off == 0u || sz < 0x100u)
+            continue;
+        if (relocated && raw_off < buf_va)
+            continue;
+        const size_t rel_off = relocated ? static_cast<size_t>(raw_off - buf_va)
+                                         : static_cast<size_t>(raw_off);
+        if (rel_off < 0x64u || rel_off >= max_len || static_cast<size_t>(sz) > max_len - rel_off)
+            continue;
+        patched += patch_bakugan_model_par_for_attr(buf + rel_off, sz, target_attr);
+    }
+    return patched;
+}
+
 /* Patches dummy 2D Bakugan portraits in a loaded PAR\x02 buffer in place.
  * Supports both individual packs (count=3: 56_WA, 56_DA, 50_WI) and combined
  * 6-attribute packs (count=18: 56.bin, 50.bin), and delegates 3D PAR banks. */
@@ -561,14 +1117,29 @@ inline size_t patch_bakugan_portrait_par(uint8_t* par, size_t par_size,
         if (!cache)
             return 0;
         const PortraitPack3* src = nullptr;
-        if (std::strncmp(name0, "baku1_56_WA.gtf", 32) == 0)
+        bool use_generic_recolor = false;
+        uint32_t generic_src_attr = 0xFFu;
+        uint32_t generic_dst_attr = 0xFFu;
+        if (std::strncmp(name0, "baku1_56_WA.gtf", 32) == 0) {
             src = &cache->manion_aquos;
-        else if (std::strncmp(name0, "baku1_56_DA.gtf", 32) == 0)
+        } else if (std::strncmp(name0, "baku1_56_DA.gtf", 32) == 0) {
             src = &cache->manion_darkus;
-        else if (std::strncmp(name0, "baku1_50_WI.gtf", 32) == 0)
+        } else if (std::strncmp(name0, "baku1_50_WI.gtf", 32) == 0) {
             src = &cache->terrorclaw_ventus;
-        else
-            return 0;
+        } else {
+            uint32_t sp = 0;
+            uint32_t dst_attr = 0xFFu;
+            if (!portrait_detail::parse_baku1_name(name0, sp, dst_attr) ||
+                sp >= PortraitPatchCache::kMaxSpecies ||
+                !cache->species_base[sp].ready ||
+                cache->species_base_attr[sp] >= 6u) {
+                return 0;
+            }
+            src = &cache->species_base[sp];
+            generic_src_attr = cache->species_base_attr[sp];
+            generic_dst_attr = dst_attr;
+            use_generic_recolor = true;
+        }
 
         if (!src->ready)
             return 0;
@@ -582,6 +1153,8 @@ inline size_t patch_bakugan_portrait_par(uint8_t* par, size_t par_size,
             if (require_dummy_hash && !portrait_detail::is_dummy_portrait_payload(dst.pixels, dst.size, k))
                 continue;
             std::memcpy(dst.pixels, src->pixels[k].data(), dst.size);
+            if (use_generic_recolor)
+                recolor_dxt5_rgb565_attr(dst.pixels, dst.size, generic_src_attr, generic_dst_attr);
             ++patched;
         }
         return patched;
@@ -612,6 +1185,66 @@ inline size_t patch_bakugan_portrait_par(uint8_t* par, size_t par_size,
         patch_attr_from_slot(5u, 4u, PortraitStyle::ManionDarkus); /* WI -> DA */
     } else if (std::strncmp(name0, "baku1_50_FI.gtf", 32) == 0) {
         patch_attr_from_slot(1u, 5u, PortraitStyle::TerrorclawVentus); /* WA -> WI */
+    }
+
+    /* Universal fallback for all remaining dummy slots in any 18-GTF baku1..baku3 pack. */
+    uint32_t sp18 = 0;
+    uint32_t attr0 = 0xFFu;
+    if ((require_dummy_hash || patched == 0u) && portrait_detail::parse_baku1_name(name0, sp18, attr0)) {
+        const PortraitPack3* pm_override =
+            (cache && sp18 >= 67u && sp18 < PortraitPatchCache::kMaxSpecies &&
+             cache->species_base[sp18].ready && cache->species_base_attr[sp18] < 6u)
+                ? &cache->species_base[sp18]
+                : nullptr;
+        uint32_t src_attr = pm_override ? cache->species_base_attr[sp18] : 0xFFu;
+        if (!pm_override) {
+            for (uint32_t a = 0; a < 6u; ++a) {
+                bool all_real = true;
+                for (size_t k = 0; k < 3; ++k) {
+                    portrait_detail::ParGtfView v{};
+                    if (!portrait_detail::get_par_gtf(par, par_size, static_cast<uint32_t>(k * 6u + a), 18u, v) ||
+                        portrait_detail::is_dummy_portrait_payload(v.pixels, v.size, k)) {
+                        all_real = false;
+                        break;
+                    }
+                }
+                if (all_real) {
+                    src_attr = a;
+                    break;
+                }
+            }
+        }
+        if (src_attr < 6u) {
+            for (uint32_t dst_attr = 0; dst_attr < 6u; ++dst_attr) {
+                if (dst_attr == src_attr && !pm_override)
+                    continue;
+                if (sp18 == 56u && (dst_attr == 1u || dst_attr == 4u))
+                    continue;
+                if (sp18 == 50u && dst_attr == 5u)
+                    continue;
+                for (size_t k = 0; k < 3; ++k) {
+                    portrait_detail::ParGtfView dst{};
+                    const uint32_t didx = static_cast<uint32_t>(k * 6u + dst_attr);
+                    if (!portrait_detail::get_par_gtf(par, par_size, didx, 18u, dst))
+                        continue;
+                    if (require_dummy_hash && !portrait_detail::is_dummy_portrait_payload(dst.pixels, dst.size, k))
+                        continue;
+                    if (pm_override) {
+                        if (dst.size != pm_override->pixels[k].size())
+                            continue;
+                        std::memcpy(dst.pixels, pm_override->pixels[k].data(), dst.size);
+                    } else {
+                        portrait_detail::ParGtfView src{};
+                        const uint32_t sidx = static_cast<uint32_t>(k * 6u + src_attr);
+                        if (!portrait_detail::get_par_gtf(par, par_size, sidx, 18u, src) || src.size != dst.size)
+                            continue;
+                        std::memcpy(dst.pixels, src.pixels, dst.size);
+                    }
+                    recolor_dxt5_rgb565_attr(dst.pixels, dst.size, src_attr, dst_attr);
+                    ++patched;
+                }
+            }
+        }
     }
 
     return patched;

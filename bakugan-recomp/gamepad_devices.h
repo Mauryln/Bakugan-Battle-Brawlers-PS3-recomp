@@ -38,6 +38,11 @@ bool gamepad_button_down(const Device &device, SDL_GamepadButton position);
 std::array<int, 4> gamepad_raw_face_buttons(const Device &device);
 void read_gamepad_actions(const Config &config, const Device &device, int port,
                           std::array<float, ACTION_COUNT> &out);
+/* Raw right-stick position for the Sixaxis shake substitute in the minigames.
+ * It skips the stick's deadzone and response curve so pads without a gyro can
+ * shake with the same sensitivity as the mouse; the deadzoned values keep
+ * driving the reported right stick and the tilt. */
+void read_shake_stick(const Config &config, const Device &device, int port, float &x, float &y);
 GamepadProfile gamepad_profile_from_type(SDL_GamepadType type);
 GamepadProfile gamepad_profile_for_device(const Device &device);
 const char *gamepad_profile_name(GamepadProfile profile);

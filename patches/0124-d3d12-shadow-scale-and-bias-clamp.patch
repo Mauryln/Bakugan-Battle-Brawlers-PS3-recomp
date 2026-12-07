@@ -1,0 +1,63 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -4520,6 +4520,12 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
+     pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+     pd.RasterizerState.DepthBias = depth_bias;
+     pd.RasterizerState.SlopeScaledDepthBias = slope_bias;
++    /* Cap grazing-angle slope bias spikes on depth-only shadow passes so
++     * steep head/hair/collar triangles cannot push past the floor and punch
++     * bright holes inside character shadows. Constant 6000/2^24 (~0.00036)
++     * and normal slopes stay well below 0.0015. */
++    if (!cmask && depth_bias > 0 && slope_bias > 0.0f)
++        pd.RasterizerState.DepthBiasClamp = 0.0015f;
+     /* Guest face culling. CULL_OFF=1 forces double-sided, the old
+      * unconditional behaviour -- geometry that vanishes under culling is a
+      * winding/front-face problem, not a missing draw. */
+@@ -7977,6 +7983,11 @@ int rsx_d3d12_backend_video_active(void)
+     return InterlockedCompareExchange(&s_video_active, 0, 0) != 0 ? 1 : 0;
+ }
+ 
++u32 rsx_d3d12_backend_render_scale(void)
++{
++    return s_render_scale;
++}
++
+ /* Native media presentation is independent of the guest's offscreen resolve.
+  * The current parity has already retired before reusing its upload buffer.
+  *
+@@ -9404,8 +9415,12 @@ static void render_frame(void)
+         D3D12DrawRecord* dr = &s_d3d.draws[d];
+         dr->zeta_slot = -1;
+         if (dr->is_vp && dr->zeta_fmt == 2 && dr->zeta_off) {
+-            const u32 scale = s_scene_scale > 100 ? off_rt_scale(dr->rt_off, dr->rt_w, dr->rt_h)
+-                                               : render_surface_scale(dr->zeta_w, dr->zeta_h);
++            u32 scale = s_scene_scale > 100 ? off_rt_scale(dr->rt_off, dr->rt_w, dr->rt_h)
++                                            : render_surface_scale(dr->zeta_w, dr->zeta_h);
++            const int depth_only = dr->is_clear ? !(dr->clear_mask & 0xF0u) : !dr->cmask;
++            if (s_render_scale >= 300 && s_scene_scale == 100 && depth_only &&
++                dr->zeta_w == 1024u && dr->zeta_h == 1024u)
++                scale = 400u;
+             dr->zeta_slot = depth_pool_get(dr->zeta_off, dr->zeta_w, dr->zeta_h, scale);
+             if (scale > 100 && dr->zeta_slot < 0) {
+                 if (s_render_scale > 100) {
+@@ -13630,6 +13645,7 @@ void rsx_d3d12_backend_video_frame(const u8* pixels, u32 width, u32 height)
+ void rsx_d3d12_backend_video_frame_timed(const u8* pixels, u32 width, u32 height, u64 tag)
+ { (void)pixels; (void)width; (void)height; (void)tag; }
+ int rsx_d3d12_backend_video_active(void) { return 0; }
++u32 rsx_d3d12_backend_render_scale(void) { return 100u; }
+ void rsx_d3d12_backend_alias_resolve(u32 dst_off, u32 src_off)
+ { (void)dst_off; (void)src_off; }
+ void rsx_d3d12_backend_depth_resolve_tile(u32 dst, u32 src, u32 w, u32 h, u32 cols)
+diff --git a/libs/video/rsx_d3d12_backend.h b/libs/video/rsx_d3d12_backend.h
+--- a/libs/video/rsx_d3d12_backend.h
++++ b/libs/video/rsx_d3d12_backend.h
+@@ -188,6 +188,8 @@ void rsx_d3d12_backend_video_frame(const u8* pixels, u32 width, u32 height);
+ void rsx_d3d12_backend_video_frame_timed(const u8* pixels, u32 width, u32 height, u64 tag);
+ /* Non-zero while the native video plane is overwriting the RSX backbuffer. */
+ int rsx_d3d12_backend_video_active(void);
++/* Active internal render scale percentage (100 = 720p, 150 = 1080p, 200 = 1440p, 300 = 2160p). */
++u32 rsx_d3d12_backend_render_scale(void);
+ 
+ /* Button prompt style for whitelisted 2D UI atlas replacement and host overlay. */
+ typedef enum rsx_button_prompt_style {

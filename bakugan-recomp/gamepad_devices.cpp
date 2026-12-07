@@ -283,6 +283,21 @@ void read_gamepad_actions(const Config &config, const Device &device, int port,
     sample_stick_2d(bindings, config.deadzone, device, L_LEFT, L_RIGHT, L_UP, L_DOWN, out);
     sample_stick_2d(bindings, config.deadzone, device, R_LEFT, R_RIGHT, R_UP, R_DOWN, out);
 }
+void read_shake_stick(const Config &config, const Device &device, int port, float &x, float &y) {
+    x = 0.f;
+    y = 0.f;
+    if (!device.handle)
+        return;
+    // Only a drift guard: the Sixaxis shake substitute must see every movement,
+    // while the deadzoned values keep driving the pad's right stick and tilt.
+    constexpr float kDriftDeadzone = 0.03f;
+    const auto &bindings = gamepad_bindings_for_device(config, device, port);
+    const auto strength = [&](int action) {
+        return gamepad_binding_strength(bindings[action], device, kDriftDeadzone);
+    };
+    x = strength(R_RIGHT) - strength(R_LEFT);
+    y = strength(R_DOWN) - strength(R_UP);
+}
 GamepadProfile gamepad_profile_from_type(SDL_GamepadType type) {
     switch (type) {
     case SDL_GAMEPAD_TYPE_XBOX360:

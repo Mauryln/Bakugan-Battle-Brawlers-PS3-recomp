@@ -1,4 +1,8 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include "d00_overlay.h"
+#include "portrait_patch.h"
 
 #include <atomic>
 #include <mutex>
@@ -14,6 +18,147 @@ bakugan::D00Overlay g_d00_overlay;
 std::mutex g_d00_fd_mtx;
 bakugan::D00PathKind g_d00_fd_kind[FS_MAX] = {};
 uint64_t g_d00_fd_pos[FS_MAX] = {};
+
+struct PortraitArcEntry {
+    uint64_t arc_off = 0;
+    uint32_t size = 0;
+    uint8_t state = 0; // 0 = unknown, 1 = clean (no dummy), 2 = patched
+    std::vector<uint8_t> patched_bytes;
+};
+
+struct PortraitArcBridge {
+    bool active = false;
+    std::string arc_path;
+    bakugan::PortraitPatchCache cache;
+    std::vector<PortraitArcEntry> entries;
+    uint64_t min_arc_start = UINT64_MAX;
+    uint64_t max_arc_end = 0;
+    std::mutex mtx;
+
+    bool init(const char *vfs_root) {
+        active = false;
+        entries.clear();
+        min_arc_start = UINT64_MAX;
+        max_arc_end = 0;
+        if (!vfs_root || !*vfs_root)
+            return false;
+
+        const std::string bin_path = bakugan::resolve_d00_bin_path(vfs_root);
+        if (bin_path.empty())
+            return false;
+        std::filesystem::path ap(bin_path);
+        ap.replace_filename("D00.ARC");
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(ap, ec))
+            return false;
+        arc_path = ap.string();
+
+        bakugan::load_portrait_patch_cache(vfs_root, cache);
+
+        std::vector<uint8_t> paa;
+        if (!bakugan::d00_detail::read_file_bytes(bin_path, paa))
+            return false;
+        if (paa.size() < 0x24u || std::memcmp(paa.data(), "PAA\0", 4) != 0)
+            return false;
+
+        const uint32_t count = bakugan::d00_detail::read_be32(paa.data() + 0x08u);
+        const uint32_t table_off = bakugan::d00_detail::read_be32(paa.data() + 0x0Cu);
+        const size_t off_table = 0x20u + static_cast<size_t>(count) * 16u;
+        if (count == 0 || static_cast<size_t>(table_off) + static_cast<size_t>(count) * 16u > paa.size() ||
+            off_table + static_cast<size_t>(count) * 4u > paa.size()) {
+            return false;
+        }
+
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint8_t *ent = paa.data() + table_off + static_cast<size_t>(i) * 16u;
+            const uint32_t name_off = bakugan::d00_detail::read_be32(ent);
+            const uint32_t sz = bakugan::d00_detail::read_be32(ent + 4u);
+            if (name_off >= paa.size() || sz < 0x100u || sz > 2u * 1024u * 1024u)
+                continue;
+            const char *name = reinterpret_cast<const char *>(paa.data() + name_off);
+            const size_t max_name = paa.size() - name_off;
+            const size_t nlen = ::strnlen(name, max_name);
+            // Match "texture/bakugan/XX.bin" (22) and "texture/bakugan/XX_YY.bin" (25).
+            if ((nlen == 22u || nlen == 25u) &&
+                std::strncmp(name, "texture/bakugan/", 16) == 0 &&
+                std::isdigit(static_cast<unsigned char>(name[16])) &&
+                std::isdigit(static_cast<unsigned char>(name[17])) &&
+                std::strcmp(name + nlen - 4u, ".bin") == 0) {
+                const uint64_t ao = bakugan::d00_detail::read_be32(paa.data() + off_table + static_cast<size_t>(i) * 4u);
+                PortraitArcEntry e;
+                e.arc_off = ao;
+                e.size = sz;
+                entries.push_back(std::move(e));
+                if (ao < min_arc_start)
+                    min_arc_start = ao;
+                if (ao + sz > max_arc_end)
+                    max_arc_end = ao + sz;
+            }
+        }
+        std::sort(entries.begin(), entries.end(),
+                  [](const PortraitArcEntry &a, const PortraitArcEntry &b) { return a.arc_off < b.arc_off; });
+        active = !entries.empty();
+        return active;
+    }
+
+    bool overlaps(uint64_t off, uint64_t len) const {
+        if (!active || len == 0 || off >= max_arc_end || off + len <= min_arc_start)
+            return false;
+        const uint64_t end = off + len;
+        auto it = std::lower_bound(entries.begin(), entries.end(), off,
+                                   [](const PortraitArcEntry &e, uint64_t pos) {
+                                       return (e.arc_off + e.size) <= pos;
+                                   });
+        return it != entries.end() && it->arc_off < end;
+    }
+
+    bool apply_slice(uint64_t off, uint8_t *dst, size_t len) {
+        if (!active || !dst || len == 0 || off >= max_arc_end || off + len <= min_arc_start)
+            return false;
+        const uint64_t end = off + len;
+        auto it = std::lower_bound(entries.begin(), entries.end(), off,
+                                   [](const PortraitArcEntry &e, uint64_t pos) {
+                                       return (e.arc_off + e.size) <= pos;
+                                   });
+        if (it == entries.end() || it->arc_off >= end)
+            return false;
+
+        bool modified = false;
+        std::lock_guard<std::mutex> lock(mtx);
+        for (; it != entries.end() && it->arc_off < end; ++it) {
+            if (it->state == 0u) {
+                std::ifstream farc(arc_path, std::ios::binary);
+                std::vector<uint8_t> buf(it->size);
+                if (farc && farc.seekg(static_cast<std::streamoff>(it->arc_off), std::ios::beg) &&
+                    farc.read(reinterpret_cast<char *>(buf.data()), static_cast<std::streamsize>(it->size)) &&
+                    farc.gcount() == static_cast<std::streamsize>(it->size)) {
+                    const size_t n = bakugan::patch_bakugan_portrait_par(buf.data(), buf.size(), &cache, true);
+                    if (n > 0u) {
+                        it->patched_bytes = std::move(buf);
+                        it->state = 2u;
+                    } else {
+                        it->state = 1u;
+                    }
+                } else {
+                    it->state = 1u;
+                }
+            }
+            if (it->state == 2u) {
+                const uint64_t ov_start = (off > it->arc_off) ? off : it->arc_off;
+                const uint64_t ov_end = (end < it->arc_off + it->size) ? end : (it->arc_off + it->size);
+                if (ov_end > ov_start) {
+                    std::memcpy(dst + static_cast<size_t>(ov_start - off),
+                                it->patched_bytes.data() + static_cast<size_t>(ov_start - it->arc_off),
+                                static_cast<size_t>(ov_end - ov_start));
+                    modified = true;
+                }
+            }
+        }
+        return modified;
+    }
+};
+
+PortraitArcBridge g_portrait_fs;
 
 void d00_cellFsOpen(ppu_context *ctx) {
     char gpath[1024] = {};
@@ -52,7 +197,7 @@ void d00_cellFsStat(ppu_context *ctx) {
     const uint32_t sb = static_cast<uint32_t>(ctx->gpr[4]);
     const bakugan::D00PathKind kind = bakugan::classify_d00_path(gpath);
 
-    if (kind == bakugan::D00PathKind::Bin) {
+    if (kind == bakugan::D00PathKind::Bin && g_d00_overlay.active) {
         if (sb)
             write_stat(sb, CELL_FS_S_IFREG | 0x1B6, static_cast<uint64_t>(g_d00_overlay.d00_bin.size()));
         ctx->gpr[3] = CELL_OK;
@@ -60,7 +205,7 @@ void d00_cellFsStat(ppu_context *ctx) {
     }
 
     cellFsStat(ctx);
-    if (kind == bakugan::D00PathKind::Arc && ctx->gpr[3] == CELL_OK && sb) {
+    if (kind == bakugan::D00PathKind::Arc && g_d00_overlay.active && ctx->gpr[3] == CELL_OK && sb) {
         const uint64_t sz = guest_be64(sb + 0x24u);
         if (sz < g_d00_overlay.virtual_arc_end)
             vm_write64(sb + 0x24u, g_d00_overlay.virtual_arc_end);
@@ -76,7 +221,7 @@ void d00_cellFsFstat(ppu_context *ctx) {
         kind = g_d00_fd_kind[fd];
     }
 
-    if (kind == bakugan::D00PathKind::Bin) {
+    if (kind == bakugan::D00PathKind::Bin && g_d00_overlay.active) {
         if (sb)
             write_stat(sb, CELL_FS_S_IFREG | 0x1B6, static_cast<uint64_t>(g_d00_overlay.d00_bin.size()));
         ctx->gpr[3] = CELL_OK;
@@ -84,7 +229,7 @@ void d00_cellFsFstat(ppu_context *ctx) {
     }
 
     cellFsFstat(ctx);
-    if (kind == bakugan::D00PathKind::Arc && ctx->gpr[3] == CELL_OK && sb) {
+    if (kind == bakugan::D00PathKind::Arc && g_d00_overlay.active && ctx->gpr[3] == CELL_OK && sb) {
         const uint64_t sz = guest_be64(sb + 0x24u);
         if (sz < g_d00_overlay.virtual_arc_end)
             vm_write64(sb + 0x24u, g_d00_overlay.virtual_arc_end);
@@ -105,7 +250,7 @@ void d00_cellFsLseek(ppu_context *ctx) {
         cur_pos = g_d00_fd_pos[fd];
     }
 
-    if (kind == bakugan::D00PathKind::Bin) {
+    if (kind == bakugan::D00PathKind::Bin && g_d00_overlay.active) {
         int64_t base = 0;
         if (wh == CELL_FS_SEEK_CUR)
             base = static_cast<int64_t>(cur_pos);
@@ -133,7 +278,7 @@ void d00_cellFsLseek(ppu_context *ctx) {
         if (target < 0)
             target = 0;
 
-        if (static_cast<uint64_t>(target) >= bakugan::D00Overlay::kVirtualBase) {
+        if (g_d00_overlay.active && static_cast<uint64_t>(target) >= bakugan::D00Overlay::kVirtualBase) {
             {
                 std::lock_guard<std::mutex> lock(g_d00_fd_mtx);
                 g_d00_fd_pos[fd] = static_cast<uint64_t>(target);
@@ -145,7 +290,7 @@ void d00_cellFsLseek(ppu_context *ctx) {
         }
 
         // Convert SEEK_CUR/SEEK_END back into absolute SEEK_SET on the host FILE* if needed.
-        if (wh != CELL_FS_SEEK_SET && cur_pos >= bakugan::D00Overlay::kVirtualBase) {
+        if (g_d00_overlay.active && wh != CELL_FS_SEEK_SET && cur_pos >= bakugan::D00Overlay::kVirtualBase) {
             ctx->gpr[4] = static_cast<uint64_t>(target);
             ctx->gpr[5] = CELL_FS_SEEK_SET;
         }
@@ -175,7 +320,7 @@ void d00_cellFsRead(ppu_context *ctx) {
         cur_pos = g_d00_fd_pos[fd];
     }
 
-    if (kind == bakugan::D00PathKind::Bin) {
+    if (kind == bakugan::D00PathKind::Bin && g_d00_overlay.active) {
         if (ppu_vm_size && static_cast<uint64_t>(buf) + nbytes > ppu_vm_size)
             nbytes = ppu_vm_size - buf;
         fs_prefault(buf, nbytes);
@@ -193,7 +338,7 @@ void d00_cellFsRead(ppu_context *ctx) {
     }
 
     if (kind == bakugan::D00PathKind::Arc) {
-        if (cur_pos >= bakugan::D00Overlay::kVirtualBase) {
+        if (g_d00_overlay.active && cur_pos >= bakugan::D00Overlay::kVirtualBase) {
             if (ppu_vm_size && static_cast<uint64_t>(buf) + nbytes > ppu_vm_size)
                 nbytes = ppu_vm_size - buf;
             fs_prefault(buf, nbytes);
@@ -214,8 +359,12 @@ void d00_cellFsRead(ppu_context *ctx) {
         cellFsRead(ctx);
         if (ctx->gpr[3] == CELL_OK && g_files[fd]) {
             const int64_t p = FS_TELL64(g_files[fd]);
+            const uint64_t new_pos = (p >= 0) ? static_cast<uint64_t>(p) : cur_pos;
+            const size_t got = (new_pos > cur_pos) ? static_cast<size_t>(new_pos - cur_pos) : 0u;
+            if (got > 0u && g_portrait_fs.apply_slice(cur_pos, vm_base + buf, got))
+                ps3_guest_stamp(buf, static_cast<uint32_t>(got));
             std::lock_guard<std::mutex> lock(g_d00_fd_mtx);
-            g_d00_fd_pos[fd] = (p >= 0) ? static_cast<uint64_t>(p) : cur_pos;
+            g_d00_fd_pos[fd] = new_pos;
         }
         return;
     }
@@ -239,10 +388,12 @@ void d00_cellFsAioRead(ppu_context *ctx) {
         kind = g_d00_fd_kind[fd];
     }
 
-    const bool handle_virtual =
-        (kind == bakugan::D00PathKind::Bin) ||
-        (kind == bakugan::D00PathKind::Arc && offset >= bakugan::D00Overlay::kVirtualBase);
-    if (!handle_virtual) {
+    const bool handle_virtual = g_d00_overlay.active &&
+        ((kind == bakugan::D00PathKind::Bin) ||
+         (kind == bakugan::D00PathKind::Arc && offset >= bakugan::D00Overlay::kVirtualBase));
+    const bool handle_portrait = !handle_virtual &&
+        kind == bakugan::D00PathKind::Arc && g_portrait_fs.overlaps(offset, size);
+    if (!handle_virtual && !handle_portrait) {
         cellFsAioRead(ctx);
         return;
     }
@@ -257,23 +408,47 @@ void d00_cellFsAioRead(ppu_context *ctx) {
     fs_prefault(buf, size);
 
     size_t n = 0;
-    if (kind == bakugan::D00PathKind::Bin)
-        n = g_d00_overlay.read_virtual_bin(offset, vm_base + buf, static_cast<size_t>(size));
-    else
-        g_d00_overlay.read_virtual_arc(offset, vm_base + buf, static_cast<size_t>(size), n);
+    int32_t err = CELL_OK;
+    if (handle_virtual) {
+        if (kind == bakugan::D00PathKind::Bin)
+            n = g_d00_overlay.read_virtual_bin(offset, vm_base + buf, static_cast<size_t>(size));
+        else
+            g_d00_overlay.read_virtual_arc(offset, vm_base + buf, static_cast<size_t>(size), n);
+    } else if (fd >= 0 && fd < FS_MAX && g_files[fd]) {
+        FILE *f = g_files[fd];
+        HOST_LOCKFILE(f);
+        const int64_t pos = static_cast<int64_t>(HOST_FTELL64(f));
+        if (HOST_FSEEK64(f, offset) == 0)
+            n = std::fread(vm_base + buf, 1, static_cast<size_t>(size), f);
+        if (pos >= 0)
+            HOST_FSEEK64(f, pos);
+        HOST_UNLOCKFILE(f);
+        if (n > 0u)
+            g_portrait_fs.apply_slice(offset, vm_base + buf, n);
+    } else {
+        err = CELL_FS_ENOENT;
+    }
 
     if (n)
         ps3_guest_stamp(buf, static_cast<uint32_t>(n));
 
     ctx->gpr[3] = CELL_OK;
     if (cb_opd) {
-        ps3_invoke_guest(cb_opd, aio, static_cast<uint64_t>(static_cast<int64_t>(CELL_OK)),
+        ps3_invoke_guest(cb_opd, aio, static_cast<uint64_t>(static_cast<int64_t>(err)),
                          static_cast<uint64_t>(static_cast<int64_t>(id)),
                          static_cast<uint64_t>(n), 0, 0, 0, 0);
     }
 }
 
 } // namespace
+
+bool bakugan_install_portrait_d00_bridge(const char *vfs_root) {
+    if (!g_portrait_fs.init(vfs_root))
+        return false;
+    printf("[store] D00.ARC portrait patch bridge active (%zu texture/bakugan entries, %zu base species)\n",
+           g_portrait_fs.entries.size(), g_portrait_fs.cache.species_loaded);
+    return true;
+}
 
 bool bakugan_install_naga_d00_overlay(const char *vfs_root) {
     const std::string bin_path = bakugan::resolve_d00_bin_path(vfs_root);
@@ -294,7 +469,7 @@ bool bakugan_install_naga_d00_overlay(const char *vfs_root) {
 }
 
 extern "C" void ppu_fs_register(void) {
-    if (g_d00_overlay.active) {
+    if (g_d00_overlay.active || g_portrait_fs.active) {
         // First-match-wins in ppu_hle.cpp: register D00 overlay wrappers before upstream cellFs.
         ps3_hle_register_ctx(ps3_compute_nid("cellFsOpen"),  "cellFsOpen",  d00_cellFsOpen);
         ps3_hle_register_ctx(ps3_compute_nid("cellFsClose"), "cellFsClose", d00_cellFsClose);
