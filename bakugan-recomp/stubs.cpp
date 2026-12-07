@@ -19,6 +19,8 @@
 #include <cstring>
 #include <cstdlib>
 #include <cmath>
+#include <mutex>
+#include <unordered_map>
 #include "ppu_recomp.h"
 #include "port_region.h"
 #include "cellPad.h"
@@ -226,22 +228,65 @@ void bakugan_install_pause_trace()
 }
 
 static bakugan::PortraitPatchCache s_portrait_cache;
+static std::mutex s_model_attr_mtx;
+static std::unordered_map<uint32_t, uint8_t> s_model_obj_attr;
 
-static void patch_guest_asset_buffer(uint32_t buf_va, uint32_t buf_sz)
+static uint32_t lookup_model_obj_attr(uint32_t obj_va)
+{
+    if (obj_va >= 0x10000u && obj_va < 0xF0000000u) {
+        {
+            std::lock_guard<std::mutex> lock(s_model_attr_mtx);
+            auto it = s_model_obj_attr.find(obj_va);
+            if (it != s_model_obj_attr.end() && it->second < 6u)
+                return it->second;
+        }
+        /* Fallback: func_0004F2BC/func_0004F4BC store "_FI"/"_WA"/... at obj + 0x122. */
+        if (vm_base && static_cast<uint64_t>(obj_va) + 0x126u <= 0x100000000ULL) {
+            const char* tag = reinterpret_cast<const char*>(vm_base + obj_va + 0x122u);
+            if (tag[0] == '_' && tag[3] == '\0') {
+                const uint32_t attr = bakugan::portrait_detail::parse_attr_code2(tag[1], tag[2]);
+                if (attr < 6u)
+                    return attr;
+            }
+        }
+    }
+    return 0xFFu;
+}
+
+template <void (*Orig)(ppu_context*)>
+static void hook_model_load_start(ppu_context* ctx)
+{
+    const uint32_t obj_va = static_cast<uint32_t>(ctx->gpr[3]);
+    const uint32_t attr = static_cast<uint32_t>(ctx->gpr[5]);
+    if (obj_va >= 0x10000u && obj_va < 0xF0000000u && attr < 6u) {
+        std::lock_guard<std::mutex> lock(s_model_attr_mtx);
+        if (s_model_obj_attr.size() > 1024u)
+            s_model_obj_attr.clear();
+        s_model_obj_attr[obj_va] = static_cast<uint8_t>(attr);
+    }
+    Orig(ctx);
+}
+
+static void patch_guest_asset_buffer(uint32_t buf_va, uint32_t buf_sz, uint32_t target_attr = 0xFFu)
 {
     if (!vm_base || buf_va < 0x10000u || buf_va >= 0xF0000000u)
         return;
-    /* 3D model containers (*_2.bin) reach ~2.6 MiB; cap unknown sizes at 4 MiB. */
+    /* 3D model containers (*_2.bin) reach ~4.4 MiB (e.g. Skyress); cap unknown sizes at 8 MiB. */
     const size_t max_len = (buf_sz >= 0x80u && buf_sz <= 0x800000u)
                                ? static_cast<size_t>(buf_sz)
-                               : 0x400000u;
+                               : 0x800000u;
     if (static_cast<uint64_t>(buf_va) + max_len > 0x100000000ULL)
         return;
     uint8_t* ptr = vm_base + buf_va;
-    if (std::memcmp(ptr, "PAR\x02", 4) == 0)
+    if (std::memcmp(ptr, "PAR\x02", 4) == 0) {
         bakugan::patch_bakugan_portrait_par(ptr, max_len, &s_portrait_cache);
-    else
+        if (target_attr < 6u)
+            bakugan::patch_bakugan_model_par_for_attr(ptr, max_len, target_attr);
+    } else {
         bakugan::patch_bakugan_model_container(ptr, buf_va, max_len);
+        if (target_attr < 6u)
+            bakugan::patch_bakugan_model_container_for_attr(ptr, buf_va, max_len, target_attr);
+    }
 }
 
 static void patch_loader_req_asset(ppu_context* ctx)
@@ -252,13 +297,15 @@ static void patch_loader_req_asset(ppu_context* ctx)
     const uint32_t file_obj = vm_read32(req + 0x12A8u);
     if (file_obj < 0x10000u || file_obj >= 0xF0000000u)
         return;
-    patch_guest_asset_buffer(vm_read32(file_obj + 0x10u), vm_read32(file_obj + 0x14u));
+    const uint32_t target_attr = lookup_model_obj_attr(static_cast<uint32_t>(ctx->gpr[3]));
+    patch_guest_asset_buffer(vm_read32(file_obj + 0x10u), vm_read32(file_obj + 0x14u), target_attr);
 }
 
 template <void (*Orig)(ppu_context*)>
 static void hook_asset_direct_r4(ppu_context* ctx)
 {
-    patch_guest_asset_buffer(static_cast<uint32_t>(ctx->gpr[4]), 0u);
+    const uint32_t target_attr = lookup_model_obj_attr(static_cast<uint32_t>(ctx->gpr[3]));
+    patch_guest_asset_buffer(static_cast<uint32_t>(ctx->gpr[4]), 0u, target_attr);
     Orig(ctx);
 }
 
@@ -284,6 +331,9 @@ void bakugan_install_portrait_patch(const char* vfs_root)
     ppu_register_function(0x0007B9B4, hook_asset_loader_req<func_0007B9B4>);
     ppu_register_function(0x00212AEC, hook_asset_loader_req<func_00212AEC>);
     ppu_register_function(0x00285638, hook_asset_loader_req<func_00285638>);
+    /* Track (obj -> requested attribute) on the two ModelTable entry points */
+    ppu_register_function(0x0004F2BC, hook_model_load_start<func_0004F2BC>);
+    ppu_register_function(0x0004F4BC, hook_model_load_start<func_0004F4BC>);
     /* 3D sphere & battle model container loaders (*_2.bin, *_P_2.bin, *_U_2.bin) */
     ppu_register_function(0x0004F854, hook_asset_direct_r4<func_0004F854>);
     ppu_register_function(0x00050180, hook_asset_direct_r4<func_00050180>);
@@ -299,8 +349,8 @@ void bakugan_install_portrait_patch(const char* vfs_root)
     ppu_register_function(0x000A0ED4, hook_asset_loader_req<func_000A0ED4>);
     ppu_register_function(0x0023EAAC, hook_asset_loader_req<func_0023EAAC>);
     ppu_register_function(0x002326E8, hook_asset_loader_req<func_002326E8>);
-    printf("[store] portrait + 3D model recolor hooks installed (cache=%s)\n",
-           ok ? "ready" : "18-pack-only");
+    printf("[store] portrait + 3D model recolor hooks installed (cache=%s, species=%zu)\n",
+           ok ? "ready" : "18-pack-only", s_portrait_cache.species_loaded);
 }
 
 /* ---------------------------------------------------------------------------

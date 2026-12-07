@@ -2109,6 +2109,88 @@ int main() {
         std::filesystem::remove_all(tmp_root, ec);
     }
 
+    // All-attribute Bakugan store patch + universal 3D/2D attribute recolor tests.
+    {
+        std::vector<uint8_t> vm(bakugan::kNagaPatchMinVmSize + 0x100u, 0u);
+        // Slot 0: Dragonoid (sp=0, 20000 BP, 340G, Pyrus only)
+        bakugan::detail::write_be32(vm.data() + bakugan::kStoreTableBaseVa + 0u, 0u);
+        bakugan::detail::write_be32(vm.data() + bakugan::kStoreTableBaseVa + 4u, 20000u);
+        bakugan::detail::write_be32(vm.data() + bakugan::kStoreTableBaseVa + 8u, 340u);
+        vm[bakugan::kStoreTableBaseVa + 12u] = 1u;
+        // Slot 37: Battle Ax Vladitor (sp=65, 100000 BP, 470G, Darkus only)
+        const uint32_t s37 = bakugan::kStoreTableBaseVa + 37u * 20u;
+        bakugan::detail::write_be32(vm.data() + s37 + 0u, 65u);
+        bakugan::detail::write_be32(vm.data() + s37 + 4u, 100000u);
+        bakugan::detail::write_be32(vm.data() + s37 + 8u, 470u);
+        vm[s37 + 16u] = 1u;
+
+        CHECK(bakugan::apply_all_attributes_store_patch(vm.data(), vm.size()));
+        for (uint32_t a = 0; a < 6u; ++a) {
+            CHECK(vm[bakugan::kStoreTableBaseVa + 12u + a] == 1u);
+            CHECK(vm[s37 + 12u + a] == 1u);
+            CHECK(vm[bakugan::kBakuganParamBaseVa + 0u * 24u + 9u + a] == 1u);
+            CHECK(vm[bakugan::kBakuganParamBaseVa + 65u * 24u + 9u + a] == 1u);
+        }
+        // Slot 38 (Naga mod) must remain untouched.
+        CHECK(vm[bakugan::kStoreNagaSlotVa + 12u] == 0u);
+
+        // Filename attribute parser (including Battle Ax Vladitor's 31-char truncated "_DA.").
+        CHECK(bakugan::portrait_detail::parse_attr_from_gtf_name("00_Dragonoid_P_FI.gtf") == 0u);
+        CHECK(bakugan::portrait_detail::parse_attr_from_gtf_name("65_Battle_Ax_Vladitor2_U_03_DA.") == 4u);
+        CHECK(bakugan::portrait_detail::is_non_diffuse_gtf_name("ramp_FI.gtf"));
+        CHECK(bakugan::portrait_detail::is_non_diffuse_gtf_name("09_Gorem_P_n_EA.gtf"));
+        CHECK(!bakugan::portrait_detail::is_non_diffuse_gtf_name("00_Dragonoid_P_FI.gtf"));
+
+        // Color remapper sanity: preserves dark ink, shifts Pyrus red -> Aquos blue, lifts Darkus -> Pyrus red.
+        CHECK(bakugan::portrait_detail::map_rgb565_attr(0x0000u, 0u, 1u) == 0x0000u);
+        const uint16_t pyrus_red = static_cast<uint16_t>((28u << 11) | (4u << 5) | 3u);
+        const uint16_t aquos_out = bakugan::portrait_detail::map_rgb565_attr(pyrus_red, 0u, 1u);
+        CHECK((aquos_out & 31u) > ((aquos_out >> 11) & 31u)); // Blue channel dominates Red
+        const uint16_t darkus_charcoal = static_cast<uint16_t>((8u << 11) | (16u << 5) | 9u);
+        const uint16_t pyrus_from_da = bakugan::portrait_detail::map_rgb565_attr(darkus_charcoal, 4u, 0u);
+        CHECK(((pyrus_from_da >> 11) & 31u) > (pyrus_from_da & 31u)); // Red dominates Blue
+        // Dragonoid golden horn (H~31 deg, S~0.73, V~0.81) must stay golden in Darkus/Aquos/Haos.
+        const uint16_t drago_horn_gold = static_cast<uint16_t>((25u << 11) | (34u << 5) | 7u);
+        CHECK(bakugan::portrait_detail::map_rgb565_attr(drago_horn_gold, 0u, 4u) == drago_horn_gold);
+        CHECK(bakugan::portrait_detail::map_rgb565_attr(drago_horn_gold, 0u, 1u) == drago_horn_gold);
+        CHECK(bakugan::portrait_detail::map_rgb565_attr(drago_horn_gold, 0u, 3u) == drago_horn_gold);
+        // Darkus -> Haos shadow curve must be smooth and monotonic without harsh jump/clipping.
+        const uint16_t da_shadow = static_cast<uint16_t>((3u << 11) | (6u << 5) | 3u);
+        const uint16_t da_mid    = static_cast<uint16_t>((6u << 11) | (12u << 5) | 6u);
+        const uint16_t da_hi     = static_cast<uint16_t>((12u << 11) | (24u << 5) | 12u);
+        const uint16_t haos_sh   = bakugan::portrait_detail::map_rgb565_attr(da_shadow, 4u, 3u);
+        const uint16_t haos_md   = bakugan::portrait_detail::map_rgb565_attr(da_mid, 4u, 3u);
+        const uint16_t haos_hi   = bakugan::portrait_detail::map_rgb565_attr(da_hi, 4u, 3u);
+        CHECK(((haos_sh >> 5) & 63u) < ((haos_md >> 5) & 63u));
+        CHECK(((haos_md >> 5) & 63u) < ((haos_hi >> 5) & 63u));
+        CHECK(((haos_hi >> 5) & 63u) < 62u); // No blown-out clipping
+
+        // Synthetic 3D model PAR\x02: slot 0 diffuse (_DA.), slot 1 normal (_n_DA.gtf), slot 2 ramp (ramp_DA.gtf).
+        std::vector<uint8_t> par(0x300u, 0u);
+        std::memcpy(par.data(), "PAR\x02", 4);
+        bakugan::detail::write_be32(par.data() + 8u, 3u);
+        const uint32_t gtf_offs[3] = {0x100u, 0x160u, 0x1C0u};
+        const char* names[3] = {"65_Battle_Ax_Vladitor2_U_03_DA.", "65_Vlad_P_n_DA.gtf", "ramp_DA.gtf"};
+        for (uint32_t k = 0; k < 3u; ++k) {
+            bakugan::detail::write_be32(par.data() + 16u + k * 4u, gtf_offs[k]);
+            const size_t nlen = std::strlen(names[k]);
+            std::memcpy(par.data() + 0x20u + k * 32u, names[k], nlen < 31u ? nlen : 31u);
+            bakugan::detail::write_be32(par.data() + gtf_offs[k] + 0x10u, 0x30u);
+            bakugan::detail::write_be32(par.data() + gtf_offs[k] + 0x14u, 8u);
+            par[gtf_offs[k] + 0x18u] = 0x86u;
+            bakugan::portrait_detail::write_le16(par.data() + gtf_offs[k] + 0x30u, darkus_charcoal);
+            bakugan::portrait_detail::write_le16(par.data() + gtf_offs[k] + 0x32u, 0x2104u);
+        }
+        // Matching attribute (DA -> DA) must do nothing.
+        CHECK(bakugan::patch_bakugan_model_par_for_attr(par.data(), par.size(), 4u) == 0u);
+        // Different attribute (DA -> FI) must patch only slot 0 (skip normal + ramp), and be idempotent.
+        CHECK(bakugan::patch_bakugan_model_par_for_attr(par.data(), par.size(), 0u) == 1u);
+        CHECK(bakugan::portrait_detail::read_le16(par.data() + gtf_offs[0] + 0x30u) != darkus_charcoal);
+        CHECK(bakugan::portrait_detail::read_le16(par.data() + gtf_offs[1] + 0x30u) == darkus_charcoal);
+        CHECK(bakugan::portrait_detail::read_le16(par.data() + gtf_offs[2] + 0x30u) == darkus_charcoal);
+        CHECK(bakugan::patch_bakugan_model_par_for_attr(par.data(), par.size(), 0u) == 0u);
+    }
+
     std::printf("Player config / input model: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;
 }

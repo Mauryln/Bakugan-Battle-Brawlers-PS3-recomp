@@ -1477,6 +1477,11 @@ int main(int argc, char** argv)
     else
         fprintf(stderr, "[store] hidden Bakugan store patch skipped (ELF signature mismatch)\n");
 
+    if (bakugan::apply_all_attributes_store_patch(vm_base, patch_vm_size))
+        printf("[store] all-attribute Bakugan store patch applied (38/38 base slots enabled for all 6 attributes)\n");
+    else
+        fprintf(stderr, "[store] all-attribute Bakugan store patch skipped (ELF signature mismatch)\n");
+
     derive_vfs_root(resolved_elf.c_str());
     printf("[boot] VFS root: %s\n", ppu_vfs_root);
     if (bakugan::is_naga_mod_enabled()) {

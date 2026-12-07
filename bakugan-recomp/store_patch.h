@@ -8,6 +8,8 @@
 
 namespace bakugan {
 
+constexpr uint32_t kStoreTableBaseVa = port_va(0x624920u);
+constexpr uint32_t kBakuganParamBaseVa = port_va(0x5FAC70u);
 constexpr uint32_t kStoreTerrorclawVa = port_va(0x624B64u);
 constexpr uint32_t kStoreManionVa = port_va(0x624B8Cu);
 constexpr uint32_t kStoreRavenoidVa = port_va(0x624BA0u);
@@ -175,6 +177,31 @@ inline bool apply_naga_store_patch(uint8_t *vm, size_t vm_size) {
 
     // Unlock slot 38 via unused vanilla no-op Rule 7 without touching save data.
     detail::patch_unlock_rule(vm, kUnlockRule7Va, kUnlockPair7Va, 38u);
+    return true;
+}
+
+inline bool apply_all_attributes_store_patch(uint8_t *vm, size_t vm_size) {
+    if (!vm || vm_size < kStoreTableBaseVa + 38u * 20u)
+        return false;
+
+    // Verify slot 0 (Dragonoid: sp=0, 20000 BP, 340G) and slot 37 (Battle Ax Vladitor: sp=65, 100000 BP, 470G).
+    static constexpr std::array<uint32_t, 3> kSlot0Header = {0u, 20000u, 340u};
+    static constexpr std::array<uint32_t, 3> kSlot37Header = {65u, 100000u, 470u};
+    if (!detail::match_be32s(vm, kStoreTableBaseVa, kSlot0Header) ||
+        !detail::match_be32s(vm, kStoreTableBaseVa + 37u * 20u, kSlot37Header)) {
+        return false;
+    }
+
+    static constexpr std::array<uint8_t, 6> kAllAttrs = {1u, 1u, 1u, 1u, 1u, 1u};
+    for (uint32_t slot = 0; slot < 38u; ++slot) {
+        const uint32_t entry_va = kStoreTableBaseVa + slot * 20u;
+        const uint32_t sp = detail::read_be32(vm + entry_va);
+        std::memcpy(vm + entry_va + 12u, kAllAttrs.data(), kAllAttrs.size());
+        if (sp < 66u) {
+            const uint32_t param_va = kBakuganParamBaseVa + sp * 24u;
+            std::memcpy(vm + param_va + 9u, kAllAttrs.data(), kAllAttrs.size());
+        }
+    }
     return true;
 }
 
