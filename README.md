@@ -52,6 +52,23 @@ The game is **fully playable from start to finish**: story mode, tutorials, batt
 - **HD texture pack and prompts.** The `.hdp` pack respects the per-model budget and publishes size and SHA-256; the launcher, HUD and prompt atlases follow the selected device.
 - **Launcher update notice.** `BakuganLauncher.exe` checks the latest GitHub release, compares it with its own version and offers the download page, without blocking the window and without running under RecompLauncher.
 
+### Bakugan in all six attributes
+
+Straight from the shop: the same species with its own attribute colouring, icon
+and pricing, ready to fight in any deck.
+
+| Aquos Dragonoid | Ventus Fortress | Darkus Gorem |
+| --- | --- | --- |
+| ![Aquos Dragonoid](docs/images/v1.5.2.7/dragonoid-aquos.webp) | ![Ventus Fortress](docs/images/v1.5.2.7/fortress-ventus.webp) | ![Darkus Gorem](docs/images/v1.5.2.7/gorem-darkus.webp) |
+
+| Haos Hydranoid | Subterra Skyress | Darkus Tentaclear |
+| --- | --- | --- |
+| ![Haos Hydranoid](docs/images/v1.5.2.7/hydranoid-haos.webp) | ![Subterra Skyress](docs/images/v1.5.2.7/skyress-subterra.webp) | ![Darkus Tentaclear](docs/images/v1.5.2.7/tentaclear-darkus.webp) |
+
+| Pyrus Tigrerra |
+| --- |
+| ![Pyrus Tigrerra](docs/images/v1.5.2.7/tigrerra-pyrus.webp) |
+
 #### v1.5.2.5
 
 - **Native internal resolution (720p / 1080p / 1440p / 4K).** Replaces FSR 1.0 upscaling with true internal D3D12 raster scaling (defaults to 1080p), with AMD FSR 3.1 Frame Generation (up to 60 FPS) unlocked across all resolutions and SMAA applied only to the 3D scene before HUD/text.
