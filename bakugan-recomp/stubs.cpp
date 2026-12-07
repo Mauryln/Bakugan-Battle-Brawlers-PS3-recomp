@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cstdio>
 #include <cstddef>
 #include <cstdint>
@@ -27,6 +28,7 @@
 #include "input_bridge.h"
 #include "input_context.h"
 #include "portrait_patch.h"
+#include "store_patch.h"
 
 /* BLUS30356 moved every function after the recompiled 0x2B412C function down
  * by 0x70 bytes, so the US lift names them func_<US VA>. Alias the EU names
@@ -323,11 +325,132 @@ static void hook_portrait_par_4FFDB0(ppu_context* ctx)
     func_004FFDB0(ctx);
 }
 
+/* Preyas's 6-slot portrait loader (func_0007AEB8) only preloads extra EA/DA slots when
+ * Preyas starts as Aquos (attr == 1). When Preyas starts as any other attribute or rolls a
+ * different attribute in Attribute Roulette, the target slot is NULL -> blank card + spike.
+ * When the initial Preyas 3-pack completes in func_0007A864, enqueue all remaining slots 0..5. */
+static void hook_portrait_obj_complete_0007A864(ppu_context* ctx)
+{
+    const uint32_t obj = static_cast<uint32_t>(ctx->gpr[3]);
+    const uint32_t loader = static_cast<uint32_t>(ctx->gpr[4]);
+    uint16_t d00_idx = 0xFFFFu;
+    uint32_t slot = 0xFFu;
+    if (loader >= 0x10000u && loader < 0xF0000000u) {
+        const uint32_t file_obj = vm_read32(loader + 0x12A8u);
+        if (file_obj >= 0x10000u && file_obj < 0xF0000000u) {
+            d00_idx = vm_read16(file_obj + 0x0u);
+            slot = vm_read32(file_obj + 0x1Cu);
+        }
+    }
+
+    func_0007A864(ctx);
+
+    if (obj < 0x10000u || obj >= 0xF0000000u || loader < 0x10000u || loader >= 0xF0000000u)
+        return;
+    if (slot >= 6u || vm_read8(obj + 0xB1u) != 0u || slot != vm_read8(obj + 0xB0u))
+        return;
+    const bool is_preyas6 = (d00_idx == static_cast<uint16_t>(0xE44u + slot));
+    const bool is_preyas72 = (d00_idx == static_cast<uint16_t>(0xFD0u + slot));
+    if (!is_preyas6 && !is_preyas72)
+        return;
+
+    const uint16_t base_idx = is_preyas6 ? 0xE44u : 0xFD0u;
+    const uint64_t saved_r3 = ctx->gpr[3];
+    const uint64_t saved_sp = ctx->gpr[1];
+    const uint64_t saved_lr = ctx->lr;
+    const uint32_t saved_cr = ctx->cr;
+    const uint32_t frame_sp = static_cast<uint32_t>(saved_sp - 0x90u);
+    vm_write64(frame_sp, saved_sp);
+    ctx->gpr[1] = frame_sp;
+
+    for (uint32_t a = 0; a < 6u; ++a) {
+        if (a == slot)
+            continue;
+        if (slot == 1u && (a == 2u || a == 4u))
+            continue;
+        if (vm_read16(loader + 0x12BCu) >= 120u)
+            break;
+        const uint32_t desc_va = frame_sp + 0x70u + a * 6u;
+        vm_write16(desc_va + 0u, static_cast<uint16_t>(base_idx + a));
+        vm_write16(desc_va + 2u, 0u);
+        vm_write16(desc_va + 4u, 0xFFFFu);
+        ctx->gpr[3] = loader;
+        ctx->gpr[4] = desc_va;
+        ctx->gpr[5] = obj;
+        ctx->gpr[6] = 1u;
+        ctx->gpr[7] = a;
+        ctx->gpr[8] = 0u;
+        func_00278910(ctx);
+    }
+
+    ctx->gpr[1] = saved_sp;
+    ctx->gpr[3] = saved_r3;
+    ctx->lr = saved_lr;
+    ctx->cr = saved_cr;
+}
+
+/* CBattleTask (func_00118034) enters state 0x28 right after spawning CMenuRouletteTask
+ * (Preyas Attribute Roulette). Populate 0x604B34[0..2] before CMenuRouletteTask runs its
+ * state-0 init so slot 0 (left) is Preyas's current attribute and slots 1..2 are two
+ * distinct random other attributes. */
+static void hook_battle_task_preyas_00118034(ppu_context* ctx)
+{
+    const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+    const bool valid_self = (self >= 0x10000u && self < 0xF0000000u);
+    const uint32_t prev_state = valid_self ? vm_read32(self + 0x14u) : 0u;
+
+    func_00118034(ctx);
+
+    if (!valid_self)
+        return;
+    const uint32_t next_state = vm_read32(self + 0x14u);
+    if (prev_state == 0x28u || next_state != 0x28u)
+        return;
+
+    const uint32_t toc = static_cast<uint32_t>(ctx->gpr[2]);
+    if (toc < 0x10000u || toc >= 0xF0000000u)
+        return;
+    const uint32_t app_ptr_va = vm_read32(toc - 0x3814u);
+    if (app_ptr_va < 0x10000u || app_ptr_va >= 0xF0000000u)
+        return;
+    const uint32_t app = vm_read32(app_ptr_va);
+    const uint32_t player_idx = vm_read32(self + 0x2Cu);
+    const uint32_t baku_slot = vm_read32(self + 0x38u);
+    if (app < 0x10000u || app >= 0xF0000000u || player_idx >= 4u || baku_slot >= 16u)
+        return;
+
+    const uint32_t p_rec = app + 0x1B90u + player_idx * 0xA0u;
+    const uint32_t hand_ptr = vm_read32(p_rec + 0x4u);
+    const uint32_t baku_table = vm_read32(app + 0x1B74u);
+    if (hand_ptr < 0x10000u || hand_ptr >= 0xF0000000u ||
+        baku_table < 0x10000u || baku_table >= 0xF0000000u)
+        return;
+
+    const uint32_t baku_id = vm_read8(hand_ptr + baku_slot);
+    const uint32_t entry = baku_table + baku_id * 20u;
+    const uint32_t species = vm_read32(entry + 0x0u);
+    const uint32_t cur_attr = vm_read32(entry + 0x4u);
+    if ((species != 6u && species != 72u) || cur_attr >= 6u)
+        return;
+
+    static uint32_t s_roulette_seq = 0;
+    const auto now_ns = static_cast<uint64_t>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    const uint32_t seed = static_cast<uint32_t>(now_ns ^ (now_ns >> 32)) ^
+                          cellGcm_flip_request_count() ^
+                          (++s_roulette_seq * 0x9E3779B9u);
+    const auto attrs = bakugan::choose_preyas_roulette_attrs(cur_attr, seed);
+    for (uint32_t i = 0; i < 3u; ++i)
+        vm_write32(bakugan::kPreyasRouletteAttrsVa + i * 4u, attrs[i]);
+}
+
 void bakugan_install_portrait_patch(const char* vfs_root)
 {
     const bool ok = bakugan::load_portrait_patch_cache(vfs_root, s_portrait_cache);
     /* 2D portrait & direct PAR texture loaders */
     ppu_register_function(bakugan::port_va(0x004FFDB0u), hook_portrait_par_4FFDB0);
+    ppu_register_function(0x0007A864, hook_portrait_obj_complete_0007A864);
+    ppu_register_function(0x00118034, hook_battle_task_preyas_00118034);
     ppu_register_function(0x0007B9B4, hook_asset_loader_req<func_0007B9B4>);
     ppu_register_function(0x00212AEC, hook_asset_loader_req<func_00212AEC>);
     ppu_register_function(0x00285638, hook_asset_loader_req<func_00285638>);

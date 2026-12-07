@@ -2124,15 +2124,28 @@ int main() {
         bakugan::detail::write_be32(vm.data() + s37 + 8u, 470u);
         vm[s37 + 16u] = 1u;
 
+        // Populate partner and PM ModelTable rows so apply_all_attributes_store_patch redirects PM 70..82 -> 0..14.
+        for (uint32_t a = 0; a < 6u; ++a) {
+            bakugan::detail::write_be32(vm.data() + bakugan::kModelTableBaseVa + 0u * 24u + a * 4u, 43u);
+            bakugan::detail::write_be32(vm.data() + bakugan::kModelTableBaseVa + 13u * 24u + a * 4u, 121u);
+            bakugan::detail::write_be32(vm.data() + bakugan::kModelTableBaseVa + 70u * 24u + a * 4u, 817u);
+            bakugan::detail::write_be32(vm.data() + bakugan::kModelTableBaseVa + 75u * 24u + a * 4u, 859u);
+        }
+
         CHECK(bakugan::apply_all_attributes_store_patch(vm.data(), vm.size()));
         for (uint32_t a = 0; a < 6u; ++a) {
             CHECK(vm[bakugan::kStoreTableBaseVa + 12u + a] == 1u);
             CHECK(vm[s37 + 12u + a] == 1u);
             CHECK(vm[bakugan::kBakuganParamBaseVa + 0u * 24u + 9u + a] == 1u);
             CHECK(vm[bakugan::kBakuganParamBaseVa + 65u * 24u + 9u + a] == 1u);
+            CHECK(vm[bakugan::kBakuganParamBaseVa + 70u * 24u + 9u + a] == 1u);
+            CHECK(vm[bakugan::kBakuganParamBaseVa + 75u * 24u + 9u + a] == 1u);
+            CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kModelTableBaseVa + 70u * 24u + a * 4u) == 43u);
+            CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kModelTableBaseVa + 75u * 24u + a * 4u) == 121u);
         }
         // Slot 38 (Naga mod) must remain untouched.
         CHECK(vm[bakugan::kStoreNagaSlotVa + 12u] == 0u);
+        CHECK(bakugan::PortraitPatchCache::kMaxSpecies >= 83u);
 
         // Filename attribute parser (including Battle Ax Vladitor's 31-char truncated "_DA.").
         CHECK(bakugan::portrait_detail::parse_attr_from_gtf_name("00_Dragonoid_P_FI.gtf") == 0u);
@@ -2164,6 +2177,12 @@ int main() {
         CHECK(((haos_sh >> 5) & 63u) < ((haos_md >> 5) & 63u));
         CHECK(((haos_md >> 5) & 63u) < ((haos_hi >> 5) & 63u));
         CHECK(((haos_hi >> 5) & 63u) < 62u); // No blown-out clipping
+        // Hydranoid / Dual Hydranoid bright blue-indigo battle neck (H~234, S~0.67, V~0.68) must become neutral Haos silver, not stay blue-purple.
+        const uint16_t hydra_neck = static_cast<uint16_t>((7u << 11) | (16u << 5) | 21u);
+        const uint16_t hydra_haos = bakugan::portrait_detail::map_rgb565_attr(hydra_neck, 4u, 3u);
+        const uint32_t hr = (hydra_haos >> 11) & 31u;
+        const uint32_t hb = hydra_haos & 31u;
+        CHECK(hr >= 18u && hb >= 20u && (hb - hr) <= 6u);
 
         // Synthetic 3D model PAR\x02: slot 0 diffuse (_DA.), slot 1 normal (_n_DA.gtf), slot 2 ramp (ramp_DA.gtf).
         std::vector<uint8_t> par(0x300u, 0u);
@@ -2189,6 +2208,61 @@ int main() {
         CHECK(bakugan::portrait_detail::read_le16(par.data() + gtf_offs[1] + 0x30u) == darkus_charcoal);
         CHECK(bakugan::portrait_detail::read_le16(par.data() + gtf_offs[2] + 0x30u) == darkus_charcoal);
         CHECK(bakugan::patch_bakugan_model_par_for_attr(par.data(), par.size(), 0u) == 0u);
+
+        // Synthetic 3D model PAR\x02 with DXT3 (0x87, Storm Skyress) and DXT5 (0x88, Sirenoid) diffuse textures.
+        std::vector<uint8_t> par_dxt35(0x300u, 0u);
+        std::memcpy(par_dxt35.data(), "PAR\x02", 4);
+        bakugan::detail::write_be32(par_dxt35.data() + 8u, 2u);
+        const uint32_t offs35[2] = {0x100u, 0x180u};
+        const char* names35[2] = {"12_Storm_Skyress_1_WI.gtf", "27sirenoid02_WA.gtf"};
+        const uint8_t fmts35[2] = {0x87u, 0x88u};
+        for (uint32_t k = 0; k < 2u; ++k) {
+            bakugan::detail::write_be32(par_dxt35.data() + 16u + k * 4u, offs35[k]);
+            std::memcpy(par_dxt35.data() + 0x20u + k * 32u, names35[k], std::strlen(names35[k]));
+            bakugan::detail::write_be32(par_dxt35.data() + offs35[k] + 0x10u, 0x30u);
+            bakugan::detail::write_be32(par_dxt35.data() + offs35[k] + 0x14u, 16u);
+            par_dxt35[offs35[k] + 0x18u] = fmts35[k];
+            const uint16_t src_c = (k == 0u) ? static_cast<uint16_t>((4u << 11) | (52u << 5) | 8u)
+                                             : static_cast<uint16_t>((3u << 11) | (24u << 5) | 28u);
+            bakugan::portrait_detail::write_le16(par_dxt35.data() + offs35[k] + 0x30u + 8u, src_c);
+            bakugan::portrait_detail::write_le16(par_dxt35.data() + offs35[k] + 0x30u + 10u, 0x2104u);
+        }
+        CHECK(bakugan::patch_bakugan_model_par_for_attr(par_dxt35.data(), par_dxt35.size(), 0u) == 2u);
+        CHECK(bakugan::patch_bakugan_model_par_for_attr(par_dxt35.data(), par_dxt35.size(), 0u) == 0u);
+
+        // Gorem / Hammer Gorem olive-green shoulder (H~86 deg, S~0.41, V~0.65) must recolor smoothly to Pyrus red, not stay green.
+        const uint16_t gorem_olive = static_cast<uint16_t>((16u << 11) | (41u << 5) | 12u);
+        const uint16_t gorem_pyrus = bakugan::portrait_detail::map_rgb565_attr(gorem_olive, 2u, 0u);
+        CHECK(((gorem_pyrus >> 11) & 31u) > (((gorem_pyrus >> 5) & 63u) / 2u)); // Red dominates Green
+        // Hammer Gorem bright gold forehead trim (H~46 deg, S~0.68, V~0.87) stays gold; emerald eyes (H~132 deg) stay green.
+        const uint16_t gorem_gold = static_cast<uint16_t>((27u << 11) | (46u << 5) | 9u);
+        CHECK(bakugan::portrait_detail::map_rgb565_attr(gorem_gold, 2u, 0u) == gorem_gold);
+        const uint16_t emerald_eye = static_cast<uint16_t>((5u << 11) | (44u << 5) | 9u);
+        CHECK(bakugan::portrait_detail::map_rgb565_attr(emerald_eye, 2u, 0u) == emerald_eye);
+        // Preyas purple battle body (H~270 deg, S~0.65, V~0.65) must recolor cleanly from Aquos to Ventus & Pyrus.
+        const uint16_t preyas_purple = static_cast<uint16_t>((14u << 11) | (14u << 5) | 20u);
+        const uint16_t preyas_ventus = bakugan::portrait_detail::map_rgb565_attr(preyas_purple, 1u, 5u);
+        CHECK((((preyas_ventus >> 5) & 63u) / 2u) > (preyas_ventus & 31u)); // Green dominates Blue
+        const uint16_t preyas_pyrus = bakugan::portrait_detail::map_rgb565_attr(preyas_purple, 1u, 0u);
+        CHECK(((preyas_pyrus >> 11) & 31u) > (preyas_pyrus & 31u)); // Red dominates Blue
+
+        // Preyas Attribute Roulette: slot 0 = current attribute, slots 1 & 2 = 2 distinct random others in 0..5.
+        for (uint32_t cur = 0; cur < 6u; ++cur) {
+            uint32_t seen_mid_mask = 0u;
+            uint32_t seen_right_mask = 0u;
+            for (uint32_t seed = 0; seed < 64u; ++seed) {
+                const auto r = bakugan::choose_preyas_roulette_attrs(cur, seed);
+                CHECK(r[0] == cur);
+                CHECK(r[1] < 6u && r[2] < 6u);
+                CHECK(r[0] != r[1] && r[0] != r[2] && r[1] != r[2]);
+                seen_mid_mask |= (1u << r[1]);
+                seen_right_mask |= (1u << r[2]);
+            }
+            CHECK((seen_mid_mask & (1u << cur)) == 0u);
+            CHECK((seen_right_mask & (1u << cur)) == 0u);
+            CHECK(seen_mid_mask == (0x3Fu & ~(1u << cur)));
+            CHECK(seen_right_mask == (0x3Fu & ~(1u << cur)));
+        }
     }
 
     std::printf("Player config / input model: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);

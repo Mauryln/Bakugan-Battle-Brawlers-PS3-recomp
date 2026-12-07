@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <utility>
 
 #include "port_region.h"
 
@@ -10,6 +11,7 @@ namespace bakugan {
 
 constexpr uint32_t kStoreTableBaseVa = port_va(0x624920u);
 constexpr uint32_t kBakuganParamBaseVa = port_va(0x5FAC70u);
+constexpr uint32_t kModelTableBaseVa = port_va(0x5FDD68u);
 constexpr uint32_t kStoreTerrorclawVa = port_va(0x624B64u);
 constexpr uint32_t kStoreManionVa = port_va(0x624B8Cu);
 constexpr uint32_t kStoreRavenoidVa = port_va(0x624BA0u);
@@ -19,6 +21,7 @@ constexpr uint32_t kModelManionRowVa = port_va(0x5FE2A8u);
 constexpr uint32_t kNagaParamVa = port_va(0x5FB2A0u);
 constexpr uint32_t kNagaModelRowVa = port_va(0x5FE398u);
 constexpr uint32_t kNagaAudioPasVa = port_va(0x603D0Au);
+constexpr uint32_t kPreyasRouletteAttrsVa = port_va(0x604B34u);
 constexpr uint32_t kUnlockRule3Va = port_va(0x6810F4u);
 constexpr uint32_t kUnlockRule4Va = port_va(0x681110u);
 constexpr uint32_t kUnlockRule6Va = port_va(0x681148u);
@@ -202,7 +205,56 @@ inline bool apply_all_attributes_store_patch(uint8_t *vm, size_t vm_size) {
             std::memcpy(vm + param_va + 9u, kAllAttrs.data(), kAllAttrs.size());
         }
     }
+
+    /* Player-owned main-character Bakugan remap to PM species 70..82 in battle.
+     * Enable all 6 attributes in BakuganParam[70..82] and redirect ModelTable[70..82]
+     * to the full partner rows (0..14) so Dragonoid, Hydranoid, Delta Dragonoid,
+     * Dual Hydranoid, Tigrerra, etc. retain their horns and complete geometry. */
+    static constexpr std::array<std::pair<uint32_t, uint32_t>, 13> kPmToPartner = {{
+        {70u, 0u},  {71u, 4u},  {72u, 6u},  {73u, 9u},  {74u, 11u}, {75u, 13u},
+        {76u, 1u},  {77u, 5u},  {78u, 10u}, {79u, 12u}, {80u, 14u}, {81u, 7u}, {82u, 8u},
+    }};
+    for (const auto &[pm_sp, partner_sp] : kPmToPartner) {
+        const uint32_t pm_param_va = kBakuganParamBaseVa + pm_sp * 24u;
+        if (pm_param_va + 24u <= vm_size)
+            std::memcpy(vm + pm_param_va + 9u, kAllAttrs.data(), kAllAttrs.size());
+    }
+    const uint32_t pm70_row_va = kModelTableBaseVa + 70u * 24u;
+    const uint32_t pm75_row_va = kModelTableBaseVa + 75u * 24u;
+    if (kModelTableBaseVa + 83u * 24u <= vm_size &&
+        detail::read_be32(vm + pm70_row_va) == 817u &&
+        detail::read_be32(vm + pm75_row_va) == 859u) {
+        for (const auto &[pm_sp, partner_sp] : kPmToPartner) {
+            std::memcpy(vm + kModelTableBaseVa + pm_sp * 24u,
+                        vm + kModelTableBaseVa + partner_sp * 24u,
+                        24u);
+        }
+    }
     return true;
+}
+
+/* Picks the 3 attributes for Preyas's Attribute Roulette:
+ * slot 0 (left) = Preyas's current attribute; slots 1 & 2 = 2 distinct random other attributes. */
+inline std::array<uint32_t, 3> choose_preyas_roulette_attrs(uint32_t current_attr, uint32_t seed) {
+    const uint32_t left = (current_attr < 6u) ? current_attr : 1u;
+    std::array<uint32_t, 5> others{};
+    size_t n = 0;
+    for (uint32_t a = 0; a < 6u; ++a) {
+        if (a != left)
+            others[n++] = a;
+    }
+    uint32_t s = seed ^ 0x9E3779B9u;
+    s ^= s >> 16;
+    s *= 0x85EBCA6Bu;
+    s ^= s >> 13;
+    s *= 0xC2B2AE35u;
+    s ^= s >> 16;
+    const size_t i1 = s % 5u;
+    const uint32_t mid = others[i1];
+    others[i1] = others[4u];
+    const size_t i2 = (s / 5u) % 4u;
+    const uint32_t right = others[i2];
+    return {left, mid, right};
 }
 
 } // namespace bakugan

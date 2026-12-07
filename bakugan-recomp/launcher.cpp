@@ -6,6 +6,7 @@
 #include <commdlg.h>
 #include <commctrl.h>
 #include <shellapi.h>
+#include <winhttp.h>
 #include <objidl.h>
 #include <gdiplus.h>
 #include <filesystem>
@@ -51,11 +52,23 @@ enum {
     ID_GRADE,
     ID_PC_CONTROLS,
     ID_HD_TEX,
-    ID_HD_INSTALL
+    ID_HD_INSTALL,
+    ID_UPDATE_INFO,
+    ID_UPDATE_OPEN
 };
 constexpr UINT WM_APP_REBUILD = WM_APP + 1;
 constexpr UINT WM_APP_HD_PROGRESS = WM_APP + 2;
 constexpr UINT WM_APP_HD_DONE = WM_APP + 3;
+constexpr UINT WM_APP_UPDATE_AVAILABLE = WM_APP + 4;
+#ifndef BAKUGAN_VERSION
+#define BAKUGAN_VERSION "0.0.0"
+#endif
+#define BAKUGAN_WIDE2(s) L##s
+#define BAKUGAN_WIDE(s) BAKUGAN_WIDE2(s)
+constexpr wchar_t CURRENT_VERSION[] = BAKUGAN_WIDE(BAKUGAN_VERSION);
+constexpr wchar_t RELEASE_HOST[] = L"github.com";
+constexpr wchar_t RELEASE_LATEST_PATH[] = L"/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/latest";
+constexpr wchar_t RELEASE_TAG_BASE[] = L"https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/";
 /* Keep in sync with prepare.options in recomplauncher.json. The pack lives in
  * the separate mods repository, never in this one. */
 constexpr wchar_t HD_PACK_URL[] =
@@ -93,6 +106,7 @@ ULONGLONG capture_start = 0;
 bool ui_english = false;
 bool hd_busy = false;
 std::wstring hd_detail;
+std::wstring available_update_tag;
 const wchar_t *S(const wchar_t *es, const wchar_t *en) { return ui_english ? en : es; }
 
 std::wstring localized(const std::wstring &error) {
@@ -612,6 +626,153 @@ void toggle_hd_pack() {
                   L"HD pack removed. The original textures will be used."));
 }
 
+bool is_safe_release_tag(std::wstring_view tag) {
+    if (tag.empty() || tag.size() > 64 || tag.find(L"..") != std::wstring_view::npos)
+        return false;
+    for (wchar_t ch : tag) {
+        const bool ok = (ch >= L'0' && ch <= L'9') || (ch >= L'A' && ch <= L'Z') ||
+                        (ch >= L'a' && ch <= L'z') || ch == L'.' || ch == L'-' || ch == L'_';
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
+std::wstring extract_release_tag(std::wstring_view location) {
+    constexpr std::wstring_view marker = L"/releases/tag/";
+    const size_t pos = location.find(marker);
+    if (pos == std::wstring_view::npos)
+        return {};
+    std::wstring_view tail = location.substr(pos + marker.size());
+    const size_t end = tail.find_first_of(L"?#/ \r\n\t");
+    if (end != std::wstring_view::npos)
+        tail = tail.substr(0, end);
+    return is_safe_release_tag(tail) ? std::wstring(tail) : std::wstring{};
+}
+
+bool parse_version_parts(std::wstring_view text, std::vector<unsigned long> &parts, bool &prerelease) {
+    parts.clear();
+    prerelease = false;
+    if (!text.empty() && (text.front() == L'v' || text.front() == L'V'))
+        text.remove_prefix(1);
+    const size_t dash = text.find(L'-');
+    if (dash != std::wstring_view::npos) {
+        prerelease = true;
+        text = text.substr(0, dash);
+    }
+    if (text.empty())
+        return false;
+    size_t i = 0;
+    while (i < text.size()) {
+        if (text[i] < L'0' || text[i] > L'9')
+            return false;
+        unsigned long value = 0;
+        while (i < text.size() && text[i] >= L'0' && text[i] <= L'9') {
+            value = value * 10 + static_cast<unsigned long>(text[i] - L'0');
+            ++i;
+        }
+        parts.push_back(value);
+        if (i < text.size()) {
+            if (text[i] != L'.' || i + 1 == text.size())
+                return false;
+            ++i;
+        }
+    }
+    return !parts.empty();
+}
+
+bool is_newer_version(std::wstring_view latest_tag, std::wstring_view current_ver) {
+    std::vector<unsigned long> latest, current;
+    bool latest_pre = false, current_pre = false;
+    if (!parse_version_parts(latest_tag, latest, latest_pre) ||
+        !parse_version_parts(current_ver, current, current_pre))
+        return false;
+    const size_t count = std::max(latest.size(), current.size());
+    for (size_t i = 0; i < count; ++i) {
+        const unsigned long a = i < latest.size() ? latest[i] : 0;
+        const unsigned long b = i < current.size() ? current[i] : 0;
+        if (a != b)
+            return a > b;
+    }
+    return !latest_pre && current_pre;
+}
+
+std::wstring fetch_latest_release_tag() {
+    struct WinHttpHandle {
+        HINTERNET h = nullptr;
+        ~WinHttpHandle() {
+            if (h)
+                WinHttpCloseHandle(h);
+        }
+    };
+    WinHttpHandle session{WinHttpOpen(L"BakuganLauncher", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
+    if (!session.h)
+        return {};
+    WinHttpSetTimeouts(session.h, 3000, 3000, 3000, 3000);
+    WinHttpHandle connect{WinHttpConnect(session.h, RELEASE_HOST, INTERNET_DEFAULT_HTTPS_PORT, 0)};
+    if (!connect.h)
+        return {};
+    WinHttpHandle request{WinHttpOpenRequest(connect.h, L"HEAD", RELEASE_LATEST_PATH, nullptr,
+                                             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                             WINHTTP_FLAG_SECURE)};
+    if (!request.h)
+        return {};
+    DWORD disable = WINHTTP_DISABLE_REDIRECTS;
+    if (!WinHttpSetOption(request.h, WINHTTP_OPTION_DISABLE_FEATURE, &disable, sizeof(disable)))
+        return {};
+    if (!WinHttpSendRequest(request.h, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(request.h, nullptr))
+        return {};
+    DWORD bytes = 0;
+    WinHttpQueryHeaders(request.h, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, nullptr, &bytes,
+                        WINHTTP_NO_HEADER_INDEX);
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || bytes == 0 || bytes > 4096)
+        return {};
+    std::wstring location(bytes / sizeof(wchar_t), L'\0');
+    if (!WinHttpQueryHeaders(request.h, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, location.data(),
+                             &bytes, WINHTTP_NO_HEADER_INDEX))
+        return {};
+    location.resize(bytes / sizeof(wchar_t));
+    while (!location.empty() && location.back() == L'\0')
+        location.pop_back();
+    return extract_release_tag(location);
+}
+
+void start_update_check(HWND target) {
+    std::thread([target] {
+        std::wstring tag = fetch_latest_release_tag();
+        if (tag.empty() || !is_newer_version(tag, CURRENT_VERSION))
+            return;
+        auto *payload = new std::wstring(std::move(tag));
+        if (!PostMessageW(target, WM_APP_UPDATE_AVAILABLE, 0, reinterpret_cast<LPARAM>(payload)))
+            delete payload;
+    }).detach();
+}
+
+void open_update_page() {
+    if (available_update_tag.empty())
+        return;
+    const std::wstring url = std::wstring(RELEASE_TAG_BASE) + available_update_tag;
+    ShellExecuteW(window, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+void sync_update_notice() {
+    HWND info = GetDlgItem(window, ID_UPDATE_INFO);
+    HWND button = GetDlgItem(window, ID_UPDATE_OPEN);
+    if (!info || !button)
+        return;
+    const bool visible = !available_update_tag.empty();
+    if (visible) {
+        const std::wstring text =
+            S(L"Nueva actualización disponible: ", L"New update available: ") + available_update_tag +
+            S(L"\nVersión actual: v", L"\nCurrent version: v") + CURRENT_VERSION;
+        SetWindowTextW(info, text.c_str());
+    }
+    ShowWindow(info, visible ? SW_SHOW : SW_HIDE);
+    ShowWindow(button, visible ? SW_SHOW : SW_HIDE);
+}
+
 void layout() {
     RECT client{};
     GetClientRect(window, &client);
@@ -627,8 +788,10 @@ void layout() {
     font = create_font(FW_NORMAL);
     emphasis_font = create_font(FW_SEMIBOLD);
     const HWND pc_controls = GetDlgItem(window, ID_PC_CONTROLS);
+    const HWND update_info = GetDlgItem(window, ID_UPDATE_INFO);
     for (const auto &c : controls) {
-        const HFONT control_font = c.hwnd == pc_controls && emphasis_font ? emphasis_font : font;
+        const HFONT control_font =
+            (c.hwnd == pc_controls || c.hwnd == update_info) && emphasis_font ? emphasis_font : font;
         SendMessageW(c.hwnd, WM_SETFONT, (WPARAM)control_font, FALSE);
         SetWindowPos(c.hwnd, nullptr, x + (int)std::lround(c.x * scale), y + (int)std::lround(c.y * scale),
                      (int)std::lround(c.w * scale), (int)std::lround(c.h * scale),
@@ -1408,6 +1571,9 @@ void create_controls() {
     label(S(L"Color", L"Colour"), 32, 549, 131);
     combo(ID_GRADE, 168, 545, 132, {S(L"Original", L"Original"), S(L"Vivo", L"Vivid"), L"Anime"});
 
+    add(L"STATIC", L"", ID_UPDATE_INFO, 32, 620, 268, 54);
+    add(L"BUTTON", S(L"Descargar actualización", L"Download update"), ID_UPDATE_OPEN, 32, 682, 268, 36, WS_TABSTOP);
+
     label(S(L"Controles", L"Controls"), 348, 136, 285);
     label(S(L"Idioma del juego", L"Game language"), 348, 173, 112);
     if (region_is_ntscu())
@@ -1469,6 +1635,7 @@ void create_controls() {
     add(L"BUTTON", S(L"Jugar", L"Play"), ID_PLAY, 825, 798, 149, 44, BS_DEFPUSHBUTTON | WS_TABSTOP);
 
     fill_controls();
+    sync_update_notice();
     SetTimer(window, 1, 16, nullptr);
 }
 
@@ -1495,8 +1662,12 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLORBTN:
-    case WM_CTLCOLORLISTBOX:
-        return (LRESULT)launcher_theme::control_color((HWND)lp, (HDC)wp, (HWND)lp == status);
+    case WM_CTLCOLORLISTBOX: {
+        HBRUSH brush = launcher_theme::control_color((HWND)lp, (HDC)wp, (HWND)lp == status);
+        if (msg == WM_CTLCOLORSTATIC && (HWND)lp == GetDlgItem(window, ID_UPDATE_INFO))
+            SetTextColor((HDC)wp, RGB(237, 191, 113));
+        return (LRESULT)brush;
+    }
     case WM_MEASUREITEM:
         if (auto *item = reinterpret_cast<MEASUREITEMSTRUCT *>(lp); item->CtlType == ODT_COMBOBOX) {
             item->itemHeight = 24;
@@ -1506,7 +1677,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DRAWITEM: {
         const auto &item = *reinterpret_cast<DRAWITEMSTRUCT *>(lp);
         if (item.CtlType == ODT_BUTTON) {
-            launcher_theme::draw_button(item, wp == ID_PLAY);
+            launcher_theme::draw_button(item, wp == ID_PLAY || wp == ID_UPDATE_OPEN);
             return TRUE;
         }
         if (item.CtlType == ODT_COMBOBOX) {
@@ -1619,6 +1790,8 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                           L"HD textures on. Press Save or Play to apply it."));
         } else if (id == ID_HD_INSTALL)
             toggle_hd_pack();
+        else if (id == ID_UPDATE_OPEN)
+            open_update_page();
         else if (id == ID_UI_LANG && HIWORD(wp) == CBN_SELCHANGE) {
             read_controls();
             PostMessageW(window, WM_APP_REBUILD, 0, 0);
@@ -1667,6 +1840,24 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             const std::wstring detail =
                 hd_detail.empty() ? std::wstring(S(L"error desconocido", L"unknown error")) : hd_detail;
             message(S(L"No se pudo instalar el pack HD: ", L"Could not install the HD pack: ") + detail);
+        }
+        return 0;
+    }
+    case WM_APP_UPDATE_AVAILABLE: {
+        std::unique_ptr<std::wstring> tag(reinterpret_cast<std::wstring *>(lp));
+        if (!tag || tag->empty())
+            return 0;
+        available_update_tag = *tag;
+        sync_update_notice();
+        const std::wstring prompt =
+            S(L"Hay una nueva actualización disponible (", L"A new update is available (") +
+            available_update_tag + S(L", actual v", L", current v") + CURRENT_VERSION +
+            S(L").\n\n¿Quieres abrir la página de descarga en GitHub?",
+              L").\n\nDo you want to open the download page on GitHub?");
+        if (MessageBoxW(window, prompt.c_str(),
+                        S(L"Actualización disponible", L"Update available"),
+                        MB_YESNO | MB_ICONINFORMATION) == IDYES) {
+            open_update_page();
         }
         return 0;
     }
@@ -1826,6 +2017,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
                 game_arg = arg.substr(7);
         }
     }
+    const bool recomp_managed = !data_arg.empty() || GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", nullptr, 0) != 0;
     /* RecompLauncher passes --data; resolve player.ini inside that profile. */
     if (!data_arg.empty())
         _wputenv_s(L"RECOMPLAUNCHER_DATA", data_arg.c_str());
@@ -1863,6 +2055,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
     }
     fit_window(GetDpiForWindow(hwnd));
     ShowWindow(hwnd, show);
+    if (!recomp_managed)
+        start_update_check(hwnd);
     if (!error.empty())
         message(localized(error));
     else if (!input_error.empty())

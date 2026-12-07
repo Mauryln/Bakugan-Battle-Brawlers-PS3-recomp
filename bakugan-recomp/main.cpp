@@ -1549,7 +1549,9 @@ int main(int argc, char** argv)
     bakugan_install_pc_input();
     if (store_patched) {
         extern void bakugan_install_portrait_patch(const char* vfs_root);
+        extern bool bakugan_install_portrait_d00_bridge(const char* vfs_root);
         bakugan_install_portrait_patch(ppu_vfs_root);
+        bakugan_install_portrait_d00_bridge(ppu_vfs_root);
     }
     ppu_sysprx_register();   /* boot-critical CRT */
     ppu_fs_register();       /* cellFs over the game directory */

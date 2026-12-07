@@ -420,10 +420,12 @@ if(WIN32)
     elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/app.rc")
         target_sources(BakuganLauncher PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app.rc")
     endif()
-    target_compile_definitions(BakuganLauncher PRIVATE BAKUGAN_LAUNCHER_BUILD=1)
+    target_compile_definitions(BakuganLauncher PRIVATE
+        BAKUGAN_LAUNCHER_BUILD=1
+        "BAKUGAN_VERSION=\"${PROJECT_VERSION}\"")
     target_include_directories(BakuganLauncher PRIVATE "${BAKUGAN_SDL3_ROOT}/include")
     target_link_libraries(BakuganLauncher PRIVATE
-        user32 comdlg32 gdi32 gdiplus comctl32 shell32 "${BAKUGAN_SDL3_LIBRARY}")
+        user32 comdlg32 gdi32 gdiplus comctl32 shell32 winhttp "${BAKUGAN_SDL3_LIBRARY}")
     target_link_options(BakuganLauncher PRIVATE
         /RELEASE /OPT:REF /OPT:ICF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /MANIFEST:NO
         /VERSION:${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
