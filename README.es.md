@@ -18,6 +18,9 @@ Usa una copia de tu propio disco de PS3. La v1.5.2.7 admite **PAL (`BLES00758`)*
 
 <div align="center">
 
+### Todos los Atributos — Tentaclear Darkus
+![Tentaclear Darkus](docs/images/v1.5.2.7/tentaclear-darkus.webp)
+
 ### Pantalla Principal
 ![Pantalla Principal](docs/images/mainscreen.png)
 

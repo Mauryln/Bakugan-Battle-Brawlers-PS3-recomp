@@ -18,6 +18,9 @@ Use your own PS3 disc dump. v1.5.2.7 supports **PAL (`BLES00758`)** and **NTSC-U
 
 <div align="center">
 
+### Every Attribute — Darkus Tentaclear
+![Darkus Tentaclear](docs/images/v1.5.2.7/tentaclear-darkus.webp)
+
 ### Title Screen
 ![Main Screen](docs/images/mainscreen.png)
 
