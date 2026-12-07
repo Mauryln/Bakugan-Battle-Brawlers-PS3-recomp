@@ -165,8 +165,17 @@ Measured with the 4P battle bench (`diagnostics/battle4p-bench`, same recorded r
 
 ### VirusTotal verification for v1.5.2.7
 
-The SHA-256 of every 1.5.2.7 artifact and its VirusTotal report are added here
-with the published packages, as in the previous release.
+All seven artifacts returned **0 detections** on VirusTotal.
+
+| File | SHA-256 | VirusTotal |
+| --- | --- | --- |
+| `BakuganRecomp.exe` | `b6f083ae18161d58e4beee2313965a903c0b4796ce03407672fe24c11dea6a99` | [0/67](https://www.virustotal.com/gui/file/b6f083ae18161d58e4beee2313965a903c0b4796ce03407672fe24c11dea6a99) |
+| `BakuganRecomp-US.exe` | `7eabb0f703768b323c315369b6b3dd4715cd9ae119ef435c4346b4f3e234f146` | [0/68](https://www.virustotal.com/gui/file/7eabb0f703768b323c315369b6b3dd4715cd9ae119ef435c4346b4f3e234f146) |
+| `BakuganLauncher.exe` | `bdcd70ce2f48e51ab71889542888ae9f99c16ab34fff403d76ff83c1221e59a3` | [0/69](https://www.virustotal.com/gui/file/bdcd70ce2f48e51ab71889542888ae9f99c16ab34fff403d76ff83c1221e59a3) |
+| `BakuganSetup.exe` | `3df6d8ba7112da565d79523fea88a566d3a76e7a4c28d824dbd69182ff765d54` | [0/69](https://www.virustotal.com/gui/file/3df6d8ba7112da565d79523fea88a566d3a76e7a4c28d824dbd69182ff765d54) |
+| `Uninstall.exe` | `b318f398c7945f825e54caac0208ab8f02e8f6690e9a258e4d94d01d41e210a7` | [0/69](https://www.virustotal.com/gui/file/b318f398c7945f825e54caac0208ab8f02e8f6690e9a258e4d94d01d41e210a7) |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2.7-x86_64.AppImage` | `02c7bbcbe47fba7a013798093811697b3d49fa206a7d96f4f4857252ad28a623` | [0/62](https://www.virustotal.com/gui/file/02c7bbcbe47fba7a013798093811697b3d49fa206a7d96f4f4857252ad28a623) |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2.7-win64.zip` | `6036fee2f1ff536da64d7d37dac059304779c777e7638e4e2992d43ff1712ffe` | [0/67](https://www.virustotal.com/gui/file/6036fee2f1ff536da64d7d37dac059304779c777e7638e4e2992d43ff1712ffe) |
 
 <details>
 <summary>Previous release (v1.5.2.5)</summary>
