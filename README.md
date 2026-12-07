@@ -14,26 +14,6 @@ Use your own PS3 disc dump. v1.5.2.7 supports **PAL (`BLES00758`)** and **NTSC-U
 
 ---
 
-## Showcase
-
-<div align="center">
-
-### Every Attribute — Darkus Tentaclear
-![Darkus Tentaclear](docs/images/v1.5.2.7/tentaclear-darkus.webp)
-
-### Title Screen
-![Main Screen](docs/images/mainscreen.png)
-
-### Battle Arena — Pyrus
-![Battle Arena Pyrus](docs/images/arena-pyrus.png)
-
-### Battle Arena — Ventus
-![Battle Arena Ventus](docs/images/arena-ventus.png)
-
-</div>
-
----
-
 ## Overview
 
 [Bakugan: Battle Brawlers](https://en.wikipedia.org/wiki/Bakugan:_Battle_Brawlers) (2009) was originally released on consoles and never ported to PC. This project statically recompiles the PlayStation 3 version's **PPU (CPU)** and **SPU (DSP)** code directly into optimized 64-bit Windows C++ code using the **[PS3Recomp](https://github.com/sp00nznet/ps3recomp)** toolkit, linking against a lightweight High-Level Emulation (HLE) runtime that translates system calls to **Direct3D 12**, **WASAPI**, and **Windows threads**.
@@ -64,13 +44,13 @@ and pricing, ready to fight in any deck.
 | --- | --- | --- |
 | ![Aquos Dragonoid](docs/images/v1.5.2.7/dragonoid-aquos.webp) | ![Ventus Fortress](docs/images/v1.5.2.7/fortress-ventus.webp) | ![Darkus Gorem](docs/images/v1.5.2.7/gorem-darkus.webp) |
 
-| Haos Hydranoid | Subterra Skyress | Darkus Tentaclear |
+| Haos Hydranoid | Subterra Skyress | Pyrus Tigrerra |
 | --- | --- | --- |
-| ![Haos Hydranoid](docs/images/v1.5.2.7/hydranoid-haos.webp) | ![Subterra Skyress](docs/images/v1.5.2.7/skyress-subterra.webp) | ![Darkus Tentaclear](docs/images/v1.5.2.7/tentaclear-darkus.webp) |
+| ![Haos Hydranoid](docs/images/v1.5.2.7/hydranoid-haos.webp) | ![Subterra Skyress](docs/images/v1.5.2.7/skyress-subterra.webp) | ![Pyrus Tigrerra](docs/images/v1.5.2.7/tigrerra-pyrus.webp) |
 
-| Pyrus Tigrerra |
+| Darkus Tentaclear |
 | --- |
-| ![Pyrus Tigrerra](docs/images/v1.5.2.7/tigrerra-pyrus.webp) |
+| ![Darkus Tentaclear](docs/images/v1.5.2.7/tentaclear-darkus.webp) |
 
 #### v1.5.2.5
 

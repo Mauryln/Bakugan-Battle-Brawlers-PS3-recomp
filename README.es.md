@@ -14,26 +14,6 @@ Usa una copia de tu propio disco de PS3. La v1.5.2.7 admite **PAL (`BLES00758`)*
 
 ---
 
-## Galería de Capturas
-
-<div align="center">
-
-### Todos los Atributos — Tentaclear Darkus
-![Tentaclear Darkus](docs/images/v1.5.2.7/tentaclear-darkus.webp)
-
-### Pantalla Principal
-![Pantalla Principal](docs/images/mainscreen.png)
-
-### Arena de Batalla — Pyrus
-![Arena Pyrus](docs/images/arena-pyrus.png)
-
-### Arena de Batalla — Ventus
-![Arena Ventus](docs/images/arena-ventus.png)
-
-</div>
-
----
-
 ## Descripción del Proyecto
 
 [Bakugan: Battle Brawlers](https://es.wikipedia.org/wiki/Bakugan:_Battle_Brawlers) (2009) se lanzó originalmente de manera exclusiva para consolas y nunca tuvo un port oficial de PC. Este proyecto recompila estáticamente el código binario **PPU (CPU)** y **SPU (DSP)** de la versión de PlayStation 3 a código C++ optimizado para Windows x64 utilizando el toolkit **[PS3Recomp](https://github.com/sp00nznet/ps3recomp)**, enlazado contra un runtime HLE que implementa las librerías del sistema sobre **Direct3D 12**, **WASAPI** e hilos nativos de Windows.
@@ -64,13 +44,13 @@ lista para cualquier baraja.
 | --- | --- | --- |
 | ![Dragonoid Aquos](docs/images/v1.5.2.7/dragonoid-aquos.webp) | ![Fortress Ventus](docs/images/v1.5.2.7/fortress-ventus.webp) | ![Gorem Darkus](docs/images/v1.5.2.7/gorem-darkus.webp) |
 
-| Hydranoid Haos | Skyress Subterra | Tentaclear Darkus |
+| Hydranoid Haos | Skyress Subterra | Tigrerra Pyrus |
 | --- | --- | --- |
-| ![Hydranoid Haos](docs/images/v1.5.2.7/hydranoid-haos.webp) | ![Skyress Subterra](docs/images/v1.5.2.7/skyress-subterra.webp) | ![Tentaclear Darkus](docs/images/v1.5.2.7/tentaclear-darkus.webp) |
+| ![Hydranoid Haos](docs/images/v1.5.2.7/hydranoid-haos.webp) | ![Skyress Subterra](docs/images/v1.5.2.7/skyress-subterra.webp) | ![Tigrerra Pyrus](docs/images/v1.5.2.7/tigrerra-pyrus.webp) |
 
-| Tigrerra Pyrus |
+| Tentaclear Darkus |
 | --- |
-| ![Tigrerra Pyrus](docs/images/v1.5.2.7/tigrerra-pyrus.webp) |
+| ![Tentaclear Darkus](docs/images/v1.5.2.7/tentaclear-darkus.webp) |
 
 #### v1.5.2.5
 
