@@ -82,6 +82,8 @@ def main() -> int:
             continue
         p = hits[0]
         files.append({"name": p.name, "size": p.stat().st_size, "sha256": sha256(p)})
+    for p in sorted(args.source.glob("*.hdp")):
+        files.append({"name": p.name, "size": p.stat().st_size, "sha256": sha256(p)})
     if not files:
         raise SystemExit("no DDS matched the list; did you bake with tools/hd_pack_bake.py?")
     if missing:

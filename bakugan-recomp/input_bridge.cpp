@@ -11,7 +11,9 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <vector>
 bool bakugan_exit_overlay_ready();
 namespace {
@@ -107,19 +109,81 @@ struct PortState {
 };
 std::array<PortState, MAX_PORTS> ports{};
 std::array<std::atomic<uint64_t>, MAX_PORTS> shake_read_until{};
+/* BLES00758/BLUS30356 keep the module TOC at this address in both regions. */
+constexpr uint32_t kModuleToc = 0x006BF858u;
+struct ShakeTraceSample {
+    std::atomic<int> dx{0}, dy{0}, axis{0}, active{0};
+};
+ShakeTraceSample shake_trace;
+/* Per-port right-stick shake sample: raw position in hundredths, classified
+ * axis and motion source (0 stick, 1 hybrid, 2 gyro only). */
+std::array<std::atomic<int>, MAX_PORTS> pad_shake_dx{};
+std::array<std::atomic<int>, MAX_PORTS> pad_shake_dy{};
+std::array<std::atomic<int>, MAX_PORTS> pad_shake_axis{};
+std::array<std::atomic<int>, MAX_PORTS> pad_shake_mode{};
+std::array<std::atomic<int>, MAX_PORTS> pad_shake_active{};
+
+/* BAKUGAN_SHAKE_TRACE=1 logs the XYZ the title decodes from our sensor report
+ * next to the three sensor counts we sent, plus the classified shake axis. */
+void log_shake_sample(int port, uint64_t now) {
+    static const bool trace = std::getenv("BAKUGAN_SHAKE_TRACE") != nullptr;
+    if (!trace || port < 0 || port >= MAX_PORTS)
+        return;
+    static uint64_t last_ms[MAX_PORTS]{};
+    if (last_ms[port] != 0 && now - last_ms[port] < 40)
+        return;
+    last_ms[port] = now;
+
+    /* func_002A74E0 stores the decoded XYZ at [TOC+0x2228] + 0x70/0x74/0x78. */
+    float xyz[3] = {0.0f, 0.0f, 0.0f};
+    const uint32_t holder = vm_read32(kModuleToc + 0x2228);
+    if (holder) {
+        for (int i = 0; i < 3; ++i) {
+            const uint32_t bits = vm_read32(holder + 0x70 + static_cast<uint32_t>(i) * 4);
+            std::memcpy(&xyz[i], &bits, sizeof bits);
+        }
+    }
+    std::array<uint16_t, 3> sent{512, 399, 512};
+    AcquireSRWLockShared(&lock);
+    if (ports[port].connected) {
+        sent[0] = ports[port].report.sensors[0];
+        sent[1] = ports[port].report.sensors[1];
+        sent[2] = ports[port].report.sensors[2];
+    }
+    ReleaseSRWLockShared(&lock);
+    const player::GameInputContext context = player::current_context(cellGcm_flip_request_count());
+    fprintf(stderr,
+            "[shake] P%d ctx=%s xyz=%.2f,%.2f,%.2f sent=%u,%u,%u mouse=%+d,%+d axis=%d active=%d "
+            "stick=%+d,%+d pad_axis=%d mode=%d pad_active=%d\n",
+            port + 1, player::context_name(context), xyz[0], xyz[1], xyz[2],
+            sent[0], sent[1], sent[2], shake_trace.dx.load(std::memory_order_relaxed),
+            shake_trace.dy.load(std::memory_order_relaxed),
+            shake_trace.axis.load(std::memory_order_relaxed),
+            shake_trace.active.load(std::memory_order_relaxed),
+            pad_shake_dx[port].load(std::memory_order_relaxed),
+            pad_shake_dy[port].load(std::memory_order_relaxed),
+            pad_shake_axis[port].load(std::memory_order_relaxed),
+            pad_shake_mode[port].load(std::memory_order_relaxed),
+            pad_shake_active[port].load(std::memory_order_relaxed));
+}
 
 void observe_shake_sensor_read(ppu_context* ctx) {
-    // BLES00758: CMiniGame00Task calls CHidManager's XYZ getter at 0017B874.
-    // Observe that call per port even when the PC pointer path is disabled.
+    // BLES00758: the power battle task reads CHidManager's XYZ getter at
+    // 0017B874; the sync/rhythm battle reads the same getter at 00186EF4.
     const uint64_t port = ctx->gpr[4];
-    if (ctx->lr == 0x0017B878 && ctx->gpr[2] == 0x006BF858 && port < MAX_PORTS) {
-        const uint64_t now = GetTickCount64();
+    const uint64_t now = GetTickCount64();
+    const bool minigame_read = ctx->gpr[2] == kModuleToc &&
+                               (ctx->lr == 0x0017B878 || ctx->lr == 0x00186EF4);
+    if (minigame_read && port < MAX_PORTS) {
         const uint64_t previous = shake_read_until[port].exchange(now + 120, std::memory_order_relaxed);
         static const bool trace = getenv("BAKUGAN_INPUT_TRACE") != nullptr;
         if (trace && now >= previous)
-            fprintf(stderr, "[input] Shake Battle reading XYZ on P%u\n", static_cast<unsigned>(port + 1));
+            fprintf(stderr, "[input] Shake Battle reading XYZ on P%u lr=%llx\n",
+                    static_cast<unsigned>(port + 1), static_cast<unsigned long long>(ctx->lr));
     }
     func_002A74E0(ctx);
+    if (minigame_read)
+        log_shake_sample(static_cast<int>(port), now);
 }
 /* Mirrors the active keyboard/mouse port (0..3) when PcControls=1, or -1. */
 std::atomic<int> pc_mouse_port{-1};
@@ -268,7 +332,7 @@ void update_mouse(HWND hwnd, std::array<float, player::ACTION_COUNT> &v,
                   float &mouse_look_x, float &mouse_look_y,
                   int mouse_buttons, bool &out_in_client,
                   int &out_raw_dx, int &out_raw_dy,
-                  const VirtualMouse &vm, float dt_sec, bool free_look) {
+                  const VirtualMouse &vm, float dt_sec, bool free_look, bool keep_in_client) {
     int raw_dx = 0, raw_dy = 0;
     out_raw_dx = 0;
     out_raw_dy = 0;
@@ -320,9 +384,10 @@ void update_mouse(HWND hwnd, std::array<float, player::ACTION_COUNT> &v,
             capture.borderless = is_borderless;
         }
 
-        /* The host cursor is the pointer in every phase: it is never recentred
-         * or captured, so the game's own cursor sprite can follow it while the
-         * same movement still feeds mouse-look on the sticks. */
+        /* The host cursor is the pointer in every phase: it stays free so the
+         * game's own cursor sprite can follow it while the same movement feeds
+         * mouse-look. Shake battles are the exception and keep it near the
+         * middle, because those phases read movement only. */
         release_cursor_clip(capture.clipped);
         int rx = 0, ry = 0, rw = 0, rh = 0;
         if (rsx_d3d12_backend_content_rect(&rx, &ry, &rw, &rh) && rw > 0 && rh > 0) {
@@ -340,6 +405,22 @@ void update_mouse(HWND hwnd, std::array<float, player::ACTION_COUNT> &v,
         if (!in_client) {
             raw_dx = 0;
             raw_dy = 0;
+        }
+        if (keep_in_client) {
+            /* Shake battles read movement only, so the cursor is not a pointer
+             * there. Pull it back to the middle near (or past) a border to keep
+             * an unlimited travel budget instead of losing deltas at the edge. */
+            constexpr LONG kEdgePx = 96;
+            if (!in_client || cursor.x - screen_rect.left < kEdgePx ||
+                screen_rect.right - cursor.x < kEdgePx ||
+                cursor.y - screen_rect.top < kEdgePx || screen_rect.bottom - cursor.y < kEdgePx) {
+                const POINT center{(screen_rect.left + screen_rect.right) / 2,
+                                   (screen_rect.top + screen_rect.bottom) / 2};
+                if (SetCursorPos(center.x, center.y)) {
+                    capture.cursor = center;
+                    tracker.reset();
+                }
+            }
         }
     }
 
@@ -394,9 +475,22 @@ ps3_host_pad_report sample_gamepad(player::Device *device, int port, bool foregr
         state.pulse = {};
         state.sixaxis = {};
     }
-    return to_host_report(player::make_gamepad_report(
+    float shake_x = std::numeric_limits<float>::quiet_NaN();
+    float shake_y = std::numeric_limits<float>::quiet_NaN();
+    if (foreground && pad)
+        player::read_shake_stick(config, *device, port, shake_x, shake_y);
+    const ps3_host_pad_report report = to_host_report(player::make_gamepad_report(
         gp_values, config, real, a, g, dt_sec, now, state.sixaxis, state.pulse,
-        shake_battle));
+        shake_battle, shake_x, shake_y));
+    const int mode = !real ? 0 : (config.motion == player::MotionMode::Auto ? 1 : 2);
+    pad_shake_dx[port].store(std::isfinite(shake_x) ? std::lround(shake_x * 100.0f) : 0,
+                             std::memory_order_relaxed);
+    pad_shake_dy[port].store(std::isfinite(shake_y) ? std::lround(shake_y * 100.0f) : 0,
+                             std::memory_order_relaxed);
+    pad_shake_axis[port].store(state.sixaxis.shake.axis, std::memory_order_relaxed);
+    pad_shake_mode[port].store(mode, std::memory_order_relaxed);
+    pad_shake_active[port].store(shake_battle ? 1 : 0, std::memory_order_relaxed);
+    return report;
 }
 void reset_keyboard_state(MouseCapture &capture,
                           float &mouse_virt_x, float &mouse_virt_y,
@@ -445,7 +539,7 @@ ps3_host_pad_report sample_keyboard(bool foreground, HWND hwnd, MouseCapture &ca
             update_mouse(hwnd, kb_values, capture,
                          mouse_virt_x, mouse_virt_y, mouse_look_x, mouse_look_y,
                          mouse_buttons, in_client, raw_dx, raw_dy,
-                         vm, dt_sec, want_lstick);
+                         vm, dt_sec, want_lstick, shake_battle);
             const int active_buttons = (vm.active || in_client) ? mouse_buttons : 0;
 
             player::PcRawInput raw;
@@ -487,7 +581,7 @@ ps3_host_pad_report sample_keyboard(bool foreground, HWND hwnd, MouseCapture &ca
             update_mouse(hwnd, kb_values, capture,
                          mouse_virt_x, mouse_virt_y, mouse_look_x, mouse_look_y,
                          mouse_buttons, in_client, raw_dx, raw_dy,
-                         vm, dt_sec, false);
+                         vm, dt_sec, false, false);
             player::publish_pointer_nav(true);
             if (config.mouse_left_cross && (mouse_buttons & 1))
                 kb_values[player::CROSS] = 1.0f;
@@ -501,6 +595,12 @@ ps3_host_pad_report sample_keyboard(bool foreground, HWND hwnd, MouseCapture &ca
         foreground && !overlay_open, mirrored_motion, shake_battle, raw_dx, raw_dy));
     if (foreground && !overlay_open && vm.active)
         result.buttons |= (uint16_t)vm.segs[vm.cur].pad;
+    if (foreground && !overlay_open && config.pc_controls) {
+        shake_trace.dx.store(raw_dx, std::memory_order_relaxed);
+        shake_trace.dy.store(raw_dy, std::memory_order_relaxed);
+        shake_trace.axis.store(kb_sixaxis.shake.axis, std::memory_order_relaxed);
+        shake_trace.active.store(shake_battle ? 1 : 0, std::memory_order_relaxed);
+    }
     return result;
 }
 unsigned __stdcall run(void *arg) {
@@ -590,6 +690,19 @@ unsigned __stdcall run(void *arg) {
         player::PortPromptStyles next_prompt_styles{};
         player::HostMotion primary_motion;
         unsigned dialog_buttons = 0;
+        /* The title reads the Sixaxis XYZ getter every frame inside its
+         * minigames. Only the power battle used to open the shake window, so
+         * the sync/rhythm battle fell back to the weak virtual tilt. Keep the
+         * window open while the published context is a minigame. */
+        static const int shake_context = [] {
+            const char *value = getenv("SIXAXIS_SHAKE_CONTEXT");
+            return (value && *value) ? atoi(value) : 1;
+        }();
+        const player::GameInputContext active_context =
+            player::current_context(cellGcm_flip_request_count());
+        const bool motion_minigame = shake_context != 0 &&
+            (active_context == player::GameInputContext::PowerBattle ||
+             active_context == player::GameInputContext::SyncBattle);
         for (int p = 0; p < assignment.gamepad_count; ++p) {
             player::Device *dev = ordered[static_cast<size_t>(assignment.gamepad_index[p])];
             for (int old_p = 0; old_p < player::kMaxPlayerPorts; ++old_p) {
@@ -606,7 +719,8 @@ unsigned __stdcall run(void *arg) {
             const auto prompt_style = player::prompt_style_for_gamepad_profile(profile);
             next_prompt_styles[p] = prompt_style;
             player::HostMotion sampled_motion;
-            const bool shake_battle = now < shake_read_until[p].load(std::memory_order_relaxed);
+            const bool shake_battle = motion_minigame ||
+                now < shake_read_until[p].load(std::memory_order_relaxed);
             next_ports[p].report =
                 sample_gamepad(dev, p, foreground, now, dt_sec, next_ports[p], shake_battle, &sampled_motion);
             dialog_buttons |= exit_buttons(next_ports[p].report);
@@ -624,7 +738,8 @@ unsigned __stdcall run(void *arg) {
             next_ports[kb_p].device_id = 0;
             next_prompt_styles[kb_p] = config.pc_controls ? player::ButtonPromptStyle::KeyboardMouse
                                                          : player::ButtonPromptStyle::PlayStation;
-            const bool shake_battle = now < shake_read_until[kb_p].load(std::memory_order_relaxed);
+            const bool shake_battle = motion_minigame ||
+                now < shake_read_until[kb_p].load(std::memory_order_relaxed);
             next_ports[kb_p].report = sample_keyboard(foreground, hwnd, capture, mouse_virt_x, mouse_virt_y,
                 mouse_look_x, mouse_look_y, kb_sixaxis, vm, now, dt_sec, kb_pulse, primary_motion, shake_battle);
             if (!ports[kb_p].connected || ports[kb_p].is_gamepad)
@@ -870,6 +985,18 @@ bool bakugan_input_install() {
     ppu_register_function(0x002A74E0, observe_shake_sensor_read);
     ps3_pad_set_host_provider(provider, nullptr);
     ps3_pad_set_host_actuator(actuator_sink, nullptr);
+    if (getenv("BAKUGAN_SHAKE_TRACE")) {
+        const auto &t = player::shake_tuning();
+        fprintf(stderr,
+                "[shake] trace: axis_mode=%d amp=%.2fG cross=%.2fG z=%d z_amp=%.2fG "
+                "half=%llums speed=%.0fpx/s stick=%.1f/s\n",
+                t.axis_mode, static_cast<double>(t.amp_drive_g),
+                static_cast<double>(t.amp_cross_g), t.z_enabled,
+                static_cast<double>(t.amp_z_g),
+                static_cast<unsigned long long>(t.half_ms),
+                static_cast<double>(t.speed_pixels),
+                static_cast<double>(t.stick_speed));
+    }
     return true;
 }
 void bakugan_input_shutdown() {

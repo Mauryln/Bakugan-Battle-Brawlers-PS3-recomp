@@ -35,6 +35,7 @@
  * used by the hooks below; docs/NTSCU_BLUS30356.md has the verified map. */
 #if BAKUGAN_REGION_IS_NTSCU
 #  define func_002E3930 func_002E38C0
+#  define func_002EFB10 func_002EFAA0
 #  define func_003FED28 func_003FECB8
 #  define func_0040FF88 func_0040FF18
 #  define func_004439C8 func_00443958
@@ -46,6 +47,7 @@ extern "C" void ppu_register_function(uint64_t, void (*)(ppu_context*));
 extern "C" void ps3_hle_register_ctx(uint32_t, const char*, void (*)(ppu_context*));
 extern "C" unsigned cellGcm_flip_request_count();
 extern "C" int rsx_d3d12_backend_video_active(void);
+extern "C" uint32_t rsx_d3d12_backend_render_scale(void);
 extern "C" uint64_t ppu_guest_call(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t,
                                   uint64_t, uint64_t, uint64_t, uint64_t);
 extern "C" uint64_t ppu_guest_call_ct(uint32_t, uint32_t, uint64_t, uint64_t, uint64_t, uint64_t,
@@ -233,6 +235,12 @@ static bakugan::PortraitPatchCache s_portrait_cache;
 static std::mutex s_model_attr_mtx;
 static std::unordered_map<uint32_t, uint8_t> s_model_obj_attr;
 
+static bool model_trace_on()
+{
+    static const bool on = std::getenv("BAKUGAN_MODEL_TRACE") != nullptr;
+    return on;
+}
+
 static uint32_t lookup_model_obj_attr(uint32_t obj_va)
 {
     if (obj_va >= 0x10000u && obj_va < 0xF0000000u) {
@@ -260,6 +268,11 @@ static void hook_model_load_start(ppu_context* ctx)
 {
     const uint32_t obj_va = static_cast<uint32_t>(ctx->gpr[3]);
     const uint32_t attr = static_cast<uint32_t>(ctx->gpr[5]);
+    const uint32_t sel4 = static_cast<uint32_t>(ctx->gpr[4]);
+    if (model_trace_on()) {
+        std::fprintf(stderr, "[modeltrace] start obj=%08X attr=%u g4=%u g5=%u\n",
+                     obj_va, attr, sel4, attr);
+    }
     if (obj_va >= 0x10000u && obj_va < 0xF0000000u && attr < 6u) {
         std::lock_guard<std::mutex> lock(s_model_attr_mtx);
         if (s_model_obj_attr.size() > 1024u)
@@ -267,6 +280,19 @@ static void hook_model_load_start(ppu_context* ctx)
         s_model_obj_attr[obj_va] = static_cast<uint8_t>(attr);
     }
     Orig(ctx);
+    if (model_trace_on() && obj_va >= 0x10000u && obj_va < 0xF0000000u) {
+        char tag[5] = {};
+        for (uint32_t i = 0; i < 4u; ++i)
+            tag[i] = static_cast<char>(vm_read8(obj_va + 0x122u + i));
+        size_t map_size = 0;
+        {
+            std::lock_guard<std::mutex> lock(s_model_attr_mtx);
+            map_size = s_model_obj_attr.size();
+        }
+        std::fprintf(stderr, "[modeltrace] start_done obj=%08X b0=%u b180=%u tag=%s map=%zu\n",
+                     obj_va, vm_read32(obj_va + 0xB0u), vm_read32(obj_va + 0x180u),
+                     tag, map_size);
+    }
 }
 
 static void patch_guest_asset_buffer(uint32_t buf_va, uint32_t buf_sz, uint32_t target_attr = 0xFFu)
@@ -299,15 +325,30 @@ static void patch_loader_req_asset(ppu_context* ctx)
     const uint32_t file_obj = vm_read32(req + 0x12A8u);
     if (file_obj < 0x10000u || file_obj >= 0xF0000000u)
         return;
-    const uint32_t target_attr = lookup_model_obj_attr(static_cast<uint32_t>(ctx->gpr[3]));
-    patch_guest_asset_buffer(vm_read32(file_obj + 0x10u), vm_read32(file_obj + 0x14u), target_attr);
+    const uint32_t obj_va = static_cast<uint32_t>(ctx->gpr[3]);
+    const uint32_t buf_va = vm_read32(file_obj + 0x10u);
+    const uint32_t buf_sz = vm_read32(file_obj + 0x14u);
+    const uint32_t target_attr = lookup_model_obj_attr(obj_va);
+    if (model_trace_on()) {
+        const uint32_t hdr = (buf_va >= 0x10000u && buf_va < 0xF0000000u) ? vm_read32(buf_va) : 0u;
+        std::fprintf(stderr, "[modeltrace] req obj=%08X attr=%u buf=%08X size=%u hdr=%08X\n",
+                     obj_va, target_attr, buf_va, buf_sz, hdr);
+    }
+    patch_guest_asset_buffer(buf_va, buf_sz, target_attr);
 }
 
 template <void (*Orig)(ppu_context*)>
 static void hook_asset_direct_r4(ppu_context* ctx)
 {
-    const uint32_t target_attr = lookup_model_obj_attr(static_cast<uint32_t>(ctx->gpr[3]));
-    patch_guest_asset_buffer(static_cast<uint32_t>(ctx->gpr[4]), 0u, target_attr);
+    const uint32_t obj_va = static_cast<uint32_t>(ctx->gpr[3]);
+    const uint32_t buf_va = static_cast<uint32_t>(ctx->gpr[4]);
+    const uint32_t target_attr = lookup_model_obj_attr(obj_va);
+    if (model_trace_on()) {
+        const uint32_t hdr = (buf_va >= 0x10000u && buf_va < 0xF0000000u) ? vm_read32(buf_va) : 0u;
+        std::fprintf(stderr, "[modeltrace] direct obj=%08X attr=%u buf=%08X hdr=%08X\n",
+                     obj_va, target_attr, buf_va, hdr);
+    }
+    patch_guest_asset_buffer(buf_va, 0u, target_attr);
     Orig(ctx);
 }
 
@@ -1211,6 +1252,19 @@ static void ctx_battle_turn(ppu_context* ctx)
     func_000FDFC8(ctx);
 }
 
+template <void (*Original)(ppu_context*)>
+static void ctx_battle_menu_prompts(ppu_context* ctx)
+{
+    const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+    if (valid_guest_ptr(self)) {
+        // CMenu2TakuTask, CMenuDoubleStandTask, CMenuLastBattleTask and
+        // CMenuRouletteTask (Preyas attribute roulette) all keep their
+        // owning player index at +0x2C.
+        update_battle_prompt_player(ctx, vm_read32(self + 0x2C));
+    }
+    Original(ctx);
+}
+
 static void ctx_aiming(ppu_context* ctx)
 {
     const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
@@ -1317,16 +1371,16 @@ static void ctx_throw(ppu_context* ctx)
 static void ctx_power(ppu_context* ctx)
 {
     update_minigame_prompts(ctx);
-    if (bakugan_input_pc_mouse_enabled())
-        enter_context(player::GameInputContext::PowerBattle);
+    // Published for pad-only players too: the input bridge opens the Sixaxis
+    // shake window from this context when the keyboard/mouse port is absent.
+    enter_context(player::GameInputContext::PowerBattle);
     func_0017A0B4(ctx);
 }
 
 static void ctx_sync(ppu_context* ctx)
 {
     update_minigame_prompts(ctx);
-    if (bakugan_input_pc_mouse_enabled())
-        enter_context(player::GameInputContext::SyncBattle);
+    enter_context(player::GameInputContext::SyncBattle);
     func_00186100(ctx);
 }
 
@@ -1571,6 +1625,10 @@ void bakugan_install_pc_input()
     ppu_register_function(0x0017E270, shoot_battle_frame);
     ppu_register_function(0x002A7788, battle_left_stick);
     ppu_register_function(0x000FDFC8, ctx_battle_turn);
+    ppu_register_function(0x000C1A70, ctx_battle_menu_prompts<func_000C1A70>);
+    ppu_register_function(0x000C3478, ctx_battle_menu_prompts<func_000C3478>);
+    ppu_register_function(0x000C44C0, ctx_battle_menu_prompts<func_000C44C0>);
+    ppu_register_function(0x000C6234, ctx_battle_menu_prompts<func_000C6234>);
     ppu_register_function(0x00157CC4, ctx_ability_card_prompts);
     ppu_register_function(0x0015D668, ctx_gate_card_prompts);
     ppu_register_function(0x00177958, ctx_duel_prompts);
@@ -1616,8 +1674,55 @@ static void trace_movie_enter(ppu_context* ctx)
  * answers those modules instead.
  * -----------------------------------------------------------------------*/
 
+/* ShadowLightDirection (EU 0x2EFB10 / US 0x2EFAA0) packs the 4-tap PCF step
+ * into .w as filter_texels / guest_shadow_width (1024). Scale it to match the
+ * enlarged host shadow map (1536 at 1080p, 2048 at 1440p, 4096 at 4K) with a
+ * slight overlap (~1.65 host texels on default 1.4) so edges stay crisp
+ * without exposing raw texel stair-stepping or 4-tap ghosting. */
+static void shadow_light_dir_scaled_pcf(ppu_context* ctx)
+{
+    constexpr uint32_t kShadowMgrTocOffset = BAKUGAN_REGION_IS_NTSCU ? 0x2FB4u : 0x2FB8u;
+    const uint32_t render_scale = rsx_d3d12_backend_render_scale();
+    const uint32_t shadow_scale = (render_scale >= 300u) ? 400u : render_scale;
+    if (shadow_scale <= 100u || ((1024u * shadow_scale + 50u) / 100u) > 4096u || !vm_base) {
+        func_002EFB10(ctx);
+        return;
+    }
+    const uint32_t toc = static_cast<uint32_t>(ctx->gpr[2]);
+    const uint32_t slot = (toc >= 0x10000u && toc < 0xF0000000u)
+                              ? vm_read32(toc + kShadowMgrTocOffset) : 0u;
+    const uint32_t mgr = (slot >= 0x10000u && slot < 0xF0000000u) ? vm_read32(slot) : 0u;
+    const uint32_t gfx = (mgr >= 0x10000u && mgr < 0xF0000000u) ? vm_read32(mgr + 0x5398u) : 0u;
+    if (gfx < 0x10000u || gfx >= 0xF0000000u) {
+        func_002EFB10(ctx);
+        return;
+    }
+    const uint32_t filter_ea = gfx + 0xC10u + 0x20u;
+    const uint32_t raw = vm_read32(filter_ea);
+    float radius = 0.0f;
+    std::memcpy(&radius, &raw, sizeof(radius));
+    if (!std::isfinite(radius) || radius <= 0.0f) {
+        func_002EFB10(ctx);
+        return;
+    }
+    const float factor = std::min(1.0f, 118.0f / static_cast<float>(shadow_scale));
+    const float scaled = radius * factor;
+    uint32_t patched = 0u;
+    std::memcpy(&patched, &scaled, sizeof(patched));
+    vm_write32(filter_ea, patched);
+    func_002EFB10(ctx);
+    vm_write32(filter_ea, raw);
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        fprintf(stderr, "[SHADOW] PCF filter step scaled for %u%% shadow map (radius %.3f -> %.3f guest texels)\n",
+                shadow_scale, radius, scaled);
+    }
+}
+
 extern "C" void ps3_load_prx_modules(void)
 {
+    ppu_register_function(bakugan::port_va(0x002EFB10u), shadow_light_dir_scaled_pcf);
     if (getenv("BAKUGAN_VIDEO_TRACE"))
     {
         ppu_register_function(0x002AA48C, trace_movie_enter);

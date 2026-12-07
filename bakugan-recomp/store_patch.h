@@ -183,6 +183,24 @@ inline bool apply_naga_store_patch(uint8_t *vm, size_t vm_size) {
     return true;
 }
 
+/* Preyas and its evolutions are Aquos in the shop, but keep their native
+ * battle attributes: Preyas rolls Aquos/Subterra/Darkus, Angelo is Aquos/Haos
+ * and Diablo is Aquos/Pyrus. */
+inline bool is_preyas_family_species(uint32_t sp) {
+    return sp == 6u || sp == 7u || sp == 8u || sp == 72u || sp == 81u || sp == 82u;
+}
+
+inline const std::array<uint8_t, 6> &preyas_battle_attrs(uint32_t sp) {
+    static constexpr std::array<uint8_t, 6> kPreyas = {0u, 1u, 1u, 0u, 1u, 0u};
+    static constexpr std::array<uint8_t, 6> kAngelo = {0u, 1u, 0u, 1u, 0u, 0u};
+    static constexpr std::array<uint8_t, 6> kDiablo = {1u, 1u, 0u, 0u, 0u, 0u};
+    if (sp == 6u || sp == 72u)
+        return kPreyas;
+    if (sp == 7u || sp == 81u)
+        return kAngelo;
+    return kDiablo;
+}
+
 inline bool apply_all_attributes_store_patch(uint8_t *vm, size_t vm_size) {
     if (!vm || vm_size < kStoreTableBaseVa + 38u * 20u)
         return false;
@@ -196,13 +214,17 @@ inline bool apply_all_attributes_store_patch(uint8_t *vm, size_t vm_size) {
     }
 
     static constexpr std::array<uint8_t, 6> kAllAttrs = {1u, 1u, 1u, 1u, 1u, 1u};
+    static constexpr std::array<uint8_t, 6> kAquosOnly = {0u, 1u, 0u, 0u, 0u, 0u};
     for (uint32_t slot = 0; slot < 38u; ++slot) {
         const uint32_t entry_va = kStoreTableBaseVa + slot * 20u;
         const uint32_t sp = detail::read_be32(vm + entry_va);
-        std::memcpy(vm + entry_va + 12u, kAllAttrs.data(), kAllAttrs.size());
+        const auto &shop_attrs = is_preyas_family_species(sp) ? kAquosOnly : kAllAttrs;
+        std::memcpy(vm + entry_va + 12u, shop_attrs.data(), shop_attrs.size());
         if (sp < 66u) {
             const uint32_t param_va = kBakuganParamBaseVa + sp * 24u;
-            std::memcpy(vm + param_va + 9u, kAllAttrs.data(), kAllAttrs.size());
+            const auto &battle_attrs =
+                is_preyas_family_species(sp) ? preyas_battle_attrs(sp) : kAllAttrs;
+            std::memcpy(vm + param_va + 9u, battle_attrs.data(), battle_attrs.size());
         }
     }
 
@@ -216,8 +238,11 @@ inline bool apply_all_attributes_store_patch(uint8_t *vm, size_t vm_size) {
     }};
     for (const auto &[pm_sp, partner_sp] : kPmToPartner) {
         const uint32_t pm_param_va = kBakuganParamBaseVa + pm_sp * 24u;
-        if (pm_param_va + 24u <= vm_size)
-            std::memcpy(vm + pm_param_va + 9u, kAllAttrs.data(), kAllAttrs.size());
+        if (pm_param_va + 24u <= vm_size) {
+            const auto &battle_attrs =
+                is_preyas_family_species(pm_sp) ? preyas_battle_attrs(pm_sp) : kAllAttrs;
+            std::memcpy(vm + pm_param_va + 9u, battle_attrs.data(), battle_attrs.size());
+        }
     }
     const uint32_t pm70_row_va = kModelTableBaseVa + 70u * 24u;
     const uint32_t pm75_row_va = kModelTableBaseVa + 75u * 24u;

@@ -117,6 +117,45 @@ Quitar la variable restaura el comportamiento automático.
 pantallas que piden puntero (resaltado de arena, botón Volver) entren solas en
 el flujo correcto.
 
+## Sacudida Sixaxis en los minijuegos
+
+El juego compara la aceleración entre muestras consecutivas por eje (1.0G en X,
+1.2G en Y, 1.5G en Z) y clasifica la dirección, así que el pulso sigue al eje
+dominante del gesto. El ratón solo aporta X e Y: el eje Z se sintetiza aparte y
+se mantiene siempre activo. El eje no dominante conserva amplitud suficiente
+para no romper las comprobaciones que exigen los tres deltas.
+
+La ventana de sacudida se abre al leer el getter XYZ del juego (`0x0017B878` en
+Power Battle y `0x00186EF4` en Sync Battle) y también por contexto
+(`PowerBattle`/`SyncBattle`), que se publica incluso sin teclado/ratón para que
+un jugador solo con mando la tenga activa. En el minijuego de ritmo esto es lo
+que evitaba depender del tilt virtual, mucho menos sensible. Durante la sacudida
+el cursor vuelve al centro al acercarse a un borde: esas fases solo leen
+movimiento y así el gesto no se queda sin recorrido.
+
+Los mandos sin giroscopio, y el modo **Solo stick R**, usan la palanca R como
+sustituto del Sixaxis. Para la sacudida se lee la palanca **sin zona muerta ni
+curva** (solo un guardia de deriva de 0.03), de modo que un meneo pequeño cuenta
+igual que un movimiento del ratón. Ese muestreo crudo **solo alimenta el
+minijuego**: el valor con zona muerta sigue siendo el que se envía como stick
+derecho y el que genera el tilt, así que no cambia el movimiento del Bakugan.
+En modo híbrido con giroscopio se mantiene la prioridad del movimiento físico.
+
+```powershell
+$env:BAKUGAN_SHAKE_TRACE="1"        # traza [shake]: sensores enviados, XYZ decodificado y eje
+$env:SIXAXIS_SHAKE_AXIS_MODE="1"    # solo se mueve el eje dominante (0: ambos, por defecto)
+$env:SIXAXIS_SHAKE_AMP="4.0"        # pico del eje dominante en G (3.5 por defecto)
+$env:SIXAXIS_SHAKE_CROSS_AMP="2.0"  # pico del otro eje del ratón en G
+$env:SIXAXIS_SHAKE_Z_AMP="3.0"      # pico del eje Z sintético en G
+$env:SIXAXIS_SHAKE_HALF_MS="72"     # semiperiodo de la alternancia
+$env:SIXAXIS_STICK_SPEED="12"       # unidades/s de la palanca R que saturan la fuerza
+$env:SIXAXIS_SHAKE_CONTEXT="0"      # desactiva la ventana de sacudida por contexto
+```
+
+El juego decodifica `(sensor - 512) / 113` y satura en ±3.07G. El reposo de Y es
+399 (-1G), así que su excursión positiva decodificada queda en ~2.6G mientras
+la negativa llega al tope.
+
 ## Compatibilidad
 
 - Con la casilla desmarcada y un mando conectado en modo automático, el

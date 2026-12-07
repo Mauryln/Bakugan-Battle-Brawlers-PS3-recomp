@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <mutex>
@@ -46,6 +47,14 @@ struct PortraitPatchCache {
 };
 
 namespace portrait_detail {
+
+/* Diagnostic only: BAKUGAN_MODEL_TRACE=1 logs which 3D textures are recolored,
+ * skipped by the idempotency set, or left untouched for each model bank. */
+inline bool model_trace_enabled()
+{
+    static const bool enabled = std::getenv("BAKUGAN_MODEL_TRACE") != nullptr;
+    return enabled;
+}
 
 inline uint32_t read_be32(const uint8_t* p)
 {
@@ -427,6 +436,12 @@ inline uint16_t map_rgb565_attr(uint16_t c565, uint32_t src_attr, uint32_t dst_a
     const uint16_t gi = static_cast<uint16_t>(clamp01(g) * 63.0f + 0.5f);
     const uint16_t bi = static_cast<uint16_t>(clamp01(b) * 31.0f + 0.5f);
     return static_cast<uint16_t>((ri << 11) | (gi << 5) | bi);
+}
+
+inline const char* attr_code2(uint32_t attr)
+{
+    static constexpr const char* kCodes[6] = {"FI", "WA", "EA", "LI", "DA", "WI"};
+    return attr < 6u ? kCodes[attr] : "??";
 }
 
 inline uint32_t parse_attr_code2(char c0, char c1)
@@ -954,6 +969,12 @@ inline size_t patch_bakugan_model_par_for_attr(uint8_t* par, size_t par_size,
     if (name_table + static_cast<size_t>(count) * 32u > par_size)
         return 0;
 
+    const bool trace = portrait_detail::model_trace_enabled();
+    if (trace) {
+        std::fprintf(stderr, "[modeltrace] par_begin par=%p target=%u count=%u\n",
+                     static_cast<const void*>(par), target_attr, count);
+    }
+
     static std::mutex s_patched_mtx;
     static std::unordered_set<uint64_t> s_patched_hashes;
 
@@ -985,10 +1006,42 @@ inline size_t patch_bakugan_model_par_for_attr(uint8_t* par, size_t par_size,
         if (!portrait_detail::get_par_gtf(par, par_size, idx, count, v, 0u))
             continue;
         const uint64_t pre_hash = portrait_detail::fnv1a64(v.pixels, v.size);
+        bool already_patched = false;
         {
             std::lock_guard<std::mutex> lock(s_patched_mtx);
-            if (s_patched_hashes.find(pre_hash) != s_patched_hashes.end())
-                continue;
+            already_patched = s_patched_hashes.find(pre_hash) != s_patched_hashes.end();
+        }
+        if (trace) {
+            std::fprintf(stderr,
+                         "[modeltrace] tex par=%p target=%u name=%.31s src=%u pre=%016llX skip=%d\n",
+                         static_cast<const void*>(par), target_attr, tname, src_attr,
+                         static_cast<unsigned long long>(pre_hash), already_patched ? 1 : 0);
+        }
+        if (already_patched)
+            continue;
+        /* The game's texture manager keys GTF entries by name; all attribute
+         * variants share e.g. 00_Dragonoid_P_FI.gtf, so the first upload wins.
+         * Rename the recolored entry so each attribute gets its own texture. */
+        {
+            const size_t len = ::strnlen(tname, 32u);
+            size_t end = len;
+            for (size_t i = len; i > 0; --i) {
+                if (tname[i - 1] == '.') {
+                    end = i - 1;
+                    break;
+                }
+            }
+            if (end >= 3u && tname[end - 3u] == '_') {
+                char* name_mut = const_cast<char*>(tname);
+                const char* code = portrait_detail::attr_code2(target_attr);
+                if (trace) {
+                    std::fprintf(stderr,
+                                 "[modeltrace] rename par=%p src=%u target=%u name=%.31s\n",
+                                 static_cast<const void*>(par), src_attr, target_attr, tname);
+                }
+                name_mut[end - 2u] = code[0];
+                name_mut[end - 1u] = code[1];
+            }
         }
         if (v.fmt == 0x86u)
             recolor_dxt1_rgb565_attr(v.pixels, v.size, src_attr, target_attr);
@@ -1002,6 +1055,10 @@ inline size_t patch_bakugan_model_par_for_attr(uint8_t* par, size_t par_size,
             s_patched_hashes.insert(post_hash);
         }
         ++patched;
+    }
+    if (trace) {
+        std::fprintf(stderr, "[modeltrace] par_done par=%p target=%u patched=%zu\n",
+                     static_cast<const void*>(par), target_attr, patched);
     }
     return patched;
 }

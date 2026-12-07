@@ -776,6 +776,38 @@ int main() {
             CHECK(fast.sensors[axis] > slow.sensors[axis]);
         CHECK(mouse_peak(8, false).sensors == mouse_peak(0, false).sensors);
 
+        // A mouse only has X and Y, so the driven axis follows the pointer while
+        // Z stays synthesized and the per-axis deltas the guest compares stay
+        // above its 1.0/1.2/1.5 G thresholds.
+        const auto mouse_shake = [&](int dx, int dy) {
+            SixaxisState state;
+            MotionPulse button;
+            return make_keyboard_mouse_report({}, 0, 0, cfg, 0.004f, 20,
+                state, button, true, {}, true, dx, dy);
+        };
+        const auto horizontal = mouse_shake(20, 0);
+        const auto vertical = mouse_shake(0, 20);
+        CHECK(horizontal.sensors[0] > 512 + 250);
+        CHECK(vertical.sensors[1] > 399 + 250);
+        CHECK(horizontal.sensors[1] > 399 + 100); /* cross axis keeps moving */
+        CHECK(vertical.sensors[0] > 512 + 100);
+        CHECK(horizontal.sensors[2] != 512); /* Z is never left flat */
+        CHECK(vertical.sensors[2] != 512);
+        {
+            // The vertical pulse stays centered on the -1G rest so both
+            // polarities reach the guest across a held shake.
+            SixaxisState state;
+            MotionPulse button;
+            uint16_t lo = 1023, hi = 0;
+            for (uint64_t ms = 20; ms < 200; ms += 4) {
+                const auto rep = make_keyboard_mouse_report({}, 0, 0, cfg, 0.004f, ms,
+                    state, button, true, {}, true, 0, 12);
+                lo = std::min(lo, rep.sensors[1]);
+                hi = std::max(hi, rep.sensors[1]);
+            }
+            CHECK(lo < 399 && hi > 399);
+        }
+
         const auto stick_peak = [&](float travel) {
             SixaxisState state;
             MotionPulse button;
@@ -787,6 +819,37 @@ int main() {
         const auto slow_stick = stick_peak(0.015f), fast_stick = stick_peak(0.10f);
         for (size_t axis = 0; axis < 3; ++axis)
             CHECK(fast_stick.sensors[axis] > slow_stick.sensors[axis]);
+
+        // Pads without a gyro (or in Right stick only mode) shake with the raw
+        // right stick: the deadzoned mapping would erase a small wiggle, and the
+        // raw sample must only affect the minigame, never the reported stick.
+        {
+            Config pad_cfg = cfg;
+            pad_cfg.motion = MotionMode::RightStick;
+            const std::array<uint16_t, 4> neutral{512, 399, 512, 512};
+            SixaxisState raw_state, mapped_state;
+            MotionPulse raw_button, mapped_button;
+            make_gamepad_report({}, pad_cfg, false, fa, {}, 0.004f, 0, raw_state, raw_button, true, 0.05f, 0.0f);
+            make_gamepad_report({}, pad_cfg, false, fa, {}, 0.004f, 0, mapped_state, mapped_button, true);
+            const auto raw_rep = make_gamepad_report({}, pad_cfg, false, fa, {}, 0.004f, 4,
+                raw_state, raw_button, true, -0.05f, 0.0f);
+            const auto mapped_rep = make_gamepad_report({}, pad_cfg, false, fa, {}, 0.004f, 4,
+                mapped_state, mapped_button, true);
+            CHECK(mapped_rep.sensors == neutral); /* inside the deadzone */
+            CHECK(raw_rep.sensors[0] != 512);     /* driven X */
+            CHECK(raw_rep.sensors[2] != 512);     /* synthesized Z */
+            CHECK(raw_rep.rx == 128 && raw_rep.ry == 128);
+            const auto idle_rep = make_gamepad_report({}, pad_cfg, false, fa, {}, 0.004f, 8,
+                raw_state, raw_button, false, -0.05f, 0.0f);
+            CHECK(idle_rep.sensors == neutral);   /* minigame only */
+
+            SixaxisState vy_state;
+            MotionPulse vy_button;
+            make_gamepad_report({}, pad_cfg, false, fa, {}, 0.004f, 0, vy_state, vy_button, true, 0.0f, 0.05f);
+            const auto vy_rep = make_gamepad_report({}, pad_cfg, false, fa, {}, 0.004f, 4,
+                vy_state, vy_button, true, 0.0f, -0.05f);
+            CHECK(vy_rep.sensors[1] > 700);       /* vertical drives Y */
+        }
     }
 
     // Physical motion interrupts a synthetic shake immediately and holds
@@ -2123,6 +2186,27 @@ int main() {
         bakugan::detail::write_be32(vm.data() + s37 + 4u, 100000u);
         bakugan::detail::write_be32(vm.data() + s37 + 8u, 470u);
         vm[s37 + 16u] = 1u;
+        // Preyas family shop slots: 4/5/6 = Preyas/Angelo/Diablo, sold as Aquos only.
+        const uint32_t preyas_slots[3] = {4u, 5u, 6u};
+        const uint32_t preyas_species[3] = {6u, 7u, 8u};
+        for (uint32_t i = 0; i < 3u; ++i) {
+            const uint32_t s = bakugan::kStoreTableBaseVa + preyas_slots[i] * 20u;
+            bakugan::detail::write_be32(vm.data() + s + 0u, preyas_species[i]);
+            bakugan::detail::write_be32(vm.data() + s + 4u, 20000u);
+            bakugan::detail::write_be32(vm.data() + s + 8u, 340u);
+            vm[s + 12u + 1u] = 1u; // vanilla shop availability: Aquos
+        }
+        auto set_param = [&](uint32_t sp, std::array<uint8_t, 6> avail, std::array<uint8_t, 6> tail) {
+            const uint32_t p = bakugan::kBakuganParamBaseVa + sp * 24u;
+            std::memcpy(vm.data() + p + 9u, avail.data(), avail.size());
+            std::memcpy(vm.data() + p + 15u, tail.data(), tail.size());
+        };
+        set_param(6u,  {0u, 1u, 0u, 0u, 0u, 0u}, {0u, 0u, 1u, 0u, 1u, 0u});
+        set_param(7u,  {0u, 1u, 0u, 0u, 0u, 0u}, {0u, 0u, 0u, 1u, 0u, 0u});
+        set_param(8u,  {0u, 1u, 0u, 0u, 0u, 0u}, {1u, 0u, 0u, 0u, 0u, 0u});
+        set_param(72u, {0u, 1u, 0u, 0u, 0u, 0u}, {0u, 0u, 1u, 0u, 1u, 0u});
+        set_param(81u, {0u, 1u, 0u, 0u, 0u, 0u}, {0u, 0u, 0u, 1u, 0u, 0u});
+        set_param(82u, {0u, 1u, 0u, 0u, 0u, 0u}, {1u, 0u, 0u, 0u, 0u, 0u});
 
         // Populate partner and PM ModelTable rows so apply_all_attributes_store_patch redirects PM 70..82 -> 0..14.
         for (uint32_t a = 0; a < 6u; ++a) {
@@ -2143,6 +2227,26 @@ int main() {
             CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kModelTableBaseVa + 70u * 24u + a * 4u) == 43u);
             CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kModelTableBaseVa + 75u * 24u + a * 4u) == 121u);
         }
+
+        auto check_mask = [&](uint32_t va, const std::array<uint8_t, 6>& expected) {
+            for (uint32_t a = 0; a < 6u; ++a)
+                CHECK(vm[va + a] == expected[a]);
+        };
+        // Preyas family is Aquos-only in the shop.
+        for (uint32_t slot = 4u; slot <= 6u; ++slot)
+            check_mask(bakugan::kStoreTableBaseVa + slot * 20u + 12u, {0u, 1u, 0u, 0u, 0u, 0u});
+        // Native battle attributes: Preyas keeps its roulette; Angelo/Diablo keep their dual attribute.
+        check_mask(bakugan::kBakuganParamBaseVa + 6u * 24u + 9u, {0u, 1u, 1u, 0u, 1u, 0u});
+        check_mask(bakugan::kBakuganParamBaseVa + 7u * 24u + 9u, {0u, 1u, 0u, 1u, 0u, 0u});
+        check_mask(bakugan::kBakuganParamBaseVa + 8u * 24u + 9u, {1u, 1u, 0u, 0u, 0u, 0u});
+        check_mask(bakugan::kBakuganParamBaseVa + 72u * 24u + 9u, {0u, 1u, 1u, 0u, 1u, 0u});
+        check_mask(bakugan::kBakuganParamBaseVa + 81u * 24u + 9u, {0u, 1u, 0u, 1u, 0u, 0u});
+        check_mask(bakugan::kBakuganParamBaseVa + 82u * 24u + 9u, {1u, 1u, 0u, 0u, 0u, 0u});
+        // Evolution masks stay intact.
+        check_mask(bakugan::kBakuganParamBaseVa + 7u * 24u + 15u, {0u, 0u, 0u, 1u, 0u, 0u});
+        check_mask(bakugan::kBakuganParamBaseVa + 8u * 24u + 15u, {1u, 0u, 0u, 0u, 0u, 0u});
+        check_mask(bakugan::kBakuganParamBaseVa + 81u * 24u + 15u, {0u, 0u, 0u, 1u, 0u, 0u});
+        check_mask(bakugan::kBakuganParamBaseVa + 82u * 24u + 15u, {1u, 0u, 0u, 0u, 0u, 0u});
         // Slot 38 (Naga mod) must remain untouched.
         CHECK(vm[bakugan::kStoreNagaSlotVa + 12u] == 0u);
         CHECK(bakugan::PortraitPatchCache::kMaxSpecies >= 83u);

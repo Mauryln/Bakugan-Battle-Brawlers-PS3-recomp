@@ -1,0 +1,457 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -241,6 +241,7 @@
+                          * recreation decisions compare these, not w/h */
+     u32 res_mips;       /* resource mip levels (guest chains are usually 1) */
+     u64 chash;          /* content hash of the upload, for the dump's bind count */
++    u64 hd_bytes;       /* HD VRAM budget currently charged to this slot */
+     DXGI_FORMAT srv_fmt; /* actual DXGI format of res (differs when RGBA8 replaces DXT) */
+     u32 csum;           /* sparse checksum of the source bytes last uploaded */
+     u32 gen, p0, pn;    /* guest generation and page range of those bytes */
+@@ -4840,6 +4841,10 @@
+     u64  hash;
+     u32  w, h;
+     u8*  rgba;
++    u8*  hdp;
++    u32  hdp_size;
++    u32  hdp_w, hdp_h, hdp_mips;
++    int  hdp_checked;
+     char path[MAX_PATH];
+     int  loaded;
+ } UIPromptEntry;
+@@ -5051,6 +5056,10 @@
+                 stbi_image_free(s_ui_prompts[s].entries[i].rgba);
+ #endif
+                 s_ui_prompts[s].entries[i].rgba = NULL;
++            }
++            if (s_ui_prompts[s].entries[i].hdp) {
++                free(s_ui_prompts[s].entries[i].hdp);
++                s_ui_prompts[s].entries[i].hdp = NULL;
+             }
+         }
+         memset(&s_ui_prompts[s], 0, sizeof s_ui_prompts[s]);
+@@ -5581,6 +5590,7 @@
+ 
+ typedef struct {
+     u64  hash;
++    u64  base_hash;     /* HDP1 delta: base BC7 DDS hash to patch on load */
+     u32  w, h;          /* the FILE's dimensions, not the guest's */
+     u32  dxgi;          /* DXGI_FORMAT the file holds */
+     u32  mips;          /* DDS level count; 0 for a PNG */
+@@ -5588,6 +5598,7 @@
+     u32  file_size;
+     u8*  rgba;          /* PNG: decoded RGBA8 */
+     u8*  dds;           /* DDS: whole file, copied once */
++    int  is_hdp;
+     int  loaded;
+     int  failed;
+     char path[MAX_PATH];
+@@ -5753,6 +5764,135 @@
+     return total;
+ }
+ 
++static u32 hd_rd32(const u8* p)
++{
++    return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
++}
++
++static u64 hd_rd64(const u8* p)
++{
++    return (u64)hd_rd32(p) | ((u64)hd_rd32(p + 4) << 32);
++}
++
++/* HDP1 sparse BC7 block delta: 32-byte header + patch_count * (u32 idx, u8 block[16]). */
++static int hd_tex_hdp_header(const u8* h, u32 size, u64* base_hash, u32* w, u32* hh,
++                             u32* mips, u32* count)
++{
++    if (size < 32u || memcmp(h, "HDP1", 4) != 0) return 0;
++    u32 width  = hd_rd32(h + 16);
++    u32 height = hd_rd32(h + 20);
++    u32 levels = hd_rd32(h + 24);
++    u32 n      = hd_rd32(h + 28);
++    if (!width || !height || width > 8192u || height > 8192u) return 0;
++    u32 allowed = hd_tex_full_mips(width, height);
++    if (!levels || levels > allowed) return 0;
++    if (base_hash) *base_hash = hd_rd64(h + 8);
++    *w = width; *hh = height; *mips = levels;
++    if (count) *count = n;
++    return 1;
++}
++
++static void hd_tex_hdp_apply_buf(u8* dds_data, u64 dds_bytes, const u8* hdp, u32 hdp_size)
++{
++    if (hdp_size < 32u) return;
++    u32 count = hd_rd32(hdp + 28);
++    if (32u + (u64)count * 20u > (u64)hdp_size) return;
++    u64 total_blocks = dds_bytes / 16u;
++    const u8* rec = hdp + 32u;
++    for (u32 i = 0; i < count; i++, rec += 20u) {
++        u32 idx = hd_rd32(rec);
++        if ((u64)idx < total_blocks)
++            memcpy(dds_data + (u64)idx * 16u, rec + 4u, 16u);
++    }
++}
++
++static void hd_tex_hdp_apply_staged(u8* mapped, const HDReplace* r,
++                                    const D3D12_PLACED_SUBRESOURCE_FOOTPRINT* footprints,
++                                    const u8* hdp, u32 hdp_size)
++{
++    if (hdp_size < 32u) return;
++    u32 count = hd_rd32(hdp + 28);
++    if (32u + (u64)count * 20u > (u64)hdp_size) return;
++    u32 mip_base[RSX_MAX_TEXTURE_LEVELS];
++    u32 mip_end[RSX_MAX_TEXTURE_LEVELS];
++    u32 mip_bw[RSX_MAX_TEXTURE_LEVELS];
++    u32 cursor = 0;
++    for (u32 m = 0; m < r->mips; m++) {
++        u32 mw = r->w > (1u << m) ? r->w >> m : 1u;
++        u32 mh = r->h > (1u << m) ? r->h >> m : 1u;
++        u32 bw = (mw + 3u) / 4u;
++        u32 bh = (mh + 3u) / 4u;
++        mip_base[m] = cursor;
++        mip_bw[m] = bw;
++        cursor += bw * bh;
++        mip_end[m] = cursor;
++    }
++    const u8* rec = hdp + 32u;
++    for (u32 i = 0; i < count; i++, rec += 20u) {
++        u32 idx = hd_rd32(rec);
++        for (u32 m = 0; m < r->mips; m++) {
++            if (idx < mip_end[m]) {
++                u32 local = idx - mip_base[m];
++                u32 by = local / mip_bw[m];
++                u32 bx = local % mip_bw[m];
++                memcpy(mapped + footprints[m].Offset +
++                       (size_t)by * footprints[m].Footprint.RowPitch + (size_t)bx * 16u,
++                       rec + 4u, 16u);
++                break;
++            }
++        }
++    }
++}
++
++static const u8* ui_prompt_lookup_hdp(int style, u64 hash, u32 gw, u32 gh,
++                                      u32 hd_w, u32 hd_h, u32 hd_mips, u32* out_size)
++{
++    if (style == RSX_BUTTON_PROMPTS_PLAYSTATION) return NULL;
++    UIPromptWhitelist* wl = &s_ui_prompts[style];
++    if (!wl->scanned) ui_prompt_scan_style(style);
++    for (u32 i = 0; i < wl->count; i++) {
++        UIPromptEntry* e = &wl->entries[i];
++        if (e->hash != hash || e->w != gw || e->h != gh) continue;
++        if (!e->hdp_checked) {
++            e->hdp_checked = 1;
++            size_t plen = strlen(e->path);
++            if (plen >= 4u && plen < MAX_PATH && _stricmp(e->path + plen - 4u, ".png") == 0) {
++                char hdp_path[MAX_PATH];
++                memcpy(hdp_path, e->path, plen - 4u);
++                memcpy(hdp_path + plen - 4u, ".hdp", 5u);
++                FILE* f = fopen(hdp_path, "rb");
++                if (f) {
++                    if (fseek(f, 0, SEEK_END) == 0) {
++                        long fsz = ftell(f);
++                        if (fsz >= 32L && fsz <= 64L * 1024L * 1024L && fseek(f, 0, SEEK_SET) == 0) {
++                            u8* buf = (u8*)malloc((size_t)fsz);
++                            if (buf) {
++                                size_t rd = fread(buf, 1, (size_t)fsz, f);
++                                u32 pw = 0, ph = 0, pm = 0, pc = 0;
++                                if (rd == (size_t)fsz &&
++                                    hd_tex_hdp_header(buf, (u32)fsz, NULL, &pw, &ph, &pm, &pc) &&
++                                    32u + (u64)pc * 20u <= (u64)fsz) {
++                                    e->hdp = buf;
++                                    e->hdp_size = (u32)fsz;
++                                    e->hdp_w = pw; e->hdp_h = ph; e->hdp_mips = pm;
++                                } else {
++                                    free(buf);
++                                }
++                            }
++                        }
++                    }
++                    fclose(f);
++                }
++            }
++        }
++        if (e->hdp && e->hdp_w == hd_w && e->hdp_h == hd_h && e->hdp_mips == hd_mips) {
++            if (out_size) *out_size = e->hdp_size;
++            return e->hdp;
++        }
++        return NULL;
++    }
++    return NULL;
++}
+ 
+ static int hd_tex_file_fits(const char* path, long* size_out)
+ {
+@@ -5772,7 +5912,7 @@
+     s_hd_tex_scanned = 1;
+     char root[MAX_PATH];
+     if (!hd_tex_find_root(root, sizeof root)) return 0;
+-    static const char* const kExt[] = { "png", "dds" };
++    static const char* const kExt[] = { "png", "dds", "hdp" };
+     u32 skipped = 0;
+     for (size_t x = 0; x < sizeof kExt / sizeof kExt[0]; x++) {
+         char pattern[MAX_PATH];
+@@ -5783,11 +5923,12 @@
+         do {
+             if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+             if (s_hd_tex_n >= HD_TEX_MAX) break;
+-            u64 hash = 0;
++            u64 hash = 0, base_hash = 0;
+             if (!hd_tex_parse_hash(fd.cFileName, &hash)) { skipped++; continue; }
+             char full[MAX_PATH];
+             snprintf(full, sizeof full, "%s\\%s", root, fd.cFileName);
+             u32 fw = 0, fh = 0, mips = 0, dxgi = 0, data_off = 0;
++            int is_hdp = 0;
+             if (x == 0) {
+ #if RSX_HAS_STB_IMAGE
+                 int pw = 0, ph = 0, comp = 0;
+@@ -5799,7 +5940,7 @@
+                 skipped++;
+                 continue;
+ #endif
+-            } else {
++            } else if (x == 1) {
+                 long size = 0;
+                 if (!hd_tex_file_fits(full, &size)) { skipped++; continue; }
+                 FILE* f = fopen(full, "rb");
+@@ -5812,6 +5953,23 @@
+                     skipped++;
+                     continue;
+                 }
++            } else {
++                long size = 0;
++                if (!hd_tex_file_fits(full, &size)) { skipped++; continue; }
++                FILE* f = fopen(full, "rb");
++                if (!f) { skipped++; continue; }
++                u8 head[32];
++                size_t rd = fread(head, 1, sizeof head, f);
++                fclose(f);
++                u32 pcount = 0;
++                if (rd < 32u || !hd_tex_hdp_header(head, (u32)rd, &base_hash, &fw, &fh,
++                                                   &mips, &pcount) ||
++                    32u + (u64)pcount * 20u > (u64)size) {
++                    skipped++;
++                    continue;
++                }
++                dxgi = (u32)DXGI_FORMAT_BC7_UNORM;
++                is_hdp = 1;
+             }
+             int dupe = 0;
+             for (u32 i = 0; i < s_hd_tex_n; i++)
+@@ -5824,18 +5982,22 @@
+             }
+             HDTexEntry* e = &s_hd_tex[s_hd_tex_n++];
+             memset(e, 0, sizeof *e);
+-            e->hash = hash; e->w = fw; e->h = fh; e->dxgi = dxgi;
++            e->hash = hash; e->base_hash = base_hash; e->is_hdp = is_hdp;
++            e->w = fw; e->h = fh; e->dxgi = dxgi;
+             e->mips = mips; e->data_off = data_off;
+             snprintf(e->path, sizeof e->path, "%s", full);
+         } while (FindNextFileA(found, &fd));
+         FindClose(found);
+     }
+     if (s_hd_tex_n) {
+-        u32 png = 0, dds = 0;
+-        for (u32 i = 0; i < s_hd_tex_n; i++)
+-            if (s_hd_tex[i].dxgi == (u32)DXGI_FORMAT_BC7_UNORM) dds++; else png++;
+-        fprintf(stderr, "[hd_tex] %u asset(s) in %s (%u PNG, %u BC7 DDS, %u skipped)\n",
+-                s_hd_tex_n, root, png, dds, skipped);
++        u32 png = 0, dds = 0, hdp = 0;
++        for (u32 i = 0; i < s_hd_tex_n; i++) {
++            if (s_hd_tex[i].is_hdp) hdp++;
++            else if (s_hd_tex[i].dxgi == (u32)DXGI_FORMAT_BC7_UNORM) dds++;
++            else png++;
++        }
++        fprintf(stderr, "[hd_tex] %u asset(s) in %s (%u PNG, %u BC7 DDS, %u HDP, %u skipped)\n",
++                s_hd_tex_n, root, png, dds, hdp, skipped);
+     }
+     return (int)s_hd_tex_n;
+ }
+@@ -5893,7 +6055,29 @@
+     size_t rd = fread(buf, 1, (size_t)size, f);
+     fclose(f);
+     if (rd != (size_t)size) { free(buf); return 0; }   /* transient: retry later */
+-    if (e->dxgi == (u32)DXGI_FORMAT_BC7_UNORM) {
++    if (e->is_hdp) {
++        HDTexEntry* base = (e->base_hash && e->base_hash != e->hash)
++            ? hd_tex_find(e->base_hash, 2) : NULL;
++        if (!base || base->is_hdp || base->w != e->w || base->h != e->h ||
++            base->mips != e->mips || !hd_tex_load(base) || !base->dds) {
++            free(buf); e->failed = 1; return 0;
++        }
++        u32 pw = 0, ph = 0, pm = 0, pc = 0;
++        if (!hd_tex_hdp_header(buf, (u32)size, NULL, &pw, &ph, &pm, &pc) ||
++            pw != e->w || ph != e->h || pm != e->mips ||
++            32u + (u64)pc * 20u > (u64)size) {
++            free(buf); e->failed = 1; return 0;
++        }
++        u8* patched = (u8*)malloc(base->file_size);
++        if (!patched) { free(buf); return 0; }
++        memcpy(patched, base->dds, base->file_size);
++        hd_tex_hdp_apply_buf(patched + base->data_off,
++                             hd_tex_dds_bytes(e->w, e->h, e->mips), buf, (u32)size);
++        free(buf);
++        e->dds = patched;
++        e->file_size = base->file_size;
++        e->data_off = base->data_off;
++    } else if (e->dxgi == (u32)DXGI_FORMAT_BC7_UNORM) {
+         u32 w = 0, h = 0, mips = 0, dxgi = 0, off = 0;
+         if (!hd_tex_dds_header(buf, (u32)size, &w, &h, &mips, &dxgi, &off) ||
+             w != e->w || h != e->h || mips != e->mips) {
+@@ -5929,7 +6113,7 @@
+ /* Replace `gw`x`gh` with the pack's version. The file must be an integer
+  * upscale of the guest texture: anything else means the hash matched but the
+  * dimensions did not, and uploading it would break UVs silently. */
+-static int hd_tex_apply(u64 hash, u32 gw, u32 gh, int mode, u32 cur_w, u32 cur_h,
++static int hd_tex_apply(u64 hash, u32 gw, u32 gh, int mode, u64 cur_hd_bytes,
+                         HDReplace* out)
+ {
+     if (!hash || !mode) return 0;
+@@ -5946,10 +6130,11 @@
+     }
+     u64 bytes = (mode == 2) ? hd_tex_dds_bytes(e->w, e->h, e->mips)
+                             : (u64)e->w * e->h * 4u * 4u / 3u;
+-    /* A slot that already owns the HD resource re-uploads into it for free;
+-     * anything new has to fit the budget before VRAM starts growing. */
+-    const int already = (cur_w == e->w && cur_h == e->h);
+-    if (!already && s_hd_tex_budget_used + bytes > hd_tex_budget()) {
++    /* Account for the HD bytes this slot will release if replaced so evictions
++     * do not leak budget across menus and battles. */
++    const u64 net_used = (s_hd_tex_budget_used >= cur_hd_bytes)
++        ? (s_hd_tex_budget_used - cur_hd_bytes) : 0;
++    if (net_used + bytes > hd_tex_budget()) {
+         if (!s_hd_tex_budget_reported++) fprintf(stderr,
+             "[hd_tex] budget of %llu MB exhausted; remaining assets stay at guest size\n",
+             (unsigned long long)(hd_tex_budget() >> 20));
+@@ -6048,6 +6233,14 @@
+     if (min_x >= width * 0.5f)
+         return right;
+     return -1;
++}
++
++static void vp_tex_release_hd_budget(VPTexSlot* t)
++{
++    if (!t->hd_bytes) return;
++    s_hd_tex_budget_used = (s_hd_tex_budget_used >= t->hd_bytes)
++        ? (s_hd_tex_budget_used - t->hd_bytes) : 0;
++    t->hd_bytes = 0;
+ }
+ 
+ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips, u32 source_pitch,
+@@ -6275,6 +6468,8 @@
+     if (slot < 0) slot = freeslot;
+     VPTexSlot* t = &s_d3d.vp_tex[slot];
+     const u8* replaced_rgba = NULL;
++    const u8* prompt_hdp = NULL;
++    u32 prompt_hdp_size = 0;
+     HDReplace hd_tex;
+     memset(&hd_tex, 0, sizeof hd_tex);
+     int hd_active = 0;
+@@ -6307,21 +6502,35 @@
+                     dxfmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+                 }
+             }
+-            /* A whitelisted prompt atlas is the more specific override. */
+-            if (want_hd && !replaced_rgba &&
+-                hd_tex_apply(content_hash, w, h, (int)hd_mode, t->res ? t->res_w : 0,
+-                             t->res ? t->res_h : 0, &hd_tex)) {
+-                hd_active = 1;
+-                dxfmt = hd_tex.fmt;
+-                /* HDAPPLY_DBG=1: binds the pack asset to the guest offset so a
+-                 * frame capture (RSX_CAP_TRIGGER) can name the texture in the
+-                 * draw manifest. */
+-                { static int dbg = -1, n = 0;
+-                  if (dbg < 0) { const char* e = getenv("HDAPPLY_DBG"); dbg = e && atoi(e) ? 1 : 0; }
+-                  if (dbg && n < 512) { n++;
+-                      fprintf(stderr, "[hd_tex] apply %016llx off=0x%08X %ux%u fmt=0x%02X -> %ux%u\n",
+-                              (unsigned long long)content_hash, off, w, h, fmt,
+-                              hd_tex.w, hd_tex.h); } }
++            if (want_hd &&
++                hd_tex_apply(content_hash, w, h, (int)hd_mode,
++                             t->res ? t->hd_bytes : 0, &hd_tex)) {
++                if (replaced_rgba && hd_tex.dds) {
++                    prompt_hdp = ui_prompt_lookup_hdp(prompt_style, content_hash, w, h,
++                                                      hd_tex.w, hd_tex.h, hd_tex.mips,
++                                                      &prompt_hdp_size);
++                    if (!prompt_hdp && prompt_style >= UI_PROMPT_DUEL_MIX) {
++                        const int left_style = (prompt_style - UI_PROMPT_DUEL_MIX) / UI_PROMPT_STYLES;
++                        prompt_hdp = ui_prompt_lookup_hdp(left_style, content_hash, w, h,
++                                                          hd_tex.w, hd_tex.h, hd_tex.mips,
++                                                          &prompt_hdp_size);
++                    }
++                    if (prompt_hdp) replaced_rgba = NULL;
++                }
++                /* Keep a 1x whitelisted prompt atlas when no HD prompt delta exists. */
++                if (!replaced_rgba) {
++                    hd_active = 1;
++                    dxfmt = hd_tex.fmt;
++                    /* HDAPPLY_DBG=1: binds the pack asset to the guest offset so a
++                     * frame capture (RSX_CAP_TRIGGER) can name the texture in the
++                     * draw manifest. */
++                    { static int dbg = -1, n = 0;
++                      if (dbg < 0) { const char* e = getenv("HDAPPLY_DBG"); dbg = e && atoi(e) ? 1 : 0; }
++                      if (dbg && n < 512) { n++;
++                          fprintf(stderr, "[hd_tex] apply %016llx off=0x%08X %ux%u fmt=0x%02X -> %ux%u%s\n",
++                                  (unsigned long long)content_hash, off, w, h, fmt,
++                                  hd_tex.w, hd_tex.h, prompt_hdp ? " (+prompt)" : ""); } }
++                }
+             }
+         }
+     }
+@@ -6362,6 +6571,7 @@
+             ps3_gp_end(PS3_GP_TEX, tex_start);
+             return -1;
+         }
++        vp_tex_release_hd_budget(t);
+         for (u32 p = 0; p < FRAME_COUNT; ++p) {
+             if (t->up[p] && !retire_frame_resources(NULL, &t->up[p])) {
+                 ps3_gp_end(PS3_GP_TEX, tex_start);
+@@ -6383,9 +6593,16 @@
+         }
+         t->res_id = ++s_next_srv_res_id;
+         fresh = 1;
+-        /* Charged only when the larger resource is actually created; a slot
+-         * that re-uploads its own HD image costs nothing new. */
+-        if (hd_active) s_hd_tex_budget_used += hd_tex.bytes;
++        if (hd_active) {
++            t->hd_bytes = hd_tex.bytes;
++            s_hd_tex_budget_used += hd_tex.bytes;
++        }
++    } else if (t->hd_bytes != (hd_active ? hd_tex.bytes : 0)) {
++        vp_tex_release_hd_budget(t);
++        if (hd_active) {
++            t->hd_bytes = hd_tex.bytes;
++            s_hd_tex_budget_used += hd_tex.bytes;
++        }
+     }
+     /* A reused slot can need a bigger staging buffer than the texture it held
+      * before (guest DXT1 -> pack BC7 doubles the bytes at the same size).
+@@ -6417,6 +6634,7 @@
+     void* mapped = NULL; D3D12_RANGE nr = {0,0};
+     if (!*up || FAILED((*up)->lpVtbl->Map(*up, 0, &nr, &mapped)) || !mapped) {
+         if (fresh) {
++            vp_tex_release_hd_budget(t);
+             t->res->lpVtbl->Release(t->res); t->res = NULL; t->res_id = 0;
+             if (*up) { (*up)->lpVtbl->Release(*up); *up = NULL; }
+             t->up_bytes[s_d3d.vp_parity] = 0;
+@@ -6451,6 +6669,10 @@
+         ui_upload_rgba8_mips((u8*)mapped, replaced_rgba, res_w, res_h, res_mips, footprints);
+     } else if (hd_active && hd_tex.dds) {
+         hd_tex_copy_dds((u8*)mapped, &hd_tex, footprints);
++        if (prompt_hdp)
++            hd_tex_hdp_apply_staged((u8*)mapped, &hd_tex, footprints, prompt_hdp, prompt_hdp_size);
++    } else if (hd_active && hd_tex.rgba) {
++        ui_upload_rgba8_mips((u8*)mapped, hd_tex.rgba, res_w, res_h, res_mips, footprints);
+     } else {
+         vp_decode_texture_subresources(mapped, vm_base + off, levels, level_count,
+             _nfaces, face_stride, footprints, rsx_texture_argb_is_rgba());
+@@ -6764,7 +6986,7 @@
+     t->cube = cube; t->mips = level_count; t->pitch = source_pitch; t->used = 1;
+     t->prompt_style = prompt_style;
+     t->prompt_variant = variant;
+-    t->prompt_replaced = (u8)(replaced_rgba != NULL);
++    t->prompt_replaced = (u8)(replaced_rgba != NULL || prompt_hdp != NULL);
+     t->prompt_eligible = (u8)prompt_eligible;
+     t->csum = TEX_CSUM(vm_base + off, source_bytes);
+     t->gen = upload_gen;
