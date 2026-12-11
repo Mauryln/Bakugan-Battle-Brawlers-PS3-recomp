@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cstdio>
@@ -23,6 +24,7 @@
 #include <mutex>
 #include <unordered_map>
 #include "ppu_recomp.h"
+#include "cutscene_pacing.h"
 #include "port_region.h"
 #include "cellPad.h"
 #include "input_bridge.h"
@@ -1640,6 +1642,30 @@ void bakugan_install_pc_input()
     ppu_register_function(bakugan::port_va(0x004439C8u), ctx_arena);
 }
 
+static std::atomic<uint64_t> s_cutscene_tick{0};
+
+bool bakugan::realtime_cutscene_active()
+{
+    const uint32_t flip = cellGcm_flip_request_count();
+    const uint64_t tick = s_cutscene_tick.load(std::memory_order_relaxed);
+    // The task publishes before the next flip. Allow for that flip and one
+    // queued frame, then stop limiting as soon as the task stops updating.
+    return tick && flip - static_cast<uint32_t>(tick - 1) <= 2 &&
+           !rsx_d3d12_backend_video_active();
+}
+
+static void cutscene_task_update(ppu_context* ctx)
+{
+    const auto task = static_cast<uint32_t>(ctx->gpr[3]);
+    // CutScene::CCutSceneTask drives the real-time timeline in states 0..3.
+    // Its last state can still draw a fade before the task retires.
+    constexpr uint32_t kCutSceneTaskVtable = bakugan::port_va(0x0068D8B0u);
+    if (ctx->gpr[2] == kModuleToc && valid_guest_ptr(task) &&
+        vm_read32(task) == kCutSceneTaskVtable && vm_read32(task + 0x14) <= 3)
+        s_cutscene_tick.store(uint64_t{cellGcm_flip_request_count()} + 1, std::memory_order_relaxed);
+    func_0024433C(ctx);
+}
+
 static void trace_boot_movies(ppu_context* ctx)
 {
     const uint32_t self = (uint32_t)ctx->gpr[3];
@@ -1722,6 +1748,7 @@ static void shadow_light_dir_scaled_pcf(ppu_context* ctx)
 
 extern "C" void ps3_load_prx_modules(void)
 {
+    ppu_register_function(bakugan::port_va(0x0024433Cu), cutscene_task_update);
     ppu_register_function(bakugan::port_va(0x002EFB10u), shadow_light_dir_scaled_pcf);
     if (getenv("BAKUGAN_VIDEO_TRACE"))
     {

@@ -1,0 +1,449 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -130,6 +130,7 @@
+ 
+ # Platform-specific link libraries
+ if(WIN32)
++    target_sources(ps3recomp_runtime PRIVATE libs/video/rsx_d3d12_dxc.cpp)
+     target_link_libraries(ps3recomp_runtime PRIVATE
+         ws2_32      # Winsock for network modules
+         xinput      # XInput for gamepad
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -268,6 +268,8 @@
+     u32 hash;               /* FNV-1a of the ucode */
+     u64 shader_id;           /* HLSL source hash used by the disk cache */
+     ID3DBlob* vs;
++    ID3DBlob* fxc_vs;
++    char* dxc_source;        /* Retained only for a paired FXC retry. */
+     int uses_c03, max_const_index;
+     u32 input_mask;
+ } VPVSEntry;
+@@ -315,6 +317,9 @@
+ #define VP_FP_CACHE 2048
+ static wchar_t s_fp_cache_identity[160], s_pso_cache_identity[80];
+ static u64 pso_hash_bytes(u64 hash, const void* data, SIZE_T size);
++static int s_guest_dxc_enabled = -1;
++static u32 s_dxc_pipeline_count, s_dxc_fallback_count;
++
+ static HRESULT create_graphics_pso(const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc,
+                                    u64 family, ID3D12PipelineState** out);
+ 
+@@ -2942,7 +2947,98 @@
+ 
+ static const void* vs_cache_get(u64 hash, u32* size);
+ static void vs_cache_put(u64 hash, const void* code, u32 size);
++static const void* fp_cache_get(u64 hash, u32* size);
++static void fp_cache_put(u64 hash, const void* code, u32 size);
+ static void vs_cache_flush(void);
++
++extern int rsx_d3d12_dxc_init(const wchar_t* path);
++extern HRESULT rsx_d3d12_dxc_compile(const char* source, size_t size, int vertex, ID3DBlob** blob);
++
++static int guest_dxc_enabled(void)
++{
++    if (s_guest_dxc_enabled >= 0)
++        return s_guest_dxc_enabled;
++    s_guest_dxc_enabled = 0;
++    const wchar_t* path = _wgetenv(L"RSX_DXC_PATH");
++    if (path && wcscmp(path, L"off") == 0)
++        return 0;
++    D3D12_FEATURE_DATA_SHADER_MODEL model = {D3D_SHADER_MODEL_6_0};
++    HRESULT hr = s_d3d.device->lpVtbl->CheckFeatureSupport(s_d3d.device,
++        D3D12_FEATURE_SHADER_MODEL, &model, sizeof model);
++    if (FAILED(hr) || model.HighestShaderModel < D3D_SHADER_MODEL_6_0) {
++        fprintf(stderr, "[DXC] Shader Model 6.0 unavailable; using FXC\n");
++        return 0;
++    }
++    s_guest_dxc_enabled = rsx_d3d12_dxc_init(path);
++    if (s_guest_dxc_enabled)
++        fprintf(stderr, "[DXC] guest pipelines enabled (VS+PS, Shader Model 6.0)\n");
++    return s_guest_dxc_enabled;
++}
++
++static void dump_guest_vertex_shader(const char* hlsl, size_t size, u32 hash)
++{
++    /* Match the RSX program ID reported as arg= by the vs-compile trace. */
++    const char* dump_hash = getenv("RSX_VS_DUMP_HASH");
++    if (!dump_hash || !*dump_hash || strtoul(dump_hash, NULL, 10) != hash)
++        return;
++    const wchar_t* path = _wgetenv(L"RSX_VS_DUMP_PATH");
++    FILE* file = path && *path ? _wfopen(path, L"wb") : NULL;
++    int saved = 0;
++    if (file) {
++        saved = fwrite(hlsl, 1, size, file) == size;
++        if (fclose(file) != 0) saved = 0;
++    }
++    fprintf(stderr, "[VS dump] hash=%u %s\n", hash, saved ? "saved" : "write failed");
++}
++
++static ID3DBlob* compile_guest_shader(const char* hlsl, u64 source_hash, u32 subject, int vertex, int dxc)
++{
++    const u64 key = dxc ? source_hash ^ fp_source_hash("DXC-sm6-O1-hv2018") : source_hash;
++    u32 cached_size = 0;
++    const void* cached = vertex ? vs_cache_get(key, &cached_size) : fp_cache_get(key, &cached_size);
++    ID3DBlob* code = NULL;
++    if (cached && SUCCEEDED(D3DCreateBlob(cached_size, &code)) && code) {
++        memcpy(code->lpVtbl->GetBufferPointer(code), cached, cached_size);
++        return code;
++    }
++
++    const size_t size = strlen(hlsl);
++    const double started = rsx_stall_mark();
++    ID3DBlob* errors = NULL;
++    cellAudioHostStallBegin();
++    HRESULT hr = dxc ? rsx_d3d12_dxc_compile(hlsl, size, vertex, &code)
++        : D3DCompile(hlsl, size, vertex ? "guest_vp2" : "guest_fp", NULL, NULL,
++                     "main", vertex ? "vs_5_0" : "ps_5_0", 0, 0, &code, &errors);
++    cellAudioHostStallEnd();
++    rsx_stall_end(dxc ? (vertex ? "vs-dxc" : "fp-dxc") : (vertex ? "vs-compile" : "fp-compile"),
++                  started, subject);
++    if (errors) errors->lpVtbl->Release(errors);
++    if (FAILED(hr) || !code) {
++        if (code) code->lpVtbl->Release(code);
++        static int logged;
++        if (PS3_LOG_FIRST(logged, 16))
++            fprintf(stderr, "[%s] %s compile failed (id=0x%08X, 0x%08lX)\n",
++                    dxc ? "DXC" : "FXC", vertex ? "VS" : "PS", subject, hr);
++        return NULL;
++    }
++    const void* bytecode = code->lpVtbl->GetBufferPointer(code);
++    const u32 nbytes = (u32)code->lpVtbl->GetBufferSize(code);
++    if (vertex) {
++        dump_guest_vertex_shader(hlsl, size, subject);
++        vs_cache_put(key, bytecode, nbytes);
++    } else {
++        fp_cache_put(key, bytecode, nbytes);
++    }
++    return code;
++}
++
++static void release_guest_vs(VPVSEntry* vs)
++{
++    if (vs->vs) vs->vs->lpVtbl->Release(vs->vs);
++    if (vs->fxc_vs) vs->fxc_vs->lpVtbl->Release(vs->fxc_vs);
++    free(vs->dxc_source);
++    memset(vs, 0, sizeof *vs);
++}
+ 
+ static int vp_get_vs_impl(const rsx_state* st)
+ {
+@@ -3032,49 +3128,20 @@
+         }
+     }
+     const u64 vs_hash = fp_source_hash(hlsl);
+-    u32 vs_disk_size = 0;
+-    const void* vs_disk = vs_cache_get(vs_hash, &vs_disk_size);
+-    ID3DBlob* vb = NULL; ID3DBlob* e = NULL;
+-    HRESULT hr;
+-    if (vs_disk) {
+-        hr = D3DCreateBlob(vs_disk_size, &vb);
+-        if (SUCCEEDED(hr) && vb) {
+-            memcpy(vb->lpVtbl->GetBufferPointer(vb), vs_disk, vs_disk_size);
+-        } else {
+-            if (vb) { vb->lpVtbl->Release(vb); vb = NULL; }
+-        }
+-    }
++    char* dxc_source = guest_dxc_enabled() ? _strdup(hlsl) : NULL;
++    ID3DBlob* vb = dxc_source ? compile_guest_shader(hlsl, vs_hash, hash, 1, 1) : NULL;
+     if (!vb) {
+-        const size_t hlsl_size = strlen(hlsl);
+-        const double compile_start = rsx_stall_mark();
+-        cellAudioHostStallBegin();
+-        hr = D3DCompile(hlsl, hlsl_size, "guest_vp2", NULL, NULL,
+-                        "main", "vs_5_0", 0, 0, &vb, &e);
+-        cellAudioHostStallEnd();
+-        rsx_stall_end("vs-compile", compile_start, hash);
+-        if (e) e->lpVtbl->Release(e);
+-        if (FAILED(hr) || !vb) {
+-            static int _e=0; if (PS3_LOG_FIRST(_e, 4)) printf("[VP] per-draw VS compile FAIL (hash=0x%08X)\n", hash);
+-            return -1;
+-        }
+-        /* Match the RSX program ID reported as arg= by the vs-compile trace. */
+-        const char* dump_hash = getenv("RSX_VS_DUMP_HASH");
+-        if (dump_hash && *dump_hash && strtoul(dump_hash, NULL, 10) == hash) {
+-            const wchar_t* path = _wgetenv(L"RSX_VS_DUMP_PATH");
+-            FILE* dump = path && *path ? _wfopen(path, L"wb") : NULL;
+-            int saved = 0;
+-            if (dump) {
+-                saved = fwrite(hlsl, 1, hlsl_size, dump) == hlsl_size;
+-                if (fclose(dump) != 0) saved = 0;
+-            }
+-            fprintf(stderr, "[VS dump] hash=%u %s\n", hash, saved ? "saved" : "write failed");
+-        }
+-        vs_cache_put(vs_hash, vb->lpVtbl->GetBufferPointer(vb), (u32)vb->lpVtbl->GetBufferSize(vb));
++        if (dxc_source)
++            fprintf(stderr, "[DXC] VS 0x%08X unavailable; using FXC pair\n", hash);
++        free(dxc_source);
++        dxc_source = NULL;
++        vb = compile_guest_shader(hlsl, vs_hash, hash, 1, 0);
++        if (!vb) return -1;
+     }
+     int slot;
+     if (s_d3d.vp_vs_n < VP_VS_CACHE) slot = s_d3d.vp_vs_n++;
+     else {  /* evict slot 0 */
+-        if (s_d3d.vp_vs[0].vs) s_d3d.vp_vs[0].vs->lpVtbl->Release(s_d3d.vp_vs[0].vs);
++        release_guest_vs(&s_d3d.vp_vs[0]);
+         memmove(&s_d3d.vp_vs[0], &s_d3d.vp_vs[1], sizeof(VPVSEntry)*(VP_VS_CACHE-1));
+         slot = VP_VS_CACHE - 1;
+         s_d3d.vp_gen++;
+@@ -3083,7 +3150,9 @@
+     s_d3d.vp_vs[slot].hash = hash;
+     s_d3d.vp_vs[slot].shader_id = vs_hash;
+     s_d3d.vp_vs[slot].max_const_index = vp_max_const_index(hlsl);
+-    s_d3d.vp_vs[slot].vs   = vb;
++    s_d3d.vp_vs[slot].vs = vb;
++    s_d3d.vp_vs[slot].fxc_vs = NULL;
++    s_d3d.vp_vs[slot].dxc_source = dxc_source;
+     s_d3d.vp_vs[slot].uses_c03 =
+         (strstr(hlsl, "vp_c[0]") || strstr(hlsl, "vp_c[1]") ||
+          strstr(hlsl, "vp_c[2]") || strstr(hlsl, "vp_c[3]")) ? 1 : 0;
+@@ -4081,6 +4150,47 @@
+     return hr;
+ }
+ 
++static HRESULT create_guest_pipeline_variant(D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc, u64 family,
++    ID3DBlob* vs, const char* ps_source, u64 ps_hash, u32 fp_addr, int dxc, ID3D12PipelineState** out)
++{
++    if (!vs) return E_FAIL;
++    ID3DBlob* ps = compile_guest_shader(ps_source, ps_hash, fp_addr, 0, dxc);
++    if (!ps) return E_FAIL;
++    desc->VS.pShaderBytecode = vs->lpVtbl->GetBufferPointer(vs);
++    desc->VS.BytecodeLength = vs->lpVtbl->GetBufferSize(vs);
++    desc->PS.pShaderBytecode = ps->lpVtbl->GetBufferPointer(ps);
++    desc->PS.BytecodeLength = ps->lpVtbl->GetBufferSize(ps);
++    HRESULT hr = create_graphics_pso(desc, family, out);
++    ps->lpVtbl->Release(ps);
++    return hr;
++}
++
++static HRESULT create_guest_pipeline(D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc, u64 family,
++    VPVSEntry* entry, ID3DBlob* vs, const char* ps_source, u32 fp_addr, ID3D12PipelineState** out)
++{
++    const u64 ps_hash = fp_source_hash(ps_source);
++    if (entry && entry->dxc_source) {
++        HRESULT hr = create_guest_pipeline_variant(desc, family, vs, ps_source, ps_hash, fp_addr, 1, out);
++        if (SUCCEEDED(hr)) {
++            ++s_dxc_pipeline_count;
++            return hr;
++        }
++        if (FAILED(s_d3d.device->lpVtbl->GetDeviceRemovedReason(s_d3d.device)))
++            return hr;
++        if (*out) {
++            (*out)->lpVtbl->Release(*out);
++            *out = NULL;
++        }
++        ++s_dxc_fallback_count;
++        fprintf(stderr, "[DXC] fp=0x%08X pipeline failed (0x%08lX); retrying an FXC pair\n", fp_addr, hr);
++        /* D3D12 rejects mixing SM 6 and SM 5 bytecode in one PSO. */
++        if (!entry->fxc_vs)
++            entry->fxc_vs = compile_guest_shader(entry->dxc_source, entry->shader_id, entry->hash, 1, 0);
++        vs = entry->fxc_vs;
++    }
++    return create_guest_pipeline_variant(desc, family, vs, ps_source, ps_hash, fp_addr, 0, out);
++}
++
+ /* Compare with the closest resident pipeline sharing a shader or FP address.
+  * A miss may differ in multiple fields, so reason totals can overlap. */
+ static void vp_note_pso_miss(const VPFPEntry* want)
+@@ -4148,7 +4258,7 @@
+     { static int _off=-1; if(_off<0)_off=getenv("FP_OFF")?1:0; if(_off) return NULL; }
+     /* The PSO outlives the VS cache slot and already owns the compiled
+      * shader. Moving or evicting an unrelated slot cannot change its key. */
+-    const VPVSEntry* vs = vs_idx >= 0 && vs_idx < s_d3d.vp_vs_n ? &s_d3d.vp_vs[vs_idx] : NULL;
++    VPVSEntry* vs = vs_idx >= 0 && vs_idx < s_d3d.vp_vs_n ? &s_d3d.vp_vs[vs_idx] : NULL;
+     if (vs && !vs->vs) vs = NULL;
+     ID3DBlob* vsb = vs ? vs->vs : s_d3d.vp_vs_blob;
+     if (!vsb) return NULL;
+@@ -4530,48 +4640,10 @@
+     if (getenv("FP_FORCE") && (!getenv("FP_FORCE_FP") ||
+         (u32)strtoul(getenv("FP_FORCE_FP"), NULL, 16) == fp_addr))
+         fp_override_rgb(hlsl, sizeof(hlsl));
+-    /* Disk cache for the compiled PS bytecode. D3DCompile on the decompiled HLSL
+-     * costs ~1s per fragment program and stalls the frame; the battle compiles a
+-     * new FP on nearly every action. Final HLSL includes cube declarations,
+-     * export selection, alpha tests and any diagnostic replacements. */
+-    const u64 ps_hash = fp_source_hash(hlsl);
+-    u32 ps_disk_size = 0;
+-    const void* ps_disk = fp_cache_get(ps_hash, &ps_disk_size);
+-    ID3DBlob* pb = NULL; ID3DBlob* e = NULL;
+-    const void* ps_code; SIZE_T ps_len; HRESULT hr;
+-    if (ps_disk) {
+-        hr = D3DCreateBlob(ps_disk_size, &pb);
+-        if (FAILED(hr) || !pb) return NULL;
+-        memcpy(pb->lpVtbl->GetBufferPointer(pb), ps_disk, ps_disk_size);
+-        ps_code = pb->lpVtbl->GetBufferPointer(pb); ps_len = ps_disk_size;
+-    } else {
+-        const double compile_start = rsx_stall_mark();
+-        cellAudioHostStallBegin();
+-        hr = D3DCompile(hlsl, strlen(hlsl), "guest_fp", NULL, NULL,
+-                        "main", "ps_5_0", 0, 0, &pb, &e);
+-        cellAudioHostStallEnd();
+-        rsx_stall_end("fp-compile", compile_start, fp_addr);
+-        if (FAILED(hr) || !pb) {
+-            static int _e2=0; if (PS3_LOG_FIRST(_e2, 16))
+-                printf("[FP] PS compile FAIL (fp=0x%08X): %s\n", fp_addr,
+-                       e ? (const char*)e->lpVtbl->GetBufferPointer(e) : "?");
+-            if (e) e->lpVtbl->Release(e);
+-            return NULL;
+-        }
+-        if (e) e->lpVtbl->Release(e);
+-        ps_code = pb->lpVtbl->GetBufferPointer(pb);
+-        ps_len  = pb->lpVtbl->GetBufferSize(pb);
+-        fp_cache_put(ps_hash, ps_code, (u32)ps_len);
+-    }
+-
+     D3D12_INPUT_ELEMENT_DESC il[16];
+     u32 input_count = vp_compact_input_layout(input_mask, il);
+     D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = {0};
+     pd.pRootSignature = s_d3d.vp_root_sig;
+-    pd.VS.pShaderBytecode = vsb->lpVtbl->GetBufferPointer(vsb);
+-    pd.VS.BytecodeLength  = vsb->lpVtbl->GetBufferSize(vsb);
+-    pd.PS.pShaderBytecode = ps_code;
+-    pd.PS.BytecodeLength  = ps_len;
+     pd.InputLayout.pInputElementDescs = il; pd.InputLayout.NumElements = input_count;
+     pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+     pd.RasterizerState.DepthBias = depth_bias;
+@@ -4641,8 +4713,7 @@
+     pd.SampleDesc.Count = 1;
+ 
+     ID3D12PipelineState* pso = NULL;
+-    hr = create_graphics_pso(&pd, pso_hash, &pso);
+-    if (pb) pb->lpVtbl->Release(pb);
++    HRESULT hr = create_guest_pipeline(&pd, pso_hash, vs, vsb, hlsl, fp_addr, &pso);
+     if (FAILED(hr)) {
+         static int _e3=0; if (PS3_LOG_FIRST(_e3, 16)) printf("[FP] PSO FAIL (fp=0x%08X, 0x%08lX)\n", fp_addr, hr);
+         ID3D12InfoQueue* iq = NULL;
+@@ -13636,6 +13707,12 @@
+ void rsx_d3d12_backend_shutdown(void)
+ {
+     stop_present_worker();
++    if (s_guest_dxc_enabled > 0) {
++        fprintf(stderr, "[DXC] guest_pipelines=%u fxc_pipeline_retries=%u\n",
++                s_dxc_pipeline_count, s_dxc_fallback_count);
++        s_dxc_pipeline_count = s_dxc_fallback_count = 0;
++    }
++    s_guest_dxc_enabled = -1;
+     pso_library_shutdown();
+     shader_cache_shutdown(&s_fp_disk_cache);
+     shader_cache_shutdown(&s_vs_disk_cache);
+@@ -13673,10 +13750,7 @@
+     s_d3d.vp_fp_n = 0;
+ 
+     for (int i = 0; i < s_d3d.vp_vs_n; i++) {
+-        if (s_d3d.vp_vs[i].vs) {
+-            s_d3d.vp_vs[i].vs->lpVtbl->Release(s_d3d.vp_vs[i].vs);
+-            s_d3d.vp_vs[i].vs = NULL;
+-        }
++        release_guest_vs(&s_d3d.vp_vs[i]);
+     }
+     memset(s_d3d.vp_vs, 0, sizeof s_d3d.vp_vs);
+     s_d3d.vp_vs_n = 0;
+diff --git a/libs/video/rsx_d3d12_dxc.cpp b/libs/video/rsx_d3d12_dxc.cpp
+new file mode 100644
+--- /dev/null
++++ b/libs/video/rsx_d3d12_dxc.cpp
+@@ -0,0 +1,101 @@
++#define WIN32_LEAN_AND_MEAN
++#include <windows.h>
++#include <d3dcompiler.h>
++#include <cstdio>
++#include <cstring>
++#include <cwchar>
++
++#if __has_include(<dxcapi.h>)
++#include <dxcapi.h>
++#include <wrl/client.h>
++
++namespace {
++using Microsoft::WRL::ComPtr;
++
++// Keep the DLL alive for the compiler COM object's lifetime.
++ComPtr<IDxcCompiler3> compiler;
++}
++#endif
++
++extern "C" int rsx_d3d12_dxc_init(const wchar_t* path)
++{
++#if __has_include(<dxcapi.h>)
++    if (compiler)
++        return 1;
++    wchar_t adjacent[MAX_PATH];
++    if (!path || !*path) {
++        const DWORD n = GetModuleFileNameW(nullptr, adjacent, ARRAYSIZE(adjacent));
++        if (!n || n >= ARRAYSIZE(adjacent))
++            return 0;
++        wchar_t* filename = std::wcsrchr(adjacent, L'\\');
++        if (!filename || wcscpy_s(filename + 1, ARRAYSIZE(adjacent) - (filename + 1 - adjacent),
++                                 L"dxcompiler.dll"))
++            return 0;
++        if (GetFileAttributesW(adjacent) == INVALID_FILE_ATTRIBUTES)
++            return 0;
++        path = adjacent;
++    }
++    const HMODULE module = LoadLibraryExW(path, nullptr,
++        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
++    if (!module) {
++        std::fprintf(stderr, "[DXC] LoadLibraryExW failed (%lu); using FXC\n", GetLastError());
++        return 0;
++    }
++    const auto create = reinterpret_cast<DxcCreateInstanceProc>(
++        GetProcAddress(module, "DxcCreateInstance"));
++    const HRESULT hr = create ? create(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler)) : E_NOINTERFACE;
++    if (FAILED(hr)) {
++        FreeLibrary(module);
++        std::fprintf(stderr, "[DXC] initialization failed (0x%08lX); using FXC\n", hr);
++        return 0;
++    }
++    return 1;
++#else
++    (void)path;
++    std::fprintf(stderr, "[DXC] SDK headers unavailable; using FXC\n");
++    return 0;
++#endif
++}
++
++extern "C" HRESULT rsx_d3d12_dxc_compile(const char* source, size_t size, int vertex, ID3DBlob** blob)
++{
++    *blob = nullptr;
++#if __has_include(<dxcapi.h>)
++    if (!compiler)
++        return E_FAIL;
++    const wchar_t* target = vertex ? L"vs_6_0" : L"ps_6_0";
++    // Guest fragment code uses FXC's component-wise vector conditionals.
++    const wchar_t* args[] = {L"-E", L"main", L"-T", target, L"-O1", L"-HV", L"2018"};
++    const DxcBuffer buffer{source, size, DXC_CP_UTF8};
++    ComPtr<IDxcResult> result;
++    HRESULT hr = compiler->Compile(&buffer, args, ARRAYSIZE(args), nullptr, IID_PPV_ARGS(&result));
++    if (FAILED(hr))
++        return hr;
++    HRESULT status = E_FAIL;
++    hr = result->GetStatus(&status);
++    if (FAILED(hr))
++        return hr;
++    if (FAILED(status)) {
++        ComPtr<IDxcBlobUtf8> errors;
++        if (SUCCEEDED(result->GetOutput(DXC_OUT_ERRORS, IID_PPV_ARGS(&errors), nullptr)) &&
++            errors && errors->GetStringLength())
++            std::fprintf(stderr, "[DXC] %ls %s\n", target, errors->GetStringPointer());
++        return status;
++    }
++    ComPtr<IDxcBlob> object;
++    hr = result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&object), nullptr);
++    if (FAILED(hr))
++        return hr;
++    if (!object || !object->GetBufferSize())
++        return E_FAIL;
++    hr = D3DCreateBlob(object->GetBufferSize(), blob);
++    if (SUCCEEDED(hr))
++        std::memcpy((*blob)->GetBufferPointer(), object->GetBufferPointer(), object->GetBufferSize());
++    return hr;
++#else
++    (void)source;
++    (void)size;
++    (void)vertex;
++    return E_NOTIMPL;
++#endif
++}

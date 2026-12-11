@@ -381,6 +381,17 @@ if(WIN32)
 
     add_subdirectory(third_party/FidelityFX)
     target_link_libraries(${PROJECT_NAME} PRIVATE bakugan_fidelityfx)
+    find_path(BAKUGAN_DXC_REDIST_DIR NAMES dxcompiler.dll
+        HINTS "$ENV{WindowsSdkDir}/Redist/D3D/x64"
+              "$ENV{ProgramFiles\(x86\)}/Windows Kits/10/Redist/D3D/x64"
+        NO_DEFAULT_PATH)
+    if(BAKUGAN_DXC_REDIST_DIR AND EXISTS "${BAKUGAN_DXC_REDIST_DIR}/dxil.dll")
+        set(_dxc_dlls "${BAKUGAN_DXC_REDIST_DIR}/dxcompiler.dll" "${BAKUGAN_DXC_REDIST_DIR}/dxil.dll")
+        add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_dxc_dlls} "$<TARGET_FILE_DIR:${PROJECT_NAME}>"
+            VERBATIM)
+        install(FILES ${_dxc_dlls} DESTINATION bin)
+    endif()
     target_sources(${PROJECT_NAME} PRIVATE video_decoder.cpp movie_audio.cpp movie_video.cpp sail_video.cpp output_upscale.cpp)
     configure_file(output_upscale.hlsl "${CMAKE_CURRENT_BINARY_DIR}/shaders/present.hlsl" COPYONLY)
     target_link_libraries(${PROJECT_NAME} PRIVATE

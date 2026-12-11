@@ -2,6 +2,13 @@
 
 namespace bakugan {
 
+inline int effective_fps_cap(int configured, bool interpolating, bool realtime_cutscene)
+{
+    if (interpolating || (realtime_cutscene && (configured <= 0 || configured > 30)))
+        return 30;
+    return configured;
+}
+
 /* Subtract a small CPU wake margin when VSync is active so Present(1, 0) absorbs
  * the final sub-vblank wait instead of overshooting onto the next vblank
  * (e.g. 5 vblanks / 28.80 FPS instead of 4.8 vblanks / 30.00 FPS at 144 Hz).
