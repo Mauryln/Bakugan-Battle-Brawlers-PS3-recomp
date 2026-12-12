@@ -50,6 +50,9 @@ extern "C" void ps3_hle_register_ctx(uint32_t, const char*, void (*)(ppu_context
 extern "C" unsigned cellGcm_flip_request_count();
 extern "C" int rsx_d3d12_backend_video_active(void);
 extern "C" uint32_t rsx_d3d12_backend_render_scale(void);
+#if defined(_WIN32) && !BAKUGAN_REGION_IS_NTSCU
+extern "C" void rsx_d3d12_backend_set_shadow_gap_repair(uint32_t zeta, int (*active)(void));
+#endif
 extern "C" uint64_t ppu_guest_call(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t,
                                   uint64_t, uint64_t, uint64_t, uint64_t);
 extern "C" uint64_t ppu_guest_call_ct(uint32_t, uint32_t, uint64_t, uint64_t, uint64_t, uint64_t,
@@ -1749,6 +1752,11 @@ static void shadow_light_dir_scaled_pcf(ppu_context* ctx)
 extern "C" void ps3_load_prx_modules(void)
 {
     ppu_register_function(bakugan::port_va(0x0024433Cu), cutscene_task_update);
+#if defined(_WIN32) && !BAKUGAN_REGION_IS_NTSCU
+    rsx_d3d12_backend_set_shadow_gap_repair(0x0F100000u, []() -> int {
+        return bakugan::realtime_cutscene_active();
+    });
+#endif
     ppu_register_function(bakugan::port_va(0x002EFB10u), shadow_light_dir_scaled_pcf);
     if (getenv("BAKUGAN_VIDEO_TRACE"))
     {
