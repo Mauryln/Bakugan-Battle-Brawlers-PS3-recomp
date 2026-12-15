@@ -1,6 +1,6 @@
-# Bakugan: Battle Brawlers — Recompilación de PS3 para Windows y Linux
+# Bakugan: Battle Brawlers — Recompilación de PS3 para Windows, Linux, iPhone y iPad
 
-Recompilación estática del juego de PlayStation 3. Se ejecuta de forma nativa en **Windows x64** con Direct3D 12 y en **Linux** mediante el AppImage y Proton.
+Recompilación estática del juego de PlayStation 3. Se ejecuta de forma nativa en **Windows x64** con Direct3D 12, en **Linux** mediante el AppImage y Proton, y en **iPhone y iPad** (iOS/iPadOS 17+) con ARM64 y Metal.
 
 Usa una copia de tu propio disco de PS3. La v1.5.2.7 admite **PAL (`BLES00758`)** y **NTSC-U (`BLUS30356`)** en formato ISO o como carpeta `PS3_GAME` extraída.
 
