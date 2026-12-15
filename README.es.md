@@ -29,6 +29,9 @@ El juego es **completamente jugable de principio a fin**: modo historia, tutoria
 
 La misma recompilación de PS3 se ejecuta ahora de forma nativa en **iPhone y iPad** (ARM64 + Metal) mediante [Bakugan-Battle-Brawlers-iOS-recomp](https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp). La primera release de iOS es la **v1.0.18 (27)** y admite el disco europeo **BLES00758**.
 
+> [!NOTE]
+> **Para atención detallada, firma, instrucciones del ROMFS Builder, solución de problemas y código fuente, ve al subrepositorio dedicado de iOS: [Bakugan-Battle-Brawlers-iOS-recomp](https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp).**
+
 - **Descarga:** [`Bakugan-Battle-Brawlers-iOS-1.0.18.ipa`](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/download/v1.5.2.7/Bakugan-Battle-Brawlers-iOS-1.0.18.ipa) (también adjunto en la [release iOS v1.0.18](https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/releases/tag/v1.0.18)).
 - **Requisitos:** iOS o iPadOS 17 o posterior, tu propia copia legal del disco `BLES00758` y un perfil de firma que admita los [permisos necesarios](https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/blob/main/ios/native/Bakugan.entitlements) (direccionamiento virtual ampliado y memoria ampliada). El IPA no está firmado y no incluye datos del juego.
 - **Crea tu `romfs.img`:** Abre el [ROMFS Builder](https://mauryln.github.io/Bakugan-Battle-Brawlers-iOS-recomp/) en Chrome o Edge de escritorio, selecciona tu ISO o carpeta `PS3_GAME`, descarga `romfs.img` y cópialo en Archivos dentro de **En mi iPhone o iPad → Bakugan Battle Brawlers**.
