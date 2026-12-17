@@ -1,11 +1,11 @@
 # Building from Source (Windows x64)
 
-This guide covers reproducing the **v1.5.2.7** Windows x64 build of **Bakugan: Battle Brawlers** from your own legally dumped PS3 disc (`BLES00758` PAL / EU, or `BLUS30356` NTSC-U / US).
+This guide covers reproducing the **v1.5.2.9** Windows x64 build of **Bakugan: Battle Brawlers** from your own legally dumped PS3 disc (`BLES00758` PAL / EU, or `BLUS30356` NTSC-U / US).
 
 No copyrighted game binaries, disc images, encryption keys, or generated PPU/SPU lift sources are distributed in this repository.
 
 > [!NOTE]
-> **About v1.5.2 vs v1.5.2.7:** The upstream toolkit base (`a6d76c89`) and every PPU/SPU lift command below are identical between `v1.5.2`, `v1.5.2.5` and `v1.5.2.7`. The consolidated toolkit patch in this repository targets **`v1.5.2.5`** (native internal resolution presets and the HUD filter); the runtime changes of 1.5.2.7 are the numbered patches `0123` to `0126`, applied on top. Building from `main` (`v1.5.2.7`) is recommended.
+The toolkit base and lift commands remain unchanged since v1.5.2. For v1.5.2.9 use the consolidated v1.5.2.5 patch followed by 0123 through 0130 in order on a fresh toolkit checkout.
 
 ---
 
@@ -44,6 +44,11 @@ git -C ps3recomp-src apply --whitespace=nowarn ..\patches\0123-d3d12-cutscene-st
 git -C ps3recomp-src apply --whitespace=nowarn ..\patches\0124-d3d12-shadow-scale-and-bias-clamp.patch
 git -C ps3recomp-src apply --whitespace=nowarn ..\patches\0125-d3d12-hd-pack-hdp-budget-and-prompts.patch
 git -C ps3recomp-src apply --whitespace=nowarn ..\patches\0126-d3d12-shadow-samplers-targets-and-bias.patch
+# v1.5.2.9 runtime
+git -C ps3recomp-src apply --whitespace=nowarn ..\patches\0127-d3d12-dump-compiled-vertex-shader-by-id.patch
+git -C ps3recomp-src apply --whitespace=nowarn ..\patches\0128-d3d12-optional-dxc-guest-pairs.patch
+git -C ps3recomp-src apply --whitespace=nowarn ..\patches\0129-d3d12-repair-cutscene-shadow-gaps.patch
+git -C ps3recomp-src apply --whitespace=nowarn ..\patches\0130-d3d12-display-history.patch
 ```
 
 Install the toolkit's Python dependencies (recommended inside a virtual environment):

@@ -33,7 +33,7 @@ diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
              }
          }
          u32 slot;
-@@ -3734,6 +3745,22 @@
+@@ -3734,5 +3745,22 @@
      if (isfinite(st->polygon_offset_scale)) *slope = st->polygon_offset_scale;
  }
  
@@ -53,7 +53,7 @@ diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
 +    if (limit > 0.02f) limit = 0.02f;
 +    return slope_bias > 0.0f ? limit : -limit;
 +}
- 
++
  static int fp_apply_packed_depth(char* hlsl, size_t capacity, u32 units, u32 cube_mask)
  {
 @@ -4086,8 +4113,22 @@

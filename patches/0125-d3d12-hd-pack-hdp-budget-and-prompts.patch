@@ -47,7 +47,7 @@ diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
      int  loaded;
      int  failed;
      char path[MAX_PATH];
-@@ -5753,6 +5764,135 @@
+@@ -5753,5 +5764,135 @@
      return total;
  }
  
@@ -180,7 +180,7 @@ diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
 +    }
 +    return NULL;
 +}
- 
++
  static int hd_tex_file_fits(const char* path, long* size_out)
  {
 @@ -5772,7 +5912,7 @@
