@@ -2384,6 +2384,9 @@ int main() {
         CHECK(load(rc_loaded, rc_path.wstring(), &rc_err));
         CHECK(rc_loaded.toggle_steer_rolling);
         CHECK(rc_loaded.keymap_version == KEYMAP_VERSION);
+        CHECK(WritePrivateProfileStringW(L"Input", L"ToggleSteerRolling", nullptr, rc_path.c_str()));
+        CHECK(load(rc_loaded, rc_path.wstring(), &rc_err));
+        CHECK(!rc_loaded.toggle_steer_rolling);
         rc_loaded.toggle_steer_rolling = false;
         CHECK(save(rc_loaded, rc_path.wstring(), &rc_err));
         Config rc_off;

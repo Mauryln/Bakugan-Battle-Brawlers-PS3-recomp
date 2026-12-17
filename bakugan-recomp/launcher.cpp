@@ -178,32 +178,17 @@ const wchar_t *languages_eu[] = {L"auto", L"es", L"en", L"fr", L"de", L"it", L"n
 const wchar_t *languages_us[] = {L"auto", L"en", L"fr"};
 const wchar_t *ui_languages[] = {L"auto", L"es", L"en"};
 
-/* BLUS30356 only ships English and French voice/menu data, so the launcher
- * must not offer the other PAL languages for that install. The installer
- * writes region.ini; when it is missing (older install, RecompLauncher) the
- * installed PARAM.SFO is the fallback. */
+bool region_is_us(const std::wstring &game_dir);
+
 bool region_is_ntscu() {
-    static int cached = -1;
-    if (cached >= 0) return cached != 0;
-    cached = 0;
-    std::error_code ec;
-    std::ifstream ini(std::filesystem::path(directory) / L"region.ini");
-    std::string line;
-    while (std::getline(ini, line)) {
-        if (line.rfind("region=", 0) == 0) {
-            if (line.find("us") != std::string::npos) cached = 1;
-            break;
-        }
-    }
-    if (!cached) {
-        std::ifstream sfo(std::filesystem::path(directory) / L"game/PS3_GAME/PARAM.SFO", std::ios::binary);
-        if (sfo) {
-            std::string data((std::istreambuf_iterator<char>(sfo)), std::istreambuf_iterator<char>());
-            if (data.find("BLUS30356") != std::string::npos) cached = 1;
-        }
-    }
-    (void)ec;
-    return cached != 0;
+    // Store keeps the disc outside the payload. Match the executable chosen at launch.
+    static const bool us = [] {
+        wchar_t root[32768];
+        const DWORD length = GetEnvironmentVariableW(L"PS3_VFS_ROOT", root, 32768);
+        return region_is_us(length && length < 32768 ? std::wstring(root)
+                                                      : (std::filesystem::path(directory) / L"game").wstring());
+    }();
+    return us;
 }
 
 const wchar_t *const *active_languages(size_t &count) {
@@ -272,7 +257,6 @@ void update_ds_music_status();
 void update_save_editor_status();
 void set_active_tab(LauncherTab tab);
 void finish_capture(Binding binding, bool cancelled);
-bool region_is_us(const std::wstring &game_dir);
 std::filesystem::path game_executable(bool us);
 
 HWND add(const wchar_t *cls, const wchar_t *text, int id, int x, int y, int w, int h, DWORD style = 0) {
@@ -473,7 +457,7 @@ void read_controls() {
     read_slider(ID_SIXAXIS_SMOOTH, config.sixaxis_smoothing);
     read_slider(ID_SENSITIVITY, config.mouse_sensitivity);
     config.pc_controls = checked(ID_PC_CONTROLS);
-    config.toggle_steer_rolling = checked(ID_TOGGLE_STEER);
+    config.toggle_steer_rolling = selected(ID_TOGGLE_STEER) == 1;
     config.hd_textures = checked(ID_HD_TEX);
     config.ds_music = checked(ID_DS_MUSIC);
     read_device();
@@ -514,7 +498,7 @@ void fill_controls() {
     sync_sixaxis_sliders();
     SendMessageW(GetDlgItem(window, ID_SENSITIVITY), TBM_SETPOS, TRUE, (int)std::lround(config.mouse_sensitivity * 100.f));
     check(ID_PC_CONTROLS, config.pc_controls);
-    check(ID_TOGGLE_STEER, config.toggle_steer_rolling);
+    choose(ID_TOGGLE_STEER, config.toggle_steer_rolling ? 1 : 0);
     check(ID_HD_TEX, config.hd_textures);
     check(ID_DS_MUSIC, config.ds_music);
     update_hd_button();
@@ -1994,40 +1978,39 @@ void create_controls() {
     add(L"STATIC", S(L"30 FPS nativos; FSR 3.1 interpola en combates compatibles.",
                      L"30 native FPS; FSR 3.1 interpolates in compatible battles."),
         0, 32, 339, 268, 40);
-    add(L"BUTTON", S(L"Texturas HD", L"HD textures"), ID_HD_TEX, 32, 383, 150, 24,
+    label(S(L"Idioma del juego", L"Game language"), 32, 388, 131);
+    if (region_is_ntscu())
+        combo(ID_LANG, 168, 384, 132,
+              {S(L"Automático", L"Automatic"), L"English", L"Français"});
+    else
+        combo(ID_LANG, 168, 384, 132,
+              {S(L"Automático", L"Automatic"), L"Español", L"English",
+               L"Français", L"Deutsch", L"Italiano", L"Nederlands", L"Svenska"});
+    add(L"BUTTON", S(L"Texturas HD", L"HD textures"), ID_HD_TEX, 32, 427, 150, 24,
         BS_AUTOCHECKBOX | WS_TABSTOP);
-    add(L"BUTTON", S(L"Instalar", L"Install"), ID_HD_INSTALL, 188, 381, 112, 26, WS_TABSTOP);
+    add(L"BUTTON", S(L"Instalar", L"Install"), ID_HD_INSTALL, 188, 425, 112, 26, WS_TABSTOP);
 
-    label(S(L"Filtro anisotrópico", L"Anisotropic filter"), 32, 429, 131);
-    combo(ID_ANISO, 168, 425, 132, {L"1×", L"2×", L"4×", L"8×", L"16×"});
-    label(S(L"Antialiasing", L"Antialiasing"), 32, 469, 131);
-    combo(ID_AA_MODE, 168, 465, 132, {L"SMAA", S(L"Desactivado", L"Off")});
-    label(S(L"Sesgo LOD", L"LOD bias"), 32, 509, 131);
-    combo(ID_LOD_BIAS, 168, 505, 132, {L"0", L"-0.25", L"-0.5", L"-1"});
-    label(S(L"Color", L"Colour"), 32, 549, 131);
-    combo(ID_GRADE, 168, 545, 132, {S(L"Original", L"Original"), S(L"Vivo", L"Vivid"), L"Anime"});
+    label(S(L"Filtro anisotrópico", L"Anisotropic filter"), 32, 469, 131);
+    combo(ID_ANISO, 168, 465, 132, {L"1×", L"2×", L"4×", L"8×", L"16×"});
+    label(S(L"Antialiasing", L"Antialiasing"), 32, 509, 131);
+    combo(ID_AA_MODE, 168, 505, 132, {L"SMAA", S(L"Desactivado", L"Off")});
+    label(S(L"Sesgo LOD", L"LOD bias"), 32, 549, 131);
+    combo(ID_LOD_BIAS, 168, 545, 132, {L"0", L"-0.25", L"-0.5", L"-1"});
+    label(S(L"Color", L"Colour"), 32, 589, 131);
+    combo(ID_GRADE, 168, 585, 132, {S(L"Original", L"Original"), S(L"Vivo", L"Vivid"), L"Anime"});
 
     add(L"STATIC", L"", ID_UPDATE_INFO, 32, 620, 268, 54);
     add(L"BUTTON", S(L"Descargar actualización", L"Download update"), ID_UPDATE_OPEN, 32, 682, 268, 36, WS_TABSTOP);
 
     label(S(L"Controles", L"Controls"), 348, 136, 136);
-    add(L"BUTTON",
-        S(L"Cambiar a presionar una vez para controlar el Bakugan",
-          L"Press once to steer Bakugan (toggle R2)"),
-        ID_TOGGLE_STEER, 490, 132, 478, 30, BS_AUTOCHECKBOX | WS_TABSTOP);
-    label(S(L"Idioma del juego", L"Game language"), 348, 173, 112);
-    if (region_is_ntscu())
-        combo(ID_LANG, 465, 169, 163,
-              {S(L"Automático", L"Automatic"), L"English", L"Français"});
-    else
-        combo(ID_LANG, 465, 169, 163,
-              {S(L"Automático", L"Automatic"), L"Español", L"English",
-               L"Français", L"Deutsch", L"Italiano", L"Nederlands", L"Svenska"});
+    label(S(L"Alternar R2", L"Toggle R2"), 348, 173, 112);
+    combo(ID_TOGGLE_STEER, 465, 169, 163,
+          {S(L"Apagado", L"Off"), S(L"Encendido", L"On")});
     label(S(L"Mando", L"Controller"), 646, 173, 103);
     combo(ID_DEVICE, 751, 169, 217, {S(L"Buscando mandos…", L"Searching for controllers…")});
     label(S(L"Perfil Sixaxis", L"Sixaxis profile"), 348, 213, 112);
     combo(ID_SIXAXIS_PROFILE, 465, 209, 163,
-          {S(L"Suave / Preciso", L"Smooth / Precise"), S(L"Estándar (por defecto)", L"Standard (default)"),
+          {S(L"Suave / Preciso", L"Smooth / Precise"), S(L"Estándar", L"Standard"),
            S(L"Rápido", L"Fast"), S(L"Personalizado", L"Custom")});
     label(S(L"Modo Sixaxis", L"Sixaxis mode"), 646, 213, 103);
     combo(ID_MOTION_MODE, 751, 209, 217,
@@ -2037,7 +2020,7 @@ void create_controls() {
     combo(ID_BUTTON_PROMPTS, 465, 249, 163,
           {S(L"Automático", L"Auto"), L"PlayStation", L"Xbox", L"Nintendo",
            prompt_style_display_name(ButtonPromptStyle::KeyboardMouse)});
-    label(S(L"Mapeo a editar", L"Mapping to edit"), 646, 253, 103);
+    label(S(L"Editar mapeo", L"Edit mapping"), 646, 253, 103);
     combo(ID_MAP_MODE, 751, 249, 217, {});
 
     label(S(L"Sensibilidad Sixaxis", L"Sixaxis sensitivity"), 348, 291, 143);
@@ -2251,8 +2234,8 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             sync_mapping_modes();
             last_prompt_style = active_prompt_style();
             update_prompt_style_label();
-        } else if (id == ID_TOGGLE_STEER && HIWORD(wp) == BN_CLICKED) {
-            config.toggle_steer_rolling = checked(ID_TOGGLE_STEER);
+        } else if (id == ID_TOGGLE_STEER && HIWORD(wp) == CBN_SELCHANGE) {
+            config.toggle_steer_rolling = selected(ID_TOGGLE_STEER) == 1;
             if (config.toggle_steer_rolling)
                 message(S(L"Control al rodar: pulsa R2 una vez para dirigir y otra para soltar.",
                           L"Rolling steer: press R2 once to steer and again to release."));
@@ -2560,13 +2543,15 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
     directory = std::filesystem::path(std::wstring_view(module, module_length)).parent_path().wstring();
     int argc = 0;
     LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    bool play_mode = false;
+    bool play_mode = false, show_launcher = false;
     std::wstring data_arg, game_arg;
     if (argv) {
         for (int i = 1; i < argc; ++i) {
             const std::wstring arg = argv[i];
             if (arg == L"--play")
                 play_mode = true;
+            else if (arg == L"--launcher")
+                show_launcher = true;
             else if (arg == L"--data" && i + 1 < argc)
                 data_arg = argv[++i];
             else if (arg.rfind(L"--data=", 0) == 0)
@@ -2584,7 +2569,10 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
     path = player::config_path();
     std::wstring error;
     player::load(config, path, &error);
-    if (play_mode) {
+    // Store appends the optional launcher choice to the usual --play arguments.
+    if (show_launcher && !game_arg.empty())
+        SetEnvironmentVariableW(L"PS3_VFS_ROOT", game_arg.c_str());
+    if (play_mode && !show_launcher) {
         const int code = play_headless(argc, argv, game_arg);
         LocalFree(argv);
         return code;

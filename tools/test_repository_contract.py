@@ -1,5 +1,6 @@
 """Check public documentation links and launch scripts without proprietary inputs."""
 from pathlib import Path
+import json
 import re
 from urllib.parse import unquote, urlsplit
 
@@ -28,9 +29,29 @@ def main():
     for name in ("BakuganBrawlers.cmd", "tools/play.ps1", "tools/run.ps1"):
         if not (root / name).is_file():
             failures.append(f"Missing entry point: {name}")
+    manifest = json.loads((root / "recomplauncher.json").read_text(encoding="utf-8"))
+    settings = {item["id"]: item for item in manifest["settings"]}
+    initial = manifest["config"][0]["new"]
+    for item in settings.values():
+        for key, value in item.get("defaults", {}).items():
+            if initial.get(key) != value:
+                failures.append(f"{item['id']}: inconsistent initial value for {key}")
+    key = "Input/ToggleSteerRolling"
+    steer = settings.get("toggle_steer_rolling", {})
+    if (steer.get("defaults") != {key: "0"} or
+            [c["set"] for c in steer.get("choices", [])] != [{key: "0"}, {key: "1"}]):
+        failures.append("Store must default to holding R2 and offer toggle steering")
+    for legacy in ("Input/MouseLook", "Input/MouseLeftCross"):
+        if legacy in json.dumps(manifest["settings"]):
+            failures.append(f"Legacy control exposed in Store: {legacy}")
+    if not any(c.get("args") == ["--launcher"] for c in settings.get("native_launcher", {}).get("choices", [])):
+        failures.append("Missing launcher access for controller mapping")
+    for option in manifest["prepare"]["options"]:
+        if option["id"] in ("ds_music", "save_editor") and option.get("os") != ["windows"]:
+            failures.append(f"AppRun cannot install {option['id']}")
     if failures:
         raise SystemExit("\n".join(failures))
-    print("PASS: maintained documentation links and game entry points")
+    print("PASS: maintained documentation links, game entry points and Store defaults")
 
 
 if __name__ == "__main__":

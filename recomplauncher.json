@@ -43,6 +43,7 @@
       },
       {
         "id": "ds_music",
+        "os": ["windows"],
         "label": "Nintendo DS soundtrack mod (~265 MB, optional)",
         "note": "Nintendo DS soundtrack loops (including full menu loop, Issue #12). Downloaded once; can be switched between DS and PS3 in Settings.",
         "default": false,
@@ -50,6 +51,18 @@
           "--ds-music=https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/ds-music-1.0/bakugan-ds-music-1.0.zip",
           "--ds-music-sha256=1d6458e490c1a5602d7493ffd229afb40a21868a20bdb5c16a389ecd494eb126",
           "--ds-music-dir={data}/mods/ds_music"
+        ]
+      },
+      {
+        "id": "save_editor",
+        "os": ["windows"],
+        "label": "Save Editor 1.1 (optional)",
+        "note": "Open the editor from the Mods tab of the native launcher.",
+        "default": false,
+        "args": [
+          "--save-editor=https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/save-editor-1.1/bakugan-save-editor-1.1.zip",
+          "--save-editor-sha256=2f9c502238beb999b5683a2db61b2409541690f94f06de48a6abc674dee50752",
+          "--save-editor-dir={data}/mods/save_editor"
         ]
       }
     ]
@@ -83,12 +96,14 @@
         "Audio/DsMusic": "0",
         "Keyboard/keymap_version": "3",
         "Input/PcControls": "0",
+        "Input/ToggleSteerRolling": "0",
         "Input/Motion": "0",
         "Input/SixaxisProfile": "1",
         "Input/Deadzone": "0.15",
         "Input/MouseSensitivity": "0.5",
         "Input/GyroSensitivity": "1",
         "Input/GyroDeadzone": "0.05",
+        "Input/SixaxisCurve": "0.50",
         "Input/SixaxisSmoothing": "0.45",
         "Input/button_prompts": "auto"
       }
@@ -273,6 +288,17 @@
       "defaults": { "Player/LauncherLanguage": "auto" }
     },
     {
+      "id": "toggle_steer_rolling",
+      "label": "Press once to steer Bakugan (toggle R2)",
+      "group": "Controls",
+      "help": "While rolling, press R2/RT once to steer and again to release. Off keeps the original hold behavior.",
+      "choices": [
+        { "label": "Off", "set": { "Input/ToggleSteerRolling": "0" } },
+        { "label": "On", "set": { "Input/ToggleSteerRolling": "1" } }
+      ],
+      "defaults": { "Input/ToggleSteerRolling": "0" }
+    },
+    {
       "id": "pc_controls",
       "label": "Use keyboard and mouse as a controller",
       "group": "Controls",
@@ -349,7 +375,7 @@
       "group": "Controls",
       "help": "Steering response from the controller's motion sensors. Used by the Custom profile.",
       "when": { "Input/SixaxisProfile": "3" },
-      "slider": { "key": "Input/GyroSensitivity", "min": 0.1, "max": 5, "step": 0.05, "format": "%.2f" },
+      "slider": { "key": "Input/GyroSensitivity", "min": 0.1, "max": 5, "step": 0.01, "format": "%.2f" },
       "defaults": { "Input/GyroSensitivity": "1" }
     },
     {
@@ -367,7 +393,7 @@
       "group": "Controls",
       "help": "Higher values damp motion jitter but add a little latency. Used by the Custom profile.",
       "when": { "Input/SixaxisProfile": "3" },
-      "slider": { "key": "Input/SixaxisSmoothing", "min": 0, "max": 1, "step": 0.05, "format": "%.2f" },
+      "slider": { "key": "Input/SixaxisSmoothing", "min": 0, "max": 1, "step": 0.01, "format": "%.2f" },
       "defaults": { "Input/SixaxisSmoothing": "0.45" }
     },
     {
@@ -375,32 +401,19 @@
       "label": "Mouse sensitivity",
       "group": "Controls",
       "help": "Pointer and virtual-stick speed when keyboard and mouse control a player.",
-      "slider": { "key": "Input/MouseSensitivity", "min": 0.05, "max": 2, "step": 0.05, "format": "%.2f" },
+      "slider": { "key": "Input/MouseSensitivity", "min": 0.05, "max": 2, "step": 0.01, "format": "%.2f" },
       "defaults": { "Input/MouseSensitivity": "0.5" }
     },
     {
-      "id": "mouse_look",
-      "label": "Mouse Sixaxis steering",
-      "group": "Controls",
-      "advanced": true,
-      "help": "Hold right mouse button to steer Sixaxis motion with the mouse.",
+      "id": "native_launcher",
+      "label": "Open launcher before playing",
+      "group": "General",
+      "in": "args",
+      "help": "Select a connected controller, edit or reset keyboard and gamepad mappings, or manage mods for this profile.",
       "choices": [
-        { "label": "On", "set": { "Input/MouseLook": "1" } },
-        { "label": "Off", "set": { "Input/MouseLook": "0" } }
-      ],
-      "defaults": { "Input/MouseLook": "1" }
-    },
-    {
-      "id": "mouse_left_cross",
-      "label": "Left click acts as Cross",
-      "group": "Controls",
-      "advanced": true,
-      "help": "Maps the left mouse button to the Cross (confirm/action) button.",
-      "choices": [
-        { "label": "On", "set": { "Input/MouseLeftCross": "1" } },
-        { "label": "Off", "set": { "Input/MouseLeftCross": "0" } }
-      ],
-      "defaults": { "Input/MouseLeftCross": "1" }
+        { "label": "Off", "args": [] },
+        { "label": "On", "args": ["--launcher"] }
+      ]
     }
   ],
   "actions": [
@@ -433,6 +446,12 @@
       "label": "Nintendo DS soundtrack",
       "help": "Removes the optional Nintendo DS soundtrack mod. The game keeps the original PS3 soundtrack until you run Set Up again.",
       "clear": "mods/ds_music"
+    },
+    {
+      "id": "save_editor_clear",
+      "label": "Save Editor",
+      "help": "Remove the optional editor without deleting saved games.",
+      "clear": "mods/save_editor"
     }
   ]
 }
