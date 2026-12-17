@@ -12,6 +12,9 @@
 #include <string>
 #include "rsx_d3d12_backend.h"
 #include "output_upscale.h"
+#include "arena_effects.h"
+
+extern "C" unsigned cellGcm_flip_request_count();
 
 using Microsoft::WRL::ComPtr;
 namespace {
@@ -25,6 +28,8 @@ struct output_state {
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12RootSignature> root;
     ComPtr<ID3D12PipelineState> smaa_edge, smaa_weight, smaa_blend, copy;
+    ComPtr<ID3D12PipelineState> arena;
+    u32 arena_id{}, arena_start{}, last_flip{};
     ComPtr<ID3D12DescriptorHeap> srv_heap, rtv_heap;
     ComPtr<ID3D12Resource> smaa_edges, smaa_weights;
     ID3D12Resource* inputs[OUTPUT_FRAMES * 3]{};
@@ -191,6 +196,14 @@ int initialize(void*, void* device, void*, u32 input_width, u32 input_height,
         if (failed(output.device->CreateGraphicsPipelineState(&pipeline, IID_PPV_ARGS(&output.copy)), "copy pipeline"))
             return -1;
     }
+    if (bakugan::arena::enabled()) {
+        ComPtr<ID3DBlob> effects;
+        if (compile(path, output.aa_enabled ? "arena_smaa_main" : "arena_main", "ps_5_0", effects)) {
+            pipeline.PS = {effects->GetBufferPointer(), effects->GetBufferSize()};
+            failed(output.device->CreateGraphicsPipelineState(&pipeline, IID_PPV_ARGS(&output.arena)),
+                   "arena effects");
+        }
+    }
     D3D12_DESCRIPTOR_HEAP_DESC heap{};
     heap.NumDescriptors = SCENE_AA_DESCRIPTOR_BASE + OUTPUT_FRAMES;
     heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
@@ -264,7 +277,18 @@ int record_output(void* command_list, void* input, void* destination, u32 frame,
 }
 /* 3D-only SMAA: anti-aliases the pre-HUD battle scene before 2D UI/text draws. */
 int record_scene_aa(void*, void* command_list, void* input, void* destination, u32 frame) {
-    if (!output.aa_enabled || frame >= OUTPUT_FRAMES) return 0;
+    if (frame >= OUTPUT_FRAMES) return 0;
+    const u32 flip = cellGcm_flip_request_count();
+    const u32 arena = output.arena ? bakugan::arena::active_field(flip) : 0;
+    if (arena != output.arena_id || flip - output.last_flip > 6) {
+        output.arena_start = flip;
+        output.arena_id = arena;
+        if (arena) std::fprintf(stderr, "[arena] scene effect=%02u flip=%u\n", arena, flip);
+    }
+    output.last_flip = flip;
+    if (!output.aa_enabled && !arena) return 0;
+    output.constants[13] = arena;
+    output.constants[14] = flip - output.arena_start;
     const u32 descriptor = SCENE_AA_DESCRIPTOR_BASE + frame;
     const u32 cache_slot = OUTPUT_FRAMES * 2 + frame;
     auto* list = static_cast<ID3D12GraphicsCommandList*>(command_list);
@@ -293,6 +317,15 @@ int record_scene_aa(void*, void* command_list, void* input, void* destination, u
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     set_viewport(list, {0, 0, output.input_width, output.input_height});
 
+    if (!output.aa_enabled) {
+        const auto rtv = cpu_handle(output.rtv_heap.Get(), output.rtv_step, descriptor);
+        list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+        list->SetPipelineState(output.arena.Get());
+        list->SetGraphicsRootDescriptorTable(0, gpu_handle(descriptor));
+        list->DrawInstanced(3, 1, 0, 0);
+        transition(list, source, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+        return 0;
+    }
     transition(list, output.smaa_edges.Get(), output.smaa_edges_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
     auto rtv = cpu_handle(output.rtv_heap.Get(), output.rtv_step, SMAA_EDGES_DESCRIPTOR);
     list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
@@ -313,7 +346,7 @@ int record_scene_aa(void*, void* command_list, void* input, void* destination, u
 
     rtv = cpu_handle(output.rtv_heap.Get(), output.rtv_step, descriptor);
     list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
-    list->SetPipelineState(output.smaa_blend.Get());
+    list->SetPipelineState(arena ? output.arena.Get() : output.smaa_blend.Get());
     list->SetGraphicsRootDescriptorTable(0, gpu_handle(descriptor));
     list->SetGraphicsRootDescriptorTable(1, gpu_handle(SMAA_WEIGHTS_DESCRIPTOR));
     list->DrawInstanced(3, 1, 0, 0);
@@ -401,7 +434,7 @@ int bakugan_output_configure(unsigned render_height) {
     std::memcpy(&output.constants[11], &grade_on, sizeof grade_on);
     const rsx_d3d12_output_pass pass{
         window.width, window.height, nullptr, initialize, record, shutdown, record_hudless, resize,
-        output.aa_enabled ? record_scene_aa : nullptr
+        output.aa_enabled || bakugan::arena::enabled() ? record_scene_aa : nullptr
     };
     return rsx_d3d12_backend_set_output_pass(&pass);
 }

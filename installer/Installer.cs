@@ -73,22 +73,40 @@ namespace BakuganInstaller
             // passes --hd-textures-dir with no game source and no {data} profile.
             // RecompLauncher always passes --data, even on keeps_copy updates
             // that omit --game, so its pack stays part of the normal setup.
-            bool packOnly = !string.IsNullOrEmpty(o.HdTexturesDir) &&
-                            string.IsNullOrEmpty(o.Iso) && string.IsNullOrEmpty(o.Eboot) &&
-                            string.IsNullOrEmpty(o.Data) &&
-                            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("RECOMPLAUNCHER_DATA"));
-            bool hdOnly = packOnly;
+            bool hdPackOnly = !string.IsNullOrEmpty(o.HdTexturesDir) &&
+                              string.IsNullOrEmpty(o.Iso) && string.IsNullOrEmpty(o.Eboot) &&
+                              string.IsNullOrEmpty(o.Data) &&
+                              string.IsNullOrEmpty(Environment.GetEnvironmentVariable("RECOMPLAUNCHER_DATA"));
+            bool dsPackOnly = !string.IsNullOrEmpty(o.DsMusicDir) &&
+                              string.IsNullOrEmpty(o.Iso) && string.IsNullOrEmpty(o.Eboot) &&
+                              string.IsNullOrEmpty(o.Data) &&
+                              string.IsNullOrEmpty(Environment.GetEnvironmentVariable("RECOMPLAUNCHER_DATA"));
+            bool saveEditorOnly = !string.IsNullOrEmpty(o.SaveEditorDir) &&
+                                  string.IsNullOrEmpty(o.Iso) && string.IsNullOrEmpty(o.Eboot) &&
+                                  string.IsNullOrEmpty(o.Data) &&
+                                  string.IsNullOrEmpty(Environment.GetEnvironmentVariable("RECOMPLAUNCHER_DATA"));
+            bool packOnly = hdPackOnly || dsPackOnly || saveEditorOnly;
             string dataDir = Installer.NormalizeSourcePath(o.Data);
             if (string.IsNullOrEmpty(dataDir))
                 dataDir = Installer.NormalizeSourcePath(Environment.GetEnvironmentVariable("RECOMPLAUNCHER_DATA"));
-            if (string.IsNullOrEmpty(dataDir) && !hdOnly)
+            if (string.IsNullOrEmpty(dataDir) && !packOnly)
             {
                 Console.Error.WriteLine("Missing --data or RECOMPLAUNCHER_DATA directory.");
                 return 1;
             }
-            if (hdOnly && string.IsNullOrEmpty(o.HdTexturesUrl))
+            if (hdPackOnly && string.IsNullOrEmpty(o.HdTexturesUrl))
             {
                 Console.Error.WriteLine("Missing --hd-textures URL.");
+                return 1;
+            }
+            if (dsPackOnly && string.IsNullOrEmpty(o.DsMusicUrl))
+            {
+                Console.Error.WriteLine("Missing --ds-music URL.");
+                return 1;
+            }
+            if (saveEditorOnly && string.IsNullOrEmpty(o.SaveEditorUrl))
+            {
+                Console.Error.WriteLine("Missing --save-editor URL.");
                 return 1;
             }
 
@@ -111,22 +129,26 @@ namespace BakuganInstaller
                     Console.Out.Flush();
                 };
 
-                if (!hdOnly)
+                if (!packOnly)
                     Installer.PrepareGameData(o.Iso, dataDir, o.Eboot, log, emitProgress);
                 if (!string.IsNullOrEmpty(o.HdTexturesUrl))
                 {
                     // The pack is optional: a failed download must not fail the
                     // setup step or lose the prepared game data.
-                    if (hdOnly)
+                    if (hdPackOnly)
                     {
-                        InstallHdTextures(o, o.HdTexturesDir, emitProgress, log);
+                        InstallOptionalPack("HD texture pack", o.HdTexturesUrl, o.HdTexturesSha256,
+                                            "hd_textures/", "hd_textures.zip.part",
+                                            o.HdTexturesDir, emitProgress, log);
                     }
                     else
                     {
                         try
                         {
-                            InstallHdTextures(o, Path.Combine(dataDir, "mods", "hd_textures"),
-                                              emitProgress, log);
+                            InstallOptionalPack("HD texture pack", o.HdTexturesUrl, o.HdTexturesSha256,
+                                                "hd_textures/", "hd_textures.zip.part",
+                                                Path.Combine(dataDir, "mods", "hd_textures"),
+                                                emitProgress, log);
                         }
                         catch (Exception packError)
                         {
@@ -135,7 +157,55 @@ namespace BakuganInstaller
                         }
                     }
                 }
-                if (!hdOnly)
+                if (!string.IsNullOrEmpty(o.DsMusicUrl))
+                {
+                    if (dsPackOnly)
+                    {
+                        InstallOptionalPack("DS soundtrack pack", o.DsMusicUrl, o.DsMusicSha256,
+                                            "ds_music/", "ds_music.zip.part",
+                                            o.DsMusicDir, emitProgress, log);
+                    }
+                    else
+                    {
+                        try
+                        {
+                            InstallOptionalPack("DS soundtrack pack", o.DsMusicUrl, o.DsMusicSha256,
+                                                "ds_music/", "ds_music.zip.part",
+                                                Path.Combine(dataDir, "mods", "ds_music"),
+                                                emitProgress, log);
+                        }
+                        catch (Exception packError)
+                        {
+                            log.AppendLine("WARNING: DS soundtrack pack skipped: " + packError.Message);
+                            emitProgress(0.99, "DS soundtrack pack skipped (run Set Up to retry)");
+                        }
+                    }
+                }
+                if (!string.IsNullOrEmpty(o.SaveEditorUrl))
+                {
+                    if (saveEditorOnly)
+                    {
+                        InstallOptionalPack("Save editor", o.SaveEditorUrl, o.SaveEditorSha256,
+                                            null, "save_editor.zip.part",
+                                            o.SaveEditorDir, emitProgress, log);
+                    }
+                    else
+                    {
+                        try
+                        {
+                            InstallOptionalPack("Save editor", o.SaveEditorUrl, o.SaveEditorSha256,
+                                                null, "save_editor.zip.part",
+                                                Path.Combine(dataDir, "mods", "save_editor"),
+                                                emitProgress, log);
+                        }
+                        catch (Exception packError)
+                        {
+                            log.AppendLine("WARNING: Save editor skipped: " + packError.Message);
+                            emitProgress(0.99, "Save editor skipped (run Set Up to retry)");
+                        }
+                    }
+                }
+                if (!packOnly)
                     TryWritePrepareLog(dataDir, log);
                 return 0;
             }
@@ -160,30 +230,31 @@ namespace BakuganInstaller
             catch { }
         }
 
-        /* Optional HD texture pack: downloaded once into the chosen folder.
-         * RecompLauncher passes {data}/hd_textures; the portable launcher passes
-         * its own assets/hd_textures. Nothing is written to the install tree. */
-        private static void InstallHdTextures(Options o, string target,
-                                              Action<double, string> progress, StringBuilder log)
+        /* Optional mod packs (HD textures, DS soundtrack): downloaded once into the chosen folder.
+         * RecompLauncher passes {data}/mods/<pack>; the portable launcher passes its profile mods folder.
+         * Nothing is written to the install tree. */
+        private static void InstallOptionalPack(string packLabel, string url, string expectedSha256,
+                                                string zipPrefix, string tmpName, string target,
+                                                Action<double, string> progress, StringBuilder log)
         {
             target = Path.GetFullPath(target);
             string parent = Path.GetDirectoryName(target);
             Directory.CreateDirectory(parent);
             string marker = Path.Combine(target, ".installed");
-            if (File.Exists(marker) && !string.IsNullOrEmpty(o.HdTexturesSha256) &&
-                string.Equals(File.ReadAllText(marker).Trim(), o.HdTexturesSha256,
+            if (File.Exists(marker) && !string.IsNullOrEmpty(expectedSha256) &&
+                string.Equals(File.ReadAllText(marker).Trim(), expectedSha256,
                               StringComparison.OrdinalIgnoreCase))
             {
-                progress(0.97, "HD texture pack already installed");
-                log.AppendLine("HD texture pack already installed: " + target);
+                progress(0.97, packLabel + " already installed");
+                log.AppendLine(packLabel + " already installed: " + target);
                 return;
             }
 
-            string tmp = Path.Combine(parent, "hd_textures.zip.part");
+            string tmp = Path.Combine(parent, tmpName);
             try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
 
-            progress(0.70, "Downloading HD texture pack");
-            var request = System.Net.WebRequest.Create(o.HdTexturesUrl);
+            progress(0.70, "Downloading " + packLabel);
+            var request = System.Net.WebRequest.Create(url);
             var http = request as System.Net.HttpWebRequest;
             if (http != null)
             {
@@ -205,20 +276,20 @@ namespace BakuganInstaller
                     done += read;
                     if (total > 0)
                         progress(0.70 + 0.20 * ((double)done / (double)total),
-                                 "Downloading HD texture pack");
+                                 "Downloading " + packLabel);
                 }
             }
 
             string actual = Sha256File(tmp);
-            if (!string.IsNullOrEmpty(o.HdTexturesSha256) &&
-                !string.Equals(actual, o.HdTexturesSha256, StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrEmpty(expectedSha256) &&
+                !string.Equals(actual, expectedSha256, StringComparison.OrdinalIgnoreCase))
             {
                 File.Delete(tmp);
                 throw new InvalidOperationException(
-                    "HD texture pack download is corrupted (SHA-256 mismatch). Check the connection and run Set Up again.");
+                    packLabel + " download is corrupted (SHA-256 mismatch). Check the connection and run Set Up again.");
             }
 
-            progress(0.92, "Installing HD texture pack");
+            progress(0.92, "Installing " + packLabel);
             if (Directory.Exists(target)) Directory.Delete(target, true);
             Directory.CreateDirectory(target);
             string root = target + Path.DirectorySeparatorChar;
@@ -228,14 +299,20 @@ namespace BakuganInstaller
                 {
                     if (string.IsNullOrEmpty(entry.Name)) continue;   /* folder */
                     string name = entry.FullName.Replace('\\', '/');
-                    if (name.StartsWith("hd_textures/", StringComparison.OrdinalIgnoreCase))
-                        name = name.Substring("hd_textures/".Length);
-                    else if (name.IndexOf('/') >= 0)
-                        continue;                                     /* readme, other roots */
+                    if (!string.IsNullOrEmpty(zipPrefix))
+                    {
+                        if (name.StartsWith(zipPrefix, StringComparison.OrdinalIgnoreCase))
+                            name = name.Substring(zipPrefix.Length);
+                        else if (name.IndexOf('/') >= 0)
+                            continue;                                 /* readme, other roots */
+                    }
+                    while (name.StartsWith("/", StringComparison.Ordinal))
+                        name = name.Substring(1);
+                    if (string.IsNullOrEmpty(name)) continue;
                     string dest = Path.GetFullPath(Path.Combine(target, name));
                     if (!dest.StartsWith(root, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidOperationException(
-                            "HD texture pack contains an invalid path; the download was rejected.");
+                            packLabel + " contains an invalid path; the download was rejected.");
                     Directory.CreateDirectory(Path.GetDirectoryName(dest));
                     using (var source = entry.Open())
                     using (var sink = File.Create(dest))
@@ -244,8 +321,8 @@ namespace BakuganInstaller
             }
             File.Delete(tmp);
             File.WriteAllText(marker, actual);
-            log.AppendLine("HD texture pack installed: " + target + " (sha256 " + actual + ")");
-            progress(0.97, "HD texture pack ready");
+            log.AppendLine(packLabel + " installed: " + target + " (sha256 " + actual + ")");
+            progress(0.97, packLabel + " ready");
         }
 
         private static string Sha256File(string path)
@@ -357,6 +434,12 @@ namespace BakuganInstaller
         public string HdTexturesUrl;
         public string HdTexturesSha256;
         public string HdTexturesDir;
+        public string DsMusicUrl;
+        public string DsMusicSha256;
+        public string DsMusicDir;
+        public string SaveEditorUrl;
+        public string SaveEditorSha256;
+        public string SaveEditorDir;
         public bool Desktop = true;
         public bool StartMenu = true;
         public bool Silent;
@@ -399,6 +482,12 @@ namespace BakuganInstaller
                 else if (TryMatchValue(args, ref i, "--hd-textures", out val)) o.HdTexturesUrl = val;
                 else if (TryMatchValue(args, ref i, "--hd-textures-sha256", out val)) o.HdTexturesSha256 = val;
                 else if (TryMatchValue(args, ref i, "--hd-textures-dir", out val)) o.HdTexturesDir = val;
+                else if (TryMatchValue(args, ref i, "--ds-music", out val)) o.DsMusicUrl = val;
+                else if (TryMatchValue(args, ref i, "--ds-music-sha256", out val)) o.DsMusicSha256 = val;
+                else if (TryMatchValue(args, ref i, "--ds-music-dir", out val)) o.DsMusicDir = val;
+                else if (TryMatchValue(args, ref i, "--save-editor", out val)) o.SaveEditorUrl = val;
+                else if (TryMatchValue(args, ref i, "--save-editor-sha256", out val)) o.SaveEditorSha256 = val;
+                else if (TryMatchValue(args, ref i, "--save-editor-dir", out val)) o.SaveEditorDir = val;
                 else if (a == "--desktop" && i + 1 < args.Length) o.Desktop = args[++i] != "0";
                 else if (a == "--startmenu" && i + 1 < args.Length) o.StartMenu = args[++i] != "0";
                 else if (a == "--silent") o.Silent = true;

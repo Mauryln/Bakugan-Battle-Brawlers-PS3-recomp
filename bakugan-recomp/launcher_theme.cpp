@@ -85,7 +85,7 @@ Layout measure_layout(const RECT &client) {
                    static_cast<int>((client.bottom - HEIGHT * scale) / 2.f)};
 }
 
-void paint(HWND window, HDC dc) {
+void paint(HWND window, HDC dc, bool mods_tab) {
     using namespace Gdiplus;
     RECT client{};
     GetClientRect(window, &client);
@@ -107,13 +107,20 @@ void paint(HWND window, HDC dc) {
         graphics.DrawRectangle(&outline, header);
         graphics.FillRectangle(&accent, RectF(16, 18, 4, 92));
         graphics.FillRectangle(&panel, RectF(692, 18, 292, 92));
-        for (const RectF &card : {RectF(16, 128, 302, 641), RectF(332, 128, 652, 641)}) {
-            graphics.FillRectangle(&panel, card);
-            graphics.DrawRectangle(&outline, card);
-        }
         SolidBrush gold(Color(255, 237, 191, 113));
-        graphics.FillRectangle(&gold, RectF(32, 156, 24, 2));
-        graphics.FillRectangle(&gold, RectF(348, 156, 24, 2));
+        if (mods_tab) {
+            const RectF full_card(16, 128, 968, 641);
+            graphics.FillRectangle(&panel, full_card);
+            graphics.DrawRectangle(&outline, full_card);
+            graphics.FillRectangle(&gold, RectF(36, 166, 28, 2));
+        } else {
+            for (const RectF &card : {RectF(16, 128, 302, 641), RectF(332, 128, 652, 641)}) {
+                graphics.FillRectangle(&panel, card);
+                graphics.DrawRectangle(&outline, card);
+            }
+            graphics.FillRectangle(&gold, RectF(32, 156, 24, 2));
+            graphics.FillRectangle(&gold, RectF(348, 156, 24, 2));
+        }
         graphics.DrawLine(&outline, 16.f, 785.f, 984.f, 785.f);
     }
 

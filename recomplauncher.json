@@ -40,6 +40,17 @@
           "--hd-textures-sha256=bec6605ee970df262bc4ec34735c059ca0cb5e2c36f881f6185cda1e8247a5a7",
           "--hd-textures-dir={data}/mods/hd_textures"
         ]
+      },
+      {
+        "id": "ds_music",
+        "label": "Nintendo DS soundtrack mod (~265 MB, optional)",
+        "note": "Nintendo DS soundtrack loops (including full menu loop, Issue #12). Downloaded once; can be switched between DS and PS3 in Settings.",
+        "default": false,
+        "args": [
+          "--ds-music=https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/ds-music-1.0/bakugan-ds-music-1.0.zip",
+          "--ds-music-sha256=1d6458e490c1a5602d7493ffd229afb40a21868a20bdb5c16a389ecd494eb126",
+          "--ds-music-dir={data}/mods/ds_music"
+        ]
       }
     ]
   },
@@ -69,6 +80,7 @@
         "Graphics/LodBias": "0",
         "Graphics/Grade": "off",
         "Graphics/HDTextures": "1",
+        "Audio/DsMusic": "0",
         "Keyboard/keymap_version": "3",
         "Input/PcControls": "0",
         "Input/Motion": "0",
@@ -133,6 +145,17 @@
         { "label": "Off", "set": { "Graphics/HDTextures": "0" } }
       ],
       "defaults": { "Graphics/HDTextures": "1" }
+    },
+    {
+      "id": "ds_music",
+      "label": "Nintendo DS soundtrack (mod)",
+      "group": "Audio",
+      "help": "Optional Nintendo DS soundtrack replacement. Generate mods/ds_music from your own NDS ROM with tools/build_ds_music_mod.py; this switch toggles between DS music and the original PS3 soundtrack.",
+      "choices": [
+        { "label": "Original (PS3)", "set": { "Audio/DsMusic": "0" } },
+        { "label": "Nintendo DS", "set": { "Audio/DsMusic": "1" } }
+      ],
+      "defaults": { "Audio/DsMusic": "0" }
     },
     {
       "id": "render_resolution",
@@ -404,6 +427,12 @@
       "label": "HD textures",
       "help": "Removes the optional HD texture pack. The game keeps the original textures until you run Set Up again.",
       "clear": "mods/hd_textures"
+    },
+    {
+      "id": "ds_music_clear",
+      "label": "Nintendo DS soundtrack",
+      "help": "Removes the optional Nintendo DS soundtrack mod. The game keeps the original PS3 soundtrack until you run Set Up again.",
+      "clear": "mods/ds_music"
     }
   ]
 }

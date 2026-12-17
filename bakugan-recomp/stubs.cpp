@@ -25,6 +25,7 @@
 #include <unordered_map>
 #include "ppu_recomp.h"
 #include "cutscene_pacing.h"
+#include "arena_effects.h"
 #include "port_region.h"
 #include "cellPad.h"
 #include "input_bridge.h"
@@ -1250,9 +1251,25 @@ static void ctx_battle_turn(ppu_context* ctx)
 {
     const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
     if (valid_guest_ptr(self)) {
+        // The turn spans the CPU camera and the handoff from aiming to flight
+        // and rolling, even when no human input task is being updated.
+        bakugan::arena::last_action.store(cellGcm_flip_request_count(), std::memory_order_relaxed);
+        const uint32_t player_index = vm_read32(self + 0xAC);
         // The turn update indexes the player table with +0xAC before
         // creating the card placement and launch tasks.
-        update_battle_prompt_player(ctx, vm_read32(self + 0xAC));
+        update_battle_prompt_player(ctx, player_index);
+        // States 0x0F (enter rolling) and 0x10 (active rolling) are the only
+        // states in func_000FDFC8 that invoke func_000C8104.
+        const uint32_t state = vm_read32(self + 0x14);
+        if (state == 0x0Fu || state == 0x10u) {
+            const int port = duel_human_port(battle_player_record(ctx, player_index));
+            if (port >= 0 && port < player::kMaxPlayerPorts)
+                player::publish_rolling_port(port, cellGcm_flip_request_count());
+            else
+                player::clear_rolling_ports();
+        } else {
+            player::clear_rolling_ports();
+        }
     }
     func_000FDFC8(ctx);
 }
@@ -1272,6 +1289,7 @@ static void ctx_battle_menu_prompts(ppu_context* ctx)
 
 static void ctx_aiming(ppu_context* ctx)
 {
+    bakugan::arena::last_action.store(cellGcm_flip_request_count(), std::memory_order_relaxed);
     const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
     const int port = valid_guest_ptr(self) ? update_battle_prompt_player(ctx, vm_read32(self + 0x30)) : -1;
     const int kb_port = bakugan_input_pc_mouse_port();
@@ -1283,6 +1301,7 @@ static void ctx_aiming(ppu_context* ctx)
 
 static void ctx_rolling(ppu_context* ctx)
 {
+    bakugan::arena::last_action.store(cellGcm_flip_request_count(), std::memory_order_relaxed);
     const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
     const int port = valid_guest_ptr(self) ? update_battle_prompt_player(ctx, vm_read32(self + 0x24)) : -1;
     const int kb_port = bakugan_input_pc_mouse_port();
@@ -1363,10 +1382,12 @@ static void tray_cursor_index(ppu_context* ctx)
 static void ctx_throw(ppu_context* ctx)
 {
     const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+    const uint32_t state = valid_guest_ptr(self) ? vm_read32(self + 0x14) : 0;
+    if (state != 4 && state != 5)
+        bakugan::arena::last_action.store(cellGcm_flip_request_count(), std::memory_order_relaxed);
     const int port = valid_guest_ptr(self) ? update_battle_prompt_player(ctx, vm_read32(self + 0x34)) : -1;
     const int kb_port = bakugan_input_pc_mouse_port();
     if (kb_port >= 0 && port == kb_port) {
-        const uint32_t state = vm_read32(self + 0x14);
         enter_context(state == 4 || state == 5 ? player::GameInputContext::BakuganTray
                                                : player::GameInputContext::PowerAndThrow);
     }

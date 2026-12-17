@@ -51,15 +51,29 @@ enum {
     ID_LOD_BIAS,
     ID_GRADE,
     ID_PC_CONTROLS,
+    ID_TOGGLE_STEER,
     ID_HD_TEX,
     ID_HD_INSTALL,
     ID_UPDATE_INFO,
-    ID_UPDATE_OPEN
+    ID_UPDATE_OPEN,
+    ID_TAB_SETTINGS,
+    ID_TAB_MODS,
+    ID_DS_MUSIC,
+    ID_DS_MUSIC_INSTALL,
+    ID_DS_MUSIC_STATUS,
+    ID_SAVE_EDITOR_LAUNCH,
+    ID_SAVE_EDITOR_INSTALL,
+    ID_SAVE_EDITOR_STATUS,
+    ID_MODS_OPEN_DIR
 };
 constexpr UINT WM_APP_REBUILD = WM_APP + 1;
 constexpr UINT WM_APP_HD_PROGRESS = WM_APP + 2;
 constexpr UINT WM_APP_HD_DONE = WM_APP + 3;
 constexpr UINT WM_APP_UPDATE_AVAILABLE = WM_APP + 4;
+constexpr UINT WM_APP_DS_MUSIC_PROGRESS = WM_APP + 5;
+constexpr UINT WM_APP_DS_MUSIC_DONE = WM_APP + 6;
+constexpr UINT WM_APP_SAVE_EDITOR_PROGRESS = WM_APP + 7;
+constexpr UINT WM_APP_SAVE_EDITOR_DONE = WM_APP + 8;
 #ifndef BAKUGAN_VERSION
 #define BAKUGAN_VERSION "0.0.0"
 #endif
@@ -78,15 +92,33 @@ constexpr wchar_t HD_PACK_SHA256[] =
     L"bec6605ee970df262bc4ec34735c059ca0cb5e2c36f881f6185cda1e8247a5a7";
 constexpr wchar_t HD_PACK_PAGE[] =
     L"https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/hd-textures-2.0";
+constexpr wchar_t DS_MUSIC_PACK_URL[] =
+    L"https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/"
+    L"ds-music-1.0/bakugan-ds-music-1.0.zip";
+constexpr wchar_t DS_MUSIC_PACK_SHA256[] =
+    L"1d6458e490c1a5602d7493ffd229afb40a21868a20bdb5c16a389ecd494eb126";
+constexpr wchar_t DS_MUSIC_PACK_PAGE[] =
+    L"https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/ds-music-1.0";
+constexpr wchar_t SAVE_EDITOR_PACK_URL[] =
+    L"https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/"
+    L"save-editor-1.1/bakugan-save-editor-1.1.zip";
+constexpr wchar_t SAVE_EDITOR_PACK_SHA256[] =
+    L"2f9c502238beb999b5683a2db61b2409541690f94f06de48a6abc674dee50752";
+constexpr wchar_t SAVE_EDITOR_PACK_PAGE[] =
+    L"https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/save-editor-1.1";
 constexpr int MAP_KEYBOARD = static_cast<int>(GamepadProfile::Count);
 constexpr DWORD WINDOW_STYLE = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
 constexpr int CANVAS_WIDTH = 628, CANVAS_HEIGHT = 364;
+enum class LauncherTab { Settings = 0, Mods = 1 };
 struct Control {
     HWND hwnd;
     int x, y, w, h;
     bool is_combo = false;
+    int tab_group = -1; // -1 = always visible, 0 = Settings, 1 = Mods
 };
 std::vector<Control> controls;
+LauncherTab active_tab = LauncherTab::Settings;
+int current_build_tab = -1;
 HWND window = nullptr, status = nullptr, gamepad_canvas = nullptr;
 bool fullscreen = false;
 WINDOWPLACEMENT windowed_placement{sizeof(windowed_placement)};
@@ -106,6 +138,10 @@ ULONGLONG capture_start = 0;
 bool ui_english = false;
 bool hd_busy = false;
 std::wstring hd_detail;
+bool ds_music_busy = false;
+std::wstring ds_music_detail;
+bool save_editor_busy = false;
+std::wstring save_editor_detail;
 std::wstring available_update_tag;
 const wchar_t *S(const wchar_t *es, const wchar_t *en) { return ui_english ? en : es; }
 
@@ -232,6 +268,10 @@ void update_prompt_style_label() {
 int selected(int id) { return (int)SendMessageW(GetDlgItem(window, id), CB_GETCURSEL, 0, 0); }
 void message(const std::wstring &text) { SetWindowTextW(status, text.c_str()); }
 void update_hd_button();
+void update_ds_music_status();
+void update_save_editor_status();
+void set_active_tab(LauncherTab tab);
+void finish_capture(Binding binding, bool cancelled);
 bool region_is_us(const std::wstring &game_dir);
 std::filesystem::path game_executable(bool us);
 
@@ -249,7 +289,7 @@ HWND add(const wchar_t *cls, const wchar_t *text, int id, int x, int y, int w, i
         style = (style & ~BS_TYPEMASK) | BS_OWNERDRAW;
     HWND child = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, x, y, w, h, window,
                                  (HMENU)(INT_PTR)id, GetModuleHandleW(nullptr), nullptr);
-    controls.push_back({child, x, y, w, h, !wcscmp(cls, L"COMBOBOX")});
+    controls.push_back({child, x, y, w, h, !wcscmp(cls, L"COMBOBOX"), current_build_tab});
     if (!wcscmp(cls, L"BUTTON") && (style & BS_TYPEMASK) == BS_OWNERDRAW)
         launcher_theme::track_button(child);
     return child;
@@ -433,7 +473,9 @@ void read_controls() {
     read_slider(ID_SIXAXIS_SMOOTH, config.sixaxis_smoothing);
     read_slider(ID_SENSITIVITY, config.mouse_sensitivity);
     config.pc_controls = checked(ID_PC_CONTROLS);
+    config.toggle_steer_rolling = checked(ID_TOGGLE_STEER);
     config.hd_textures = checked(ID_HD_TEX);
+    config.ds_music = checked(ID_DS_MUSIC);
     read_device();
 }
 
@@ -472,8 +514,12 @@ void fill_controls() {
     sync_sixaxis_sliders();
     SendMessageW(GetDlgItem(window, ID_SENSITIVITY), TBM_SETPOS, TRUE, (int)std::lround(config.mouse_sensitivity * 100.f));
     check(ID_PC_CONTROLS, config.pc_controls);
+    check(ID_TOGGLE_STEER, config.toggle_steer_rolling);
     check(ID_HD_TEX, config.hd_textures);
+    check(ID_DS_MUSIC, config.ds_music);
     update_hd_button();
+    update_ds_music_status();
+    update_save_editor_status();
     sync_mapping_modes();
     refresh_devices(true);
 }
@@ -507,6 +553,368 @@ void update_hd_button() {
         return;
     SetWindowTextW(button, hd_pack_installed() ? S(L"Quitar", L"Remove")
                                                : S(L"Instalar", L"Install"));
+}
+
+std::wstring ds_music_directory() {
+    const auto profile_dir = std::filesystem::path(path).parent_path() / L"mods" / L"ds_music";
+    std::error_code ec;
+    if (std::filesystem::is_directory(profile_dir, ec))
+        return profile_dir.wstring();
+    const auto local_dir = std::filesystem::path(directory) / L"mods" / L"ds_music";
+    if (std::filesystem::is_directory(local_dir, ec))
+        return local_dir.wstring();
+    const auto parent_dir = std::filesystem::path(directory).parent_path() / L"mods" / L"ds_music";
+    if (std::filesystem::is_directory(parent_dir, ec))
+        return parent_dir.wstring();
+    const auto grand_dir = std::filesystem::path(directory).parent_path().parent_path() / L"mods" / L"ds_music";
+    if (std::filesystem::is_directory(grand_dir, ec))
+        return grand_dir.wstring();
+    return profile_dir.wstring();
+}
+
+size_t ds_music_track_count(const std::wstring &dir) {
+    std::error_code ec;
+    std::filesystem::directory_iterator it(dir, ec);
+    if (ec)
+        return 0;
+    size_t count = 0;
+    for (const auto &entry : it) {
+        if (!entry.is_regular_file(ec))
+            continue;
+        auto ext = entry.path().extension().wstring();
+        std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
+        if (ext == L".past")
+            ++count;
+    }
+    return count;
+}
+
+void update_ds_music_status() {
+    const std::wstring dir = ds_music_directory();
+    const size_t count = ds_music_track_count(dir);
+    if (HWND button = GetDlgItem(window, ID_DS_MUSIC_INSTALL); button && !ds_music_busy) {
+        SetWindowTextW(button, count > 0 ? S(L"Quitar", L"Remove")
+                                         : S(L"Instalar", L"Install"));
+    }
+    HWND lbl = GetDlgItem(window, ID_DS_MUSIC_STATUS);
+    if (!lbl)
+        return;
+    std::wstring text;
+    if (count > 0) {
+        text = S(L"Estado: mod instalado (", L"Status: mod installed (") + std::to_wstring(count) +
+               S(L" pistas .PAST) en:\n", L" .PAST tracks) in:\n") + dir;
+    } else {
+        text = S(L"Estado: no instalado (~265 MB). Pulsa Instalar para descargarlo desde Bakugan-Battle-Brawlers-PS3-Mods.\n"
+                 L"Carpeta destino: ",
+                 L"Status: not installed (~265 MB). Press Install to download it from Bakugan-Battle-Brawlers-PS3-Mods.\n"
+                 L"Target folder: ") + dir;
+    }
+    SetWindowTextW(lbl, text.c_str());
+}
+
+std::wstring ds_music_progress_text(const std::wstring &line) {
+    if (line.find(L"Downloading") != std::wstring::npos) {
+        const int percent = (int)std::lround(wcstod(line.c_str() + 9, nullptr) * 100.0);
+        return S(L"Descargando música de DS… ", L"Downloading DS soundtrack… ") + std::to_wstring(percent) + L" %";
+    }
+    if (line.find(L"Installing") != std::wstring::npos)
+        return S(L"Instalando música de DS…", L"Installing DS soundtrack…");
+    if (line.find(L"ready") != std::wstring::npos || line.find(L"already installed") != std::wstring::npos)
+        return S(L"Música de DS preparada.", L"DS soundtrack ready.");
+    return line;
+}
+
+void start_ds_music_install() {
+    if (ds_music_busy)
+        return;
+    std::filesystem::path setup;
+    for (const auto &candidate : {std::filesystem::path(directory) / L"BakuganSetup.exe",
+                                  std::filesystem::path(directory) / L"../BakuganSetup.exe",
+                                  std::filesystem::path(directory) / L"../../BakuganSetup.exe"}) {
+        if (std::filesystem::exists(candidate)) {
+            setup = candidate;
+            break;
+        }
+    }
+    if (setup.empty()) {
+        ShellExecuteW(window, L"open", DS_MUSIC_PACK_PAGE, nullptr, nullptr, SW_SHOWNORMAL);
+        message(S(L"No se encontró BakuganSetup.exe. Abriendo la página del mod: descárgalo y "
+                  L"extráelo en mods\\ds_music.",
+                  L"BakuganSetup.exe was not found. Opening the mod page: download it and extract "
+                  L"it into mods\\ds_music."));
+        return;
+    }
+    const std::wstring install_dir =
+        (std::filesystem::path(path).parent_path() / L"mods" / L"ds_music").wstring();
+    std::wstring exe = std::filesystem::absolute(setup).wstring();
+    std::wstring command = L"\"" + exe + L"\" --prepare \"--ds-music=" + DS_MUSIC_PACK_URL +
+                           L"\" \"--ds-music-sha256=" + DS_MUSIC_PACK_SHA256 +
+                           L"\" \"--ds-music-dir=" + install_dir + L"\"";
+    HWND target = window;
+    ds_music_busy = true;
+    ds_music_detail.clear();
+    EnableWindow(GetDlgItem(window, ID_DS_MUSIC_INSTALL), FALSE);
+    EnableWindow(GetDlgItem(window, ID_DS_MUSIC), FALSE);
+    SetWindowTextW(GetDlgItem(window, ID_DS_MUSIC_INSTALL), S(L"Instalando…", L"Installing…"));
+    message(S(L"Descargando música de Nintendo DS…", L"Downloading Nintendo DS soundtrack…"));
+    std::thread([command, exe, target] {
+        HANDLE read_pipe = nullptr, write_pipe = nullptr;
+        SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+        if (!CreatePipe(&read_pipe, &write_pipe, &sa, 0)) {
+            PostMessageW(target, WM_APP_DS_MUSIC_DONE, 1, 0);
+            return;
+        }
+        SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
+        STARTUPINFOW startup{sizeof(startup)};
+        startup.dwFlags = STARTF_USESTDHANDLES;
+        startup.hStdOutput = write_pipe;
+        startup.hStdError = write_pipe;
+        startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+        PROCESS_INFORMATION process{};
+        std::wstring mutable_command = command;
+        BOOL ok = CreateProcessW(exe.c_str(), mutable_command.data(), nullptr, nullptr, TRUE,
+                                 CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process);
+        CloseHandle(write_pipe);
+        DWORD code = 1;
+        if (ok) {
+            CloseHandle(process.hThread);
+            const auto post = [target](std::wstring &&line) {
+                auto *text = new std::wstring(std::move(line));
+                if (!PostMessageW(target, WM_APP_DS_MUSIC_PROGRESS, 0, reinterpret_cast<LPARAM>(text)))
+                    delete text;
+            };
+            std::string pending;
+            char buffer[1024];
+            DWORD read = 0;
+            while (ReadFile(read_pipe, buffer, sizeof(buffer), &read, nullptr) && read) {
+                pending.append(buffer, read);
+                size_t end;
+                while ((end = pending.find('\n')) != std::string::npos) {
+                    std::string line = pending.substr(0, end);
+                    pending.erase(0, end + 1);
+                    if (!line.empty() && line.back() == '\r')
+                        line.pop_back();
+                    if (!line.empty())
+                        post(player::utf8_wide(line));
+                }
+            }
+            if (!pending.empty())
+                post(player::utf8_wide(pending));
+            WaitForSingleObject(process.hProcess, INFINITE);
+            GetExitCodeProcess(process.hProcess, &code);
+            CloseHandle(process.hProcess);
+        }
+        CloseHandle(read_pipe);
+        PostMessageW(target, WM_APP_DS_MUSIC_DONE, (WPARAM)code, 0);
+    }).detach();
+}
+
+void toggle_ds_music_pack() {
+    if (ds_music_busy)
+        return;
+    const std::wstring dir = ds_music_directory();
+    if (ds_music_track_count(dir) == 0) {
+        start_ds_music_install();
+        return;
+    }
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    update_ds_music_status();
+    if (ec)
+        message(S(L"No se pudo borrar el mod de música de DS: ", L"Could not remove the DS soundtrack mod: ") +
+                player::utf8_wide(ec.message()));
+    else
+        message(S(L"Mod de música de DS eliminado. Se usará la banda sonora original de PS3.",
+                  L"DS soundtrack mod removed. The original PS3 soundtrack will be used."));
+}
+
+void open_mods_folder() {
+    const auto dir = std::filesystem::path(ds_music_directory()).parent_path();
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    ShellExecuteW(window, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+std::wstring save_editor_directory() {
+    const auto profile_dir = std::filesystem::path(path).parent_path() / L"mods" / L"save_editor";
+    std::error_code ec;
+    if (std::filesystem::is_directory(profile_dir, ec))
+        return profile_dir.wstring();
+    const auto local_dir = std::filesystem::path(directory) / L"mods" / L"save_editor";
+    if (std::filesystem::is_directory(local_dir, ec))
+        return local_dir.wstring();
+    const auto parent_dir = std::filesystem::path(directory).parent_path() / L"mods" / L"save_editor";
+    if (std::filesystem::is_directory(parent_dir, ec))
+        return parent_dir.wstring();
+    const auto grand_dir = std::filesystem::path(directory).parent_path().parent_path() / L"mods" / L"save_editor";
+    if (std::filesystem::is_directory(grand_dir, ec))
+        return grand_dir.wstring();
+    return profile_dir.wstring();
+}
+
+std::filesystem::path find_save_editor_exe() {
+    const std::filesystem::path base(save_editor_directory());
+    std::error_code ec;
+    for (const auto &cand : {base / L"BakuganSaveEditor" / L"BakuganSaveEditor.exe",
+                             base / L"BakuganSaveEditor.exe"}) {
+        if (std::filesystem::is_regular_file(cand, ec))
+            return cand;
+    }
+    return {};
+}
+
+void update_save_editor_status() {
+    const auto exe = find_save_editor_exe();
+    const bool installed = !exe.empty();
+    if (HWND btn_install = GetDlgItem(window, ID_SAVE_EDITOR_INSTALL); btn_install && !save_editor_busy) {
+        SetWindowTextW(btn_install, installed ? S(L"Quitar", L"Remove")
+                                              : S(L"Instalar", L"Install"));
+    }
+    if (HWND btn_launch = GetDlgItem(window, ID_SAVE_EDITOR_LAUNCH); btn_launch && !save_editor_busy) {
+        EnableWindow(btn_launch, installed ? TRUE : FALSE);
+    }
+    HWND lbl = GetDlgItem(window, ID_SAVE_EDITOR_STATUS);
+    if (!lbl)
+        return;
+    std::wstring text;
+    if (installed) {
+        text = S(L"Estado: instalado en:\n", L"Status: installed in:\n") + exe.wstring();
+    } else {
+        text = S(L"Estado: no instalado (~11 MB). Pulsa Instalar para descargarlo desde Bakugan-Battle-Brawlers-PS3-Mods.",
+                 L"Status: not installed (~11 MB). Press Install to download it from Bakugan-Battle-Brawlers-PS3-Mods.");
+    }
+    SetWindowTextW(lbl, text.c_str());
+}
+
+std::wstring save_editor_progress_text(const std::wstring &line) {
+    if (line.find(L"Downloading") != std::wstring::npos) {
+        const int percent = (int)std::lround(wcstod(line.c_str() + 9, nullptr) * 100.0);
+        return S(L"Descargando editor de partidas… ", L"Downloading save editor… ") + std::to_wstring(percent) + L" %";
+    }
+    if (line.find(L"Installing") != std::wstring::npos)
+        return S(L"Instalando editor de partidas…", L"Installing save editor…");
+    if (line.find(L"ready") != std::wstring::npos || line.find(L"already installed") != std::wstring::npos)
+        return S(L"Editor de partidas preparado.", L"Save editor ready.");
+    return line;
+}
+
+void start_save_editor_install() {
+    if (save_editor_busy)
+        return;
+    std::filesystem::path setup;
+    for (const auto &candidate : {std::filesystem::path(directory) / L"BakuganSetup.exe",
+                                  std::filesystem::path(directory) / L"../BakuganSetup.exe",
+                                  std::filesystem::path(directory) / L"../../BakuganSetup.exe"}) {
+        if (std::filesystem::exists(candidate)) {
+            setup = candidate;
+            break;
+        }
+    }
+    if (setup.empty()) {
+        ShellExecuteW(window, L"open", SAVE_EDITOR_PACK_PAGE, nullptr, nullptr, SW_SHOWNORMAL);
+        message(S(L"No se encontró BakuganSetup.exe. Abriendo la página del editor: descárgalo y "
+                  L"extráelo en mods\\save_editor.",
+                  L"BakuganSetup.exe was not found. Opening the save editor page: download it and extract "
+                  L"it into mods\\save_editor."));
+        return;
+    }
+    const std::wstring install_dir =
+        (std::filesystem::path(path).parent_path() / L"mods" / L"save_editor").wstring();
+    std::wstring exe = std::filesystem::absolute(setup).wstring();
+    std::wstring command = L"\"" + exe + L"\" --prepare \"--save-editor=" + SAVE_EDITOR_PACK_URL +
+                           L"\" \"--save-editor-sha256=" + SAVE_EDITOR_PACK_SHA256 +
+                           L"\" \"--save-editor-dir=" + install_dir + L"\"";
+    HWND target = window;
+    save_editor_busy = true;
+    save_editor_detail.clear();
+    EnableWindow(GetDlgItem(window, ID_SAVE_EDITOR_INSTALL), FALSE);
+    EnableWindow(GetDlgItem(window, ID_SAVE_EDITOR_LAUNCH), FALSE);
+    SetWindowTextW(GetDlgItem(window, ID_SAVE_EDITOR_INSTALL), S(L"Instalando…", L"Installing…"));
+    message(S(L"Descargando editor de partidas…", L"Downloading save editor…"));
+    std::thread([command, exe, target] {
+        HANDLE read_pipe = nullptr, write_pipe = nullptr;
+        SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+        if (!CreatePipe(&read_pipe, &write_pipe, &sa, 0)) {
+            PostMessageW(target, WM_APP_SAVE_EDITOR_DONE, 1, 0);
+            return;
+        }
+        SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
+        STARTUPINFOW startup{sizeof(startup)};
+        startup.dwFlags = STARTF_USESTDHANDLES;
+        startup.hStdOutput = write_pipe;
+        startup.hStdError = write_pipe;
+        startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+        PROCESS_INFORMATION process{};
+        std::wstring mutable_command = command;
+        BOOL ok = CreateProcessW(exe.c_str(), mutable_command.data(), nullptr, nullptr, TRUE,
+                                 CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process);
+        CloseHandle(write_pipe);
+        DWORD code = 1;
+        if (ok) {
+            CloseHandle(process.hThread);
+            const auto post = [target](std::wstring &&line) {
+                auto *text = new std::wstring(std::move(line));
+                if (!PostMessageW(target, WM_APP_SAVE_EDITOR_PROGRESS, 0, reinterpret_cast<LPARAM>(text)))
+                    delete text;
+            };
+            std::string pending;
+            char buffer[1024];
+            DWORD read = 0;
+            while (ReadFile(read_pipe, buffer, sizeof(buffer), &read, nullptr) && read) {
+                pending.append(buffer, read);
+                size_t end;
+                while ((end = pending.find('\n')) != std::string::npos) {
+                    std::string line = pending.substr(0, end);
+                    pending.erase(0, end + 1);
+                    if (!line.empty() && line.back() == '\r')
+                        line.pop_back();
+                    if (!line.empty())
+                        post(player::utf8_wide(line));
+                }
+            }
+            if (!pending.empty())
+                post(player::utf8_wide(pending));
+            WaitForSingleObject(process.hProcess, INFINITE);
+            GetExitCodeProcess(process.hProcess, &code);
+            CloseHandle(process.hProcess);
+        }
+        CloseHandle(read_pipe);
+        PostMessageW(target, WM_APP_SAVE_EDITOR_DONE, (WPARAM)code, 0);
+    }).detach();
+}
+
+void toggle_save_editor_pack() {
+    if (save_editor_busy)
+        return;
+    if (find_save_editor_exe().empty()) {
+        start_save_editor_install();
+        return;
+    }
+    std::error_code ec;
+    std::filesystem::remove_all(save_editor_directory(), ec);
+    update_save_editor_status();
+    if (ec)
+        message(S(L"No se pudo borrar el editor de partidas: ", L"Could not remove the save editor: ") +
+                player::utf8_wide(ec.message()));
+    else
+        message(S(L"Editor de partidas eliminado.", L"Save editor removed."));
+}
+
+void launch_save_editor() {
+    const auto exe = find_save_editor_exe();
+    if (exe.empty()) {
+        message(S(L"El editor de partidas aún no está instalado. Pulsa Instalar primero.",
+                  L"The save editor is not installed yet. Press Install first."));
+        return;
+    }
+    const std::wstring work_dir = exe.parent_path().wstring();
+    HINSTANCE res = ShellExecuteW(window, L"open", exe.c_str(), nullptr, work_dir.c_str(), SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(res) <= 32) {
+        message(S(L"No se pudo abrir BakuganSaveEditor.exe.", L"Could not launch BakuganSaveEditor.exe."));
+    } else {
+        message(S(L"Abriendo editor de partidas… (cierra el juego antes de guardar cambios).",
+                  L"Opening save editor… (close the game before saving changes)."));
+    }
 }
 
 std::wstring hd_progress_text(const std::wstring &line) {
@@ -762,7 +1170,7 @@ void sync_update_notice() {
     HWND button = GetDlgItem(window, ID_UPDATE_OPEN);
     if (!info || !button)
         return;
-    const bool visible = !available_update_tag.empty();
+    const bool visible = active_tab == LauncherTab::Settings && !available_update_tag.empty();
     if (visible) {
         const std::wstring text =
             S(L"Nueva actualización disponible: ", L"New update available: ") + available_update_tag +
@@ -771,6 +1179,30 @@ void sync_update_notice() {
     }
     ShowWindow(info, visible ? SW_SHOW : SW_HIDE);
     ShowWindow(button, visible ? SW_SHOW : SW_HIDE);
+}
+
+void set_active_tab(LauncherTab tab) {
+    if (capture >= 0 && tab != LauncherTab::Settings)
+        finish_capture({}, true);
+    active_tab = tab;
+    const int target = static_cast<int>(tab);
+    for (const auto &c : controls) {
+        if (c.tab_group < 0)
+            continue;
+        if (c.hwnd == GetDlgItem(window, ID_UPDATE_INFO) || c.hwnd == GetDlgItem(window, ID_UPDATE_OPEN))
+            continue;
+        ShowWindow(c.hwnd, c.tab_group == target ? SW_SHOW : SW_HIDE);
+    }
+    sync_update_notice();
+    if (tab == LauncherTab::Mods) {
+        update_ds_music_status();
+        update_save_editor_status();
+    }
+    if (HWND btn = GetDlgItem(window, ID_TAB_SETTINGS))
+        InvalidateRect(btn, nullptr, FALSE);
+    if (HWND btn = GetDlgItem(window, ID_TAB_MODS))
+        InvalidateRect(btn, nullptr, FALSE);
+    RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE);
 }
 
 void layout() {
@@ -1539,10 +1971,14 @@ LRESULT CALLBACK canvas_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 void create_controls() {
     apply_ui_language();
+    current_build_tab = -1;
+    add(L"BUTTON", S(L"Ajustes", L"Settings"), ID_TAB_SETTINGS, 444, 52, 114, 34, WS_TABSTOP);
+    add(L"BUTTON", L"Mods", ID_TAB_MODS, 566, 52, 114, 34, WS_TABSTOP);
     label(S(L"Idioma del launcher", L"Launcher language"), 710, 35, 254);
     combo(ID_UI_LANG, 710, 57, 254,
           {S(L"Automático (Windows)", L"Automatic (Windows)"), L"Español", L"English"});
 
+    current_build_tab = static_cast<int>(LauncherTab::Settings);
     label(S(L"Pantalla y gráficos", L"Display and graphics"), 32, 136, 270);
     label(S(L"Resolución interna", L"Internal resolution"), 32, 170, 270);
     combo(ID_OUTPUT, 32, 191, 268,
@@ -1574,7 +2010,11 @@ void create_controls() {
     add(L"STATIC", L"", ID_UPDATE_INFO, 32, 620, 268, 54);
     add(L"BUTTON", S(L"Descargar actualización", L"Download update"), ID_UPDATE_OPEN, 32, 682, 268, 36, WS_TABSTOP);
 
-    label(S(L"Controles", L"Controls"), 348, 136, 285);
+    label(S(L"Controles", L"Controls"), 348, 136, 136);
+    add(L"BUTTON",
+        S(L"Cambiar a presionar una vez para controlar el Bakugan",
+          L"Press once to steer Bakugan (toggle R2)"),
+        ID_TOGGLE_STEER, 490, 132, 478, 30, BS_AUTOCHECKBOX | WS_TABSTOP);
     label(S(L"Idioma del juego", L"Game language"), 348, 173, 112);
     if (region_is_ntscu())
         combo(ID_LANG, 465, 169, 163,
@@ -1625,8 +2065,38 @@ void create_controls() {
     gamepad_canvas = CreateWindowExW(0, canvas_class.lpszClassName, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
                                      canvas_x, canvas_y, CANVAS_WIDTH, CANVAS_HEIGHT, window,
                                      (HMENU)ID_GAMEPAD_CANVAS, GetModuleHandleW(nullptr), nullptr);
-    controls.push_back({gamepad_canvas, canvas_x, canvas_y, CANVAS_WIDTH, CANVAS_HEIGHT});
+    controls.push_back({gamepad_canvas, canvas_x, canvas_y, CANVAS_WIDTH, CANVAS_HEIGHT, false,
+                        static_cast<int>(LauncherTab::Settings)});
 
+    current_build_tab = static_cast<int>(LauncherTab::Mods);
+    label(S(L"Mods de audio y contenido", L"Audio and content mods"), 36, 140, 420);
+    add(L"BUTTON",
+        S(L"Usar música de Nintendo DS (desmarcado: banda sonora original de PS3)",
+          L"Use Nintendo DS music (unchecked: original PS3 soundtrack)"),
+        ID_DS_MUSIC, 36, 188, 660, 28, BS_AUTOCHECKBOX | WS_TABSTOP);
+    add(L"BUTTON", S(L"Instalar", L"Install"), ID_DS_MUSIC_INSTALL, 712, 186, 128, 32, WS_TABSTOP);
+    add(L"STATIC",
+        S(L"Sustituye los temas de menú, mapa, tienda, parque, Mi Habitación, arenas y jingles por sus versiones de Nintendo DS.\n"
+          L"También unifica la música completa en todos los menús (Issue #12). Las voces dobladas y efectos SFX no se modifican.",
+          L"Replaces menu, map, shop, park, My Room, battle arena and jingle tracks with their Nintendo DS versions.\n"
+          L"Also plays the full loop across all menus (Issue #12). Voice acting and SFX remain untouched."),
+        0, 36, 224, 900, 48);
+    add(L"STATIC", L"", ID_DS_MUSIC_STATUS, 36, 284, 900, 68);
+
+    label(S(L"Editor de partidas (Save Editor 1.1)", L"Save Editor (v1.1)"), 36, 376, 420);
+    add(L"STATIC",
+        S(L"Edita tu PLAYER.BIN local (BP, Bakugan, estadísticas, cartas y desbloqueos completos) con copia de seguridad automática.\n"
+          L"Cierra el juego antes de aplicar cambios en tu partida.",
+          L"Edits your local PLAYER.BIN (BP, Bakugan, stats, cards and full unlocks) with automatic backups.\n"
+          L"Close the game before applying changes to your save."),
+        0, 36, 408, 900, 44);
+    add(L"STATIC", L"", ID_SAVE_EDITOR_STATUS, 36, 460, 900, 48);
+    add(L"BUTTON", S(L"Abrir editor", L"Open editor"), ID_SAVE_EDITOR_LAUNCH, 36, 518, 168, 34, WS_TABSTOP);
+    add(L"BUTTON", S(L"Instalar", L"Install"), ID_SAVE_EDITOR_INSTALL, 218, 518, 128, 34, WS_TABSTOP);
+
+    add(L"BUTTON", S(L"Abrir carpeta de mods", L"Open mods folder"), ID_MODS_OPEN_DIR, 36, 580, 220, 34, WS_TABSTOP);
+
+    current_build_tab = -1;
     status = add(L"STATIC",
                  S(L"Haz clic en un botón del mando para editar su asignación.",
                    L"Click a controller button to edit its binding."),
@@ -1635,7 +2105,7 @@ void create_controls() {
     add(L"BUTTON", S(L"Jugar", L"Play"), ID_PLAY, 825, 798, 149, 44, BS_DEFPUSHBUTTON | WS_TABSTOP);
 
     fill_controls();
-    sync_update_notice();
+    set_active_tab(active_tab);
     SetTimer(window, 1, 16, nullptr);
 }
 
@@ -1656,7 +2126,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PAINT: {
         PAINTSTRUCT paint;
         HDC dc = BeginPaint(hwnd, &paint);
-        launcher_theme::paint(hwnd, dc);
+        launcher_theme::paint(hwnd, dc, active_tab == LauncherTab::Mods);
         EndPaint(hwnd, &paint);
         return 0;
     }
@@ -1677,7 +2147,11 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DRAWITEM: {
         const auto &item = *reinterpret_cast<DRAWITEMSTRUCT *>(lp);
         if (item.CtlType == ODT_BUTTON) {
-            launcher_theme::draw_button(item, wp == ID_PLAY || wp == ID_UPDATE_OPEN);
+            const bool is_primary =
+                wp == ID_PLAY || wp == ID_UPDATE_OPEN ||
+                (wp == ID_TAB_SETTINGS && active_tab == LauncherTab::Settings) ||
+                (wp == ID_TAB_MODS && active_tab == LauncherTab::Mods);
+            launcher_theme::draw_button(item, is_primary);
             return TRUE;
         }
         if (item.CtlType == ODT_COMBOBOX) {
@@ -1777,6 +2251,14 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             sync_mapping_modes();
             last_prompt_style = active_prompt_style();
             update_prompt_style_label();
+        } else if (id == ID_TOGGLE_STEER && HIWORD(wp) == BN_CLICKED) {
+            config.toggle_steer_rolling = checked(ID_TOGGLE_STEER);
+            if (config.toggle_steer_rolling)
+                message(S(L"Control al rodar: pulsa R2 una vez para dirigir y otra para soltar.",
+                          L"Rolling steer: press R2 once to steer and again to release."));
+            else
+                message(S(L"Control al rodar: mantener R2 pulsado (original de PS3).",
+                          L"Rolling steer: hold R2 continuously (original PS3 behavior)."));
         } else if (id == ID_HD_TEX && HIWORD(wp) == BN_CLICKED) {
             config.hd_textures = checked(ID_HD_TEX);
             if (!config.hd_textures)
@@ -1790,6 +2272,30 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                           L"HD textures on. Press Save or Play to apply it."));
         } else if (id == ID_HD_INSTALL)
             toggle_hd_pack();
+        else if (id == ID_TAB_SETTINGS)
+            set_active_tab(LauncherTab::Settings);
+        else if (id == ID_TAB_MODS)
+            set_active_tab(LauncherTab::Mods);
+        else if (id == ID_DS_MUSIC && HIWORD(wp) == BN_CLICKED) {
+            config.ds_music = checked(ID_DS_MUSIC);
+            update_ds_music_status();
+            if (!config.ds_music)
+                message(S(L"Banda sonora original de PS3 seleccionada. Pulsa Guardar o Jugar para aplicarlo.",
+                          L"Original PS3 soundtrack selected. Press Save or Play to apply it."));
+            else if (ds_music_track_count(ds_music_directory()) == 0)
+                message(S(L"El mod de música de DS aún no está instalado: pulsa Instalar para descargarlo.",
+                          L"The DS soundtrack mod is not installed yet: press Install to download it."));
+            else
+                message(S(L"Banda sonora de Nintendo DS activada. Pulsa Guardar o Jugar para aplicarlo.",
+                          L"Nintendo DS soundtrack enabled. Press Save or Play to apply it."));
+        } else if (id == ID_DS_MUSIC_INSTALL)
+            toggle_ds_music_pack();
+        else if (id == ID_SAVE_EDITOR_INSTALL)
+            toggle_save_editor_pack();
+        else if (id == ID_SAVE_EDITOR_LAUNCH)
+            launch_save_editor();
+        else if (id == ID_MODS_OPEN_DIR)
+            open_mods_folder();
         else if (id == ID_UPDATE_OPEN)
             open_update_page();
         else if (id == ID_UI_LANG && HIWORD(wp) == CBN_SELCHANGE) {
@@ -1840,6 +2346,60 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             const std::wstring detail =
                 hd_detail.empty() ? std::wstring(S(L"error desconocido", L"unknown error")) : hd_detail;
             message(S(L"No se pudo instalar el pack HD: ", L"Could not install the HD pack: ") + detail);
+        }
+        return 0;
+    }
+    case WM_APP_DS_MUSIC_PROGRESS: {
+        std::unique_ptr<std::wstring> line(reinterpret_cast<std::wstring *>(lp));
+        if (line) {
+            const bool progress = line->rfind(L"progress ", 0) == 0;
+            if (!progress)
+                ds_music_detail = *line;
+            message(progress ? ds_music_progress_text(*line) : *line);
+        }
+        return 0;
+    }
+    case WM_APP_DS_MUSIC_DONE: {
+        const int code = (int)wp;
+        ds_music_busy = false;
+        EnableWindow(GetDlgItem(window, ID_DS_MUSIC_INSTALL), TRUE);
+        EnableWindow(GetDlgItem(window, ID_DS_MUSIC), TRUE);
+        update_ds_music_status();
+        if (code == 0) {
+            check(ID_DS_MUSIC, true);
+            config.ds_music = true;
+            message(S(L"Mod de música de DS instalado. Pulsa Guardar o Jugar para usarlo.",
+                      L"DS soundtrack mod installed. Press Save or Play to use it."));
+        } else {
+            const std::wstring detail =
+                ds_music_detail.empty() ? std::wstring(S(L"error desconocido", L"unknown error")) : ds_music_detail;
+            message(S(L"No se pudo instalar la música de DS: ", L"Could not install the DS soundtrack: ") + detail);
+        }
+        return 0;
+    }
+    case WM_APP_SAVE_EDITOR_PROGRESS: {
+        std::unique_ptr<std::wstring> line(reinterpret_cast<std::wstring *>(lp));
+        if (line) {
+            const bool progress = line->rfind(L"progress ", 0) == 0;
+            if (!progress)
+                save_editor_detail = *line;
+            message(progress ? save_editor_progress_text(*line) : *line);
+        }
+        return 0;
+    }
+    case WM_APP_SAVE_EDITOR_DONE: {
+        const int code = (int)wp;
+        save_editor_busy = false;
+        EnableWindow(GetDlgItem(window, ID_SAVE_EDITOR_INSTALL), TRUE);
+        update_save_editor_status();
+        if (code == 0) {
+            message(S(L"Editor de partidas instalado. Pulsa «Abrir editor» para iniciarlo.",
+                      L"Save editor installed. Press \"Open editor\" to launch it."));
+        } else {
+            const std::wstring detail =
+                save_editor_detail.empty() ? std::wstring(S(L"error desconocido", L"unknown error"))
+                                           : save_editor_detail;
+            message(S(L"No se pudo instalar el editor de partidas: ", L"Could not install the save editor: ") + detail);
         }
         return 0;
     }

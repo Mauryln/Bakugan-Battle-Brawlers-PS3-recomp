@@ -9,7 +9,7 @@ cbuffer FsrConstants : register(b0) {
     uint4 viewport_sizes; // xy = fitted output, zw = input
     uint4 viewport_origin;
     uint4 grading;        // x=saturation y=contrast z=gamma w=enable
-    uint4 post;           // x=deband/dither enable
+    uint4 post;           // x=deband/dither enable, y=battlefield, z=active flips
 };
 float3 apply_grade(float3 c) {
     float sat = asfloat(grading.x), con = asfloat(grading.y);
@@ -190,6 +190,161 @@ float4 smaa_scene_blend_main(float4 p : SV_Position) : SV_Target {
     else
         offset.x = (w.b > w.a ? -w.b : w.a) * texel.x;
     return float4(input_color.SampleLevel(clamp_sampler, uv + offset, 0).rgb, 1.0);
+}
+// Screen-space weather, evaluated once on the guest scene, before the HUD.
+// Use height units for round droplets and grains at every raster size.
+float2 arena_hash(float2 cell) {
+    float3 h = frac(cell.xyx * float3(0.1031, 0.1030, 0.0973));
+    h += dot(h, h.yzx + 33.33);
+    return frac((h.xx + h.yz) * h.zy);
+}
+
+float4 arena_scene(float2 uv, bool aa) {
+    float2 size = float2(viewport_sizes.zw);
+    float2 aspect = float2(size.x / size.y, 1);
+    float2 p = (uv - 0.5) * aspect;
+    float t = float(post.z) / 30.0;
+    float fade = smoothstep(0.0, 0.45, t);
+    float2 bend = 0;
+    float3 light = 0;
+    float shade = 0;
+    float edge = smoothstep(0.09, 0.51, length(uv - 0.5));
+
+    [branch] if (post.y == 1) {
+        // Pyrus: rising ribbons of hot air, strongest above the ground.
+        float phase = t * 1.13 + p.x * 1.5;
+        float wave = 0.28 + 0.72 * pow(saturate(0.5 + 0.5 * sin(phase)), 3.0);
+        float heat = wave * smoothstep(-0.42, 0.35, p.y) * (0.35 + 0.65 * edge);
+        float curl = sin(p.x * 19 + p.y * 9 + t * 2.1);
+        bend = heat * float2(0.0045 * sin(p.y * 63 + 2.6 * curl + t * 5.5),
+                             0.0022 * sin(p.x * 51 + p.y * 25 + t * 4.7 + curl));
+        light = heat * float3(0.039, 0.014, 0.002);
+    } else if (post.y == 2) {
+        // Aquos: staggered impacts, convex refraction and a falling meniscus.
+        [unroll] for (int layer = 0; layer < 2; ++layer) {
+            float scale = layer == 0 ? 3.6 : 7.7;
+            float2 grid = p * scale + float2(28.3, 11.7) * (layer + 1);
+            float2 cell = floor(grid);
+            float clock = t * 0.26 + arena_hash(cell).x;
+            float2 seed = arena_hash(cell + floor(clock) * 17.71);
+            float age = frac(clock);
+            float burst = step(0.55, seed.x);
+            float life = smoothstep(0.0, 0.012, age) * (1 - smoothstep(0.32, 0.54, age));
+            float2 hit = frac(grid) - (float2(0.29, 0.22) + seed * float2(0.42, 0.21));
+            float fall = pow(saturate((age - 0.055) * 2.0), 1.65) * 0.41;
+            float2 q = hit - float2(0, fall);
+            q.x += 0.014 * sin(hit.y * 27 + seed.y * 18) * smoothstep(0, 0.08, hit.y);
+            q.y *= 1.0 - age * 0.48;
+            float radius = (0.052 + seed.x * 0.093) * (1 + 0.32 * exp(-age * 30));
+            radius *= 1 - burst * 0.57 * smoothstep(0.012, 0.07, age);
+            float2 n = q / radius;
+            float r = length(n);
+            float mask = life * smoothstep(0.05, 0.26, length(p)) * step(0.48, seed.y);
+            // A spreading impact ring breaks into beads, then drains down the glass.
+            float impact = saturate(age * 12);
+            float ring = (1 - smoothstep(0.003, 0.023, abs(length(hit) - 0.05 - 0.19 * impact)))
+                         * mask * (1 - impact);
+            bend += hit * ring * 0.35 / scale;
+            light += ring * float3(0.31, 0.41, 0.47);
+            if (layer == 0 && burst > 0 && mask > 0) {
+                [unroll] for (int k = 0; k < 4; ++k) {
+                    float angle = seed.y * 8 + k * 1.57;
+                    float2 bead = hit - float2(cos(angle), sin(angle)) * (0.07 + 0.14 * impact);
+                    bead.y -= age * age * (1.3 + k * 0.55);
+                    float drop = mask * (1 - smoothstep(0.11, 0.25, age))
+                               * (1 - smoothstep(0.012, 0.028, length(bead)));
+                    bend -= bead * drop * 0.18;
+                    shade += drop * 0.34;
+                    light += drop * saturate(0.36 - bead.y * 27) * float3(0.6, 0.8, 1);
+                }
+            }
+            float trail = mask * burst * smoothstep(0, 0.035, hit.y)
+                        * smoothstep(0, 0.03, fall - hit.y);
+            float stream = trail * (1 - smoothstep(0.009, 0.026, abs(q.x)));
+            bend.x -= stream * q.x / scale;
+            shade += stream * 0.22;
+            light += stream * saturate(0.35 - 24 * q.x) * float3(0.28, 0.39, 0.47);
+            float lens = mask * (1 - smoothstep(0.88, 1.0, r));
+            float rim = mask * (1 - smoothstep(0.02, 0.13, abs(r - 0.89)));
+            float glint = 1 - smoothstep(0.045, 0.22, length(n + float2(0.32, 0.55)));
+            bend -= q / scale * (0.55 * lens + 0.32 * rim);
+            shade += 0.12 * lens + 0.22 * rim;
+            light += float3(0.74, 0.93, 1.0) *
+                     (lens * (0.06 + 0.52 * glint) + rim * saturate(-n.y) * 0.46);
+        }
+    } else if (post.y == 3) {
+        // Ventus: curved, tapered streaks in successive gusts.
+        float gust = pow(saturate(0.5 + 0.5 * sin(1.62 * t - 1.1 * p.x)), 3.0);
+        float wind = p.y + p.x * 0.18 + 0.042 * sin(4 * p.x - t * 3.1 + p.y * 5);
+        float streaks = 0;
+        [unroll] for (int i = 0; i < 2; ++i) {
+            float2 g = float2(p.x * 1.38 - t * (2.2 + 0.45 * i), wind * (12 + 7 * i) + 3.1 * i);
+            float2 seed = arena_hash(floor(g));
+            float2 q = frac(g) - float2(0.5, 0.18 + seed.y * 0.64);
+            float taper = saturate(1 - abs(q.x) * 2.2);
+            streaks += taper * (1 - smoothstep(0.0, 0.016 + 0.063 * seed.x, abs(q.y)));
+        }
+        float strength = gust * (0.35 + edge * 0.65);
+        bend.y = 0.0023 * strength * sin(wind * 52 - t * 5);
+        light = float3(0.68, 1.0, 0.91) * strength * (0.035 + 0.32 * streaks);
+    } else if (post.y == 4) {
+        // Subterra: wind-borne grit in three depth planes.
+        float dust = smoothstep(-0.4, 0.8, sin(t * 1.37 - p.x * 2.8));
+        float density = dust * (0.24 + 0.76 * edge);
+        [unroll] for (int j = 0; j < 3; ++j) {
+            float2 g = (p + float2(-0.15, 0.085) * t * (1 + j * 0.42)) * (22 - j * 6);
+            g.y += 0.24 * sin(g.x * 0.55 + t * 1.6);
+            float2 seed = arena_hash(floor(g));
+            float2 q = frac(g) - 0.15 - 0.7 * seed;
+            float r = max(abs(q.x + q.y * 0.36), abs(q.y * 1.4 - q.x * 0.23));
+            float grain = density * step(0.76, seed.x) * (1 - smoothstep(0.012, 0.045 + 0.04 * seed.y, r));
+            shade += grain * 0.78;
+            light += float3(0.65, 0.39, 0.14) * grain * (0.32 + 0.68 * seed.y);
+        }
+        float veil = density * smoothstep(0.0, 0.5, p.y);
+        shade += veil * 0.15;
+        light += veil * float3(0.13, 0.08, 0.035);
+    } else if (post.y == 5) {
+        // Haos: stagger small golden glints away from the reticle.
+        float2 grid = p * 3.4 + 8.5;
+        float2 cell = floor(grid);
+        float clock = t * 0.36 + arena_hash(cell).x;
+        float2 seed = arena_hash(cell + floor(clock) * 9.73);
+        float pulse = smoothstep(0, 0.09, frac(clock)) * (1 - smoothstep(0.09, 0.34, frac(clock)));
+        float2 d = abs(frac(grid) - (0.32 + 0.36 * seed) + float2(0, 0.15 * (frac(clock) - 0.15)));
+        float halo = exp(-dot(d, d) * 66);
+        float rays = exp(-d.x * 9 - d.y * 125) + exp(-d.y * 14 - d.x * 90);
+        light = float3(1, 0.91, 0.59) * pulse * smoothstep(0.12, 0.31, length(p))
+              * (0.24 * halo + 1.55 * rays);
+    } else if (post.y == 6) {
+        // Keep the peripheral shadow while a circular aperture closes and reopens.
+        float close = 0.5 - 0.5 * cos(t * 0.78539816);
+        // Leave room for the player below and left of the aiming reticle.
+        float radius = lerp(0.93, 0.35, close);
+        float aperture = smoothstep(radius - 0.045, radius + 0.095,
+                                    length(p - float2(-0.11, 0.105)));
+        float vignette = smoothstep(0.38, 1.24, length(uv * 2 - 1));
+        shade = lerp(0.46 * vignette, 0.985, aperture * close);
+        light = shade * float3(0.055, 0.012, 0.093) * (1 - close * 0.9);
+    }
+
+    float2 sample_uv = uv + fade * bend / aspect;
+    if (aa) {
+        int2 ip = clamp(int2(sample_uv * size), 0, int2(size) - 1);
+        float4 w = aux_texture.Load(int3(ip, 0));
+        if (max(w.r, w.g) > max(w.b, w.a))
+            sample_uv.y += (w.r > w.g ? -w.r : w.g) / size.y;
+        else
+            sample_uv.x += (w.b > w.a ? -w.b : w.a) / size.x;
+    }
+    float4 scene = input_color.SampleLevel(clamp_sampler, sample_uv, 0);
+    return float4(scene.rgb * (1 - fade * saturate(shade)) + fade * light, scene.a);
+}
+float4 arena_smaa_main(float4 p : SV_Position) : SV_Target {
+    return arena_scene(p.xy / float2(viewport_sizes.zw), true);
+}
+float4 arena_main(float4 p : SV_Position) : SV_Target {
+    return arena_scene(p.xy / float2(viewport_sizes.zw), false);
 }
 float4 copy_main(float4 p : SV_Position) : SV_Target {
     float2 uv = (p.xy - viewport_origin.xy) / float2(viewport_sizes.xy);

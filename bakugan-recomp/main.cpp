@@ -1340,6 +1340,7 @@ int main(int argc, char** argv)
              * (PS3_HD_TEX=2 in the environment must not re-enable it). On is
              * left alone: the runtime auto-detects the installed pack. */
             if (!cfg.hd_textures) _putenv_s("PS3_HD_TEX", "0");
+            set_default("PS3_DS_MUSIC", cfg.ds_music ? L"1" : L"0");
             const bool default_input = !player::has_input_overrides(cfg);
             if (!default_input && !getenv("PS3_PLAYER_CONFIG")) {
                 const std::wstring wpath = player::config_path();
@@ -1415,7 +1416,7 @@ int main(int argc, char** argv)
                 "PS3_PLAYER_CONFIG", "PS3_INTERNAL", PS3_ENV_RENDER_RESOLUTION, "PS3_RENDER_SCALE", "PS3_OUTPUT", "PS3_AA",
                 PS3_ENV_FRAME_GEN, "PS3_FPS_CAP", "PS3_TICK_HZ", "PS3_WINDOW_MODE",
                 "PS3_WINDOW_MONITOR", "PS3_LANG", "PS3_ANISO",
-                "PS3_LOD_BIAS", "PS3_GRADE", "PS3_BUTTON_PROMPTS",
+                "PS3_LOD_BIAS", "PS3_GRADE", "PS3_BUTTON_PROMPTS", "PS3_DS_MUSIC",
                 "SPU_INTERP_UNLIFTED", "RSX_ACCUM_FRAME", "GCM_FULL_FRAMES",
                 "RSX_PACK_WORKERS", "RSX_DXC_PATH", "RSX_VS_DUMP_HASH", "PAD_REPLAY", "PAD_CLOCK",
                 "PS3_SAVEDATA_CHOICE"};
@@ -1564,6 +1565,8 @@ int main(int argc, char** argv)
         bakugan_install_portrait_patch(ppu_vfs_root);
         bakugan_install_portrait_d00_bridge(ppu_vfs_root);
     }
+    extern bool bakugan_install_ds_music_bridge(const char* vfs_root);
+    bakugan_install_ds_music_bridge(ppu_vfs_root);
     ppu_sysprx_register();   /* boot-critical CRT */
     ppu_fs_register();       /* cellFs over the game directory */
     lv2_init_syscalls();     /* the lv2 syscall table */

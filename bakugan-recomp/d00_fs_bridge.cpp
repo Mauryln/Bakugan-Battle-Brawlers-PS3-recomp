@@ -2,6 +2,8 @@
 #define NOMINMAX
 #endif
 #include "d00_overlay.h"
+#include "arena_archive.h"
+#include "ds_music_mod.h"
 #include "portrait_patch.h"
 
 #include <atomic>
@@ -15,6 +17,7 @@
 namespace {
 
 bakugan::D00Overlay g_d00_overlay;
+bakugan::arena::Archive g_arena_archive;
 std::mutex g_d00_fd_mtx;
 bakugan::D00PathKind g_d00_fd_kind[FS_MAX] = {};
 uint64_t g_d00_fd_pos[FS_MAX] = {};
@@ -159,11 +162,39 @@ struct PortraitArcBridge {
 };
 
 PortraitArcBridge g_portrait_fs;
+bakugan::DsMusicMod g_ds_music;
 
 void d00_cellFsOpen(ppu_context *ctx) {
     char gpath[1024] = {};
     guest_strcpy(gpath, static_cast<uint32_t>(ctx->gpr[3]), sizeof(gpath));
+    const uint32_t flags = static_cast<uint32_t>(ctx->gpr[4]);
     const uint32_t fd_ptr = static_cast<uint32_t>(ctx->gpr[5]);
+
+    if (g_ds_music.active && (flags & 0x3u) == CELL_FS_O_RDONLY) {
+        if (const std::string *override_path = g_ds_music.lookup(gpath)) {
+            const int hfd = open(override_path->c_str(), O_RDONLY | O_BINARY, 0666);
+            if (hfd >= 0) {
+                FILE *f = fdopen(hfd, "rb");
+                if (f) {
+                    const int fd = fd_alloc_file(f);
+                    if (fd >= 0) {
+                        if (fd_ptr)
+                            vm_write32(fd_ptr, static_cast<uint32_t>(fd));
+                        g_fd_usm[fd] = 0;
+                        std::strncpy(g_fd_path[fd], gpath, sizeof(g_fd_path[fd]) - 1);
+                        g_fd_path[fd][sizeof(g_fd_path[fd]) - 1] = '\0';
+                        fprintf(stderr, "[audio-mod] open '%s' -> '%s' (fd %d)\n",
+                                gpath, override_path->c_str(), fd);
+                        ctx->gpr[3] = CELL_OK;
+                        return;
+                    }
+                    std::fclose(f);
+                } else {
+                    close(hfd);
+                }
+            }
+        }
+    }
 
     cellFsOpen(ctx);
     if (ctx->gpr[3] != CELL_OK || !fd_ptr)
@@ -195,6 +226,19 @@ void d00_cellFsStat(ppu_context *ctx) {
     char gpath[1024] = {};
     guest_strcpy(gpath, static_cast<uint32_t>(ctx->gpr[3]), sizeof(gpath));
     const uint32_t sb = static_cast<uint32_t>(ctx->gpr[4]);
+
+    if (g_ds_music.active) {
+        if (const std::string *override_path = g_ds_music.lookup(gpath)) {
+            fs_stat64_t st{};
+            if (FS_STAT64(override_path->c_str(), &st) == 0) {
+                if (sb)
+                    write_stat(sb, CELL_FS_S_IFREG | 0x1B6, static_cast<uint64_t>(st.st_size));
+                ctx->gpr[3] = CELL_OK;
+                return;
+            }
+        }
+    }
+
     const bakugan::D00PathKind kind = bakugan::classify_d00_path(gpath);
 
     if (kind == bakugan::D00PathKind::Bin && g_d00_overlay.active) {
@@ -361,6 +405,7 @@ void d00_cellFsRead(ppu_context *ctx) {
             const int64_t p = FS_TELL64(g_files[fd]);
             const uint64_t new_pos = (p >= 0) ? static_cast<uint64_t>(p) : cur_pos;
             const size_t got = (new_pos > cur_pos) ? static_cast<size_t>(new_pos - cur_pos) : 0u;
+            g_arena_archive.observe(cur_pos, got);
             if (got > 0u && g_portrait_fs.apply_slice(cur_pos, vm_base + buf, got))
                 ps3_guest_stamp(buf, static_cast<uint32_t>(got));
             std::lock_guard<std::mutex> lock(g_d00_fd_mtx);
@@ -395,6 +440,8 @@ void d00_cellFsAioRead(ppu_context *ctx) {
         kind == bakugan::D00PathKind::Arc && g_portrait_fs.overlaps(offset, size);
     if (!handle_virtual && !handle_portrait) {
         cellFsAioRead(ctx);
+        if (kind == bakugan::D00PathKind::Arc && ctx->gpr[3] == CELL_OK)
+            g_arena_archive.observe(offset, size);
         return;
     }
 
@@ -468,8 +515,17 @@ bool bakugan_install_naga_d00_overlay(const char *vfs_root) {
     return true;
 }
 
+bool bakugan_install_ds_music_bridge(const char *vfs_root) {
+    if (!g_ds_music.init(vfs_root))
+        return false;
+    printf("[audio-mod] DS soundtrack active (%zu tracks from %s)\n",
+           g_ds_music.tracks.size(), g_ds_music.mod_dir.c_str());
+    return true;
+}
+
 extern "C" void ppu_fs_register(void) {
-    if (g_d00_overlay.active || g_portrait_fs.active) {
+    g_arena_archive.init(ppu_vfs_root);
+    if (g_d00_overlay.active || g_portrait_fs.active || g_ds_music.active || !g_arena_archive.entries.empty()) {
         // First-match-wins in ppu_hle.cpp: register D00 overlay wrappers before upstream cellFs.
         ps3_hle_register_ctx(ps3_compute_nid("cellFsOpen"),  "cellFsOpen",  d00_cellFsOpen);
         ps3_hle_register_ctx(ps3_compute_nid("cellFsClose"), "cellFsClose", d00_cellFsClose);
