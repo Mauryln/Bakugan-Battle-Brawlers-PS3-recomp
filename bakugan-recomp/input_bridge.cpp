@@ -106,6 +106,7 @@ struct PortState {
     ps3_host_pad_report report{};
     player::MotionPulse pulse{};
     player::SixaxisState sixaxis{};
+    player::RollingAssistState rolling_assist{};
 };
 std::array<PortState, MAX_PORTS> ports{};
 std::array<std::atomic<uint64_t>, MAX_PORTS> shake_read_until{};
@@ -458,6 +459,7 @@ ps3_host_pad_report to_host_report(const player::Report &r) {
 }
 ps3_host_pad_report sample_gamepad(player::Device *device, int port, bool foreground, ULONGLONG now,
                                    float dt_sec, PortState &state, bool shake_battle,
+                                   bool rolling_active = false,
                                    player::HostMotion *out_motion = nullptr) {
     std::array<float, player::ACTION_COUNT> gp_values{};
     std::array<float, 3> a{0.0f, 9.80665f, 0.0f}, g{};
@@ -474,6 +476,7 @@ ps3_host_pad_report sample_gamepad(player::Device *device, int port, bool foregr
     } else {
         state.pulse = {};
         state.sixaxis = {};
+        state.rolling_assist = {};
     }
     float shake_x = std::numeric_limits<float>::quiet_NaN();
     float shake_y = std::numeric_limits<float>::quiet_NaN();
@@ -481,7 +484,7 @@ ps3_host_pad_report sample_gamepad(player::Device *device, int port, bool foregr
         player::read_shake_stick(config, *device, port, shake_x, shake_y);
     const ps3_host_pad_report report = to_host_report(player::make_gamepad_report(
         gp_values, config, real, a, g, dt_sec, now, state.sixaxis, state.pulse,
-        shake_battle, shake_x, shake_y));
+        shake_battle, shake_x, shake_y, rolling_active, &state.rolling_assist));
     const int mode = !real ? 0 : (config.motion == player::MotionMode::Auto ? 1 : 2);
     pad_shake_dx[port].store(std::isfinite(shake_x) ? std::lround(shake_x * 100.0f) : 0,
                              std::memory_order_relaxed);
@@ -496,7 +499,8 @@ void reset_keyboard_state(MouseCapture &capture,
                           float &mouse_virt_x, float &mouse_virt_y,
                           float &mouse_look_x, float &mouse_look_y,
                           player::SixaxisState &kb_sixaxis,
-                          player::MotionPulse &pulse) {
+                          player::MotionPulse &pulse,
+                          player::RollingAssistState &rolling_assist) {
     release_cursor_clip(capture.clipped);
     capture.window = nullptr;
     rsx_d3d12_backend_take_mouse_wheel(); /* drop notches while unfocused or unassigned */
@@ -512,6 +516,7 @@ void reset_keyboard_state(MouseCapture &capture,
     mouse_look_y = 0.0f;
     kb_sixaxis = {};
     pulse = {};
+    rolling_assist = {};
 }
 
 ps3_host_pad_report sample_keyboard(bool foreground, HWND hwnd, MouseCapture &capture,
@@ -520,7 +525,9 @@ ps3_host_pad_report sample_keyboard(bool foreground, HWND hwnd, MouseCapture &ca
                                     player::SixaxisState &kb_sixaxis,
                                     const VirtualMouse &vm, ULONGLONG now, float dt_sec,
                                     player::MotionPulse &pulse,
-                                    const player::HostMotion &mirrored_motion, bool shake_battle) {
+                                    const player::HostMotion &mirrored_motion, bool shake_battle,
+                                    bool rolling_active,
+                                    player::RollingAssistState &rolling_assist) {
     std::array<float, player::ACTION_COUNT> kb_values{};
     const bool overlay_open = bakugan_savedata_overlay_active();
     int raw_dx = 0, raw_dy = 0;
@@ -588,11 +595,12 @@ ps3_host_pad_report sample_keyboard(bool foreground, HWND hwnd, MouseCapture &ca
         }
     } else {
         reset_keyboard_state(capture, mouse_virt_x, mouse_virt_y, mouse_look_x, mouse_look_y,
-                             kb_sixaxis, pulse);
+                             kb_sixaxis, pulse, rolling_assist);
     }
     ps3_host_pad_report result = to_host_report(player::make_keyboard_mouse_report(
         kb_values, mouse_virt_x, mouse_virt_y, config, dt_sec, now, kb_sixaxis, pulse,
-        foreground && !overlay_open, mirrored_motion, shake_battle, raw_dx, raw_dy));
+        foreground && !overlay_open, mirrored_motion, shake_battle, raw_dx, raw_dy,
+        rolling_active && foreground && !overlay_open, &rolling_assist));
     if (foreground && !overlay_open && vm.active)
         result.buttons |= (uint16_t)vm.segs[vm.cur].pad;
     if (foreground && !overlay_open && config.pc_controls) {
@@ -617,6 +625,7 @@ unsigned __stdcall run(void *arg) {
     }
     player::MotionPulse kb_pulse;
     player::SixaxisState kb_sixaxis;
+    player::RollingAssistState kb_rolling_assist;
     MouseCapture capture;
     float mouse_virt_x = 0.0f;
     float mouse_virt_y = 0.0f;
@@ -698,8 +707,10 @@ unsigned __stdcall run(void *arg) {
             const char *value = getenv("SIXAXIS_SHAKE_CONTEXT");
             return (value && *value) ? atoi(value) : 1;
         }();
+        const unsigned current_flip = cellGcm_flip_request_count();
+        const bool rolling_overlay_open = bakugan_savedata_overlay_active();
         const player::GameInputContext active_context =
-            player::current_context(cellGcm_flip_request_count());
+            player::current_context(current_flip);
         const bool motion_minigame = shake_context != 0 &&
             (active_context == player::GameInputContext::PowerBattle ||
              active_context == player::GameInputContext::SyncBattle);
@@ -721,8 +732,11 @@ unsigned __stdcall run(void *arg) {
             player::HostMotion sampled_motion;
             const bool shake_battle = motion_minigame ||
                 now < shake_read_until[p].load(std::memory_order_relaxed);
+            const bool rolling_active = foreground && !rolling_overlay_open &&
+                player::is_rolling_port(p, current_flip);
             next_ports[p].report =
-                sample_gamepad(dev, p, foreground, now, dt_sec, next_ports[p], shake_battle, &sampled_motion);
+                sample_gamepad(dev, p, foreground, now, dt_sec, next_ports[p], shake_battle,
+                               rolling_active, &sampled_motion);
             dialog_buttons |= exit_buttons(next_ports[p].report);
             if (p == 0)
                 primary_motion = sampled_motion;
@@ -740,13 +754,16 @@ unsigned __stdcall run(void *arg) {
                                                          : player::ButtonPromptStyle::PlayStation;
             const bool shake_battle = motion_minigame ||
                 now < shake_read_until[kb_p].load(std::memory_order_relaxed);
+            const bool rolling_active = foreground && !rolling_overlay_open &&
+                player::is_rolling_port(kb_p, current_flip);
             next_ports[kb_p].report = sample_keyboard(foreground, hwnd, capture, mouse_virt_x, mouse_virt_y,
-                mouse_look_x, mouse_look_y, kb_sixaxis, vm, now, dt_sec, kb_pulse, primary_motion, shake_battle);
+                mouse_look_x, mouse_look_y, kb_sixaxis, vm, now, dt_sec, kb_pulse, primary_motion, shake_battle,
+                rolling_active, kb_rolling_assist);
             if (!ports[kb_p].connected || ports[kb_p].is_gamepad)
                 fprintf(stderr, "[input] P%d: keyboard/mouse%s\n", kb_p + 1, vm.active ? " (script)" : "");
         } else {
             reset_keyboard_state(capture, mouse_virt_x, mouse_virt_y, mouse_look_x, mouse_look_y,
-                                 kb_sixaxis, kb_pulse);
+                                 kb_sixaxis, kb_pulse, kb_rolling_assist);
             if (assignment.gamepad_count == 0 && (first_tick || ports[0].connected))
                 fprintf(stderr, "[input] no input ports assigned\n");
         }
@@ -774,7 +791,7 @@ unsigned __stdcall run(void *arg) {
             config.pc_controls, dialog_buttons, close_window);
         if (consume_exit_input) {
             reset_keyboard_state(capture, mouse_virt_x, mouse_virt_y, mouse_look_x, mouse_look_y,
-                                 kb_sixaxis, kb_pulse);
+                                 kb_sixaxis, kb_pulse, kb_rolling_assist);
             for (auto& port : next_ports)
                 port.report = neutral_report();
         }

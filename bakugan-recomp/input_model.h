@@ -16,6 +16,12 @@ struct MotionPulse {
     uint64_t start = 0;
     bool held = false, active = false;
 };
+struct RollingAssistState {
+    MotionPulse jump_pulse{};
+    bool steer_toggled = false;
+    bool r2_held = false;
+    bool r2_release_gate = false;
+};
 struct ShakeState {
     float stick_x = 0.0f, stick_y = 0.0f;
     float strength = 0.0f;
@@ -42,6 +48,15 @@ constexpr float SIXAXIS_YAW_COUNTS_PER_90DPS = 123.0f;
 // +1.10G/frame rolling jump threshold (~+0.57G per 33 ms frame).
 constexpr float SIXAXIS_THROW_Y_COUNTS = 340.0f;
 constexpr float SIXAXIS_SENSOR_Y_RISE_RATE = 5.5f;
+// During rolling (func_000C6F90), sensors[1] is used solely for jump detection
+// (single-frame delta_Y > +1.10G). Holding sensors[1] at the canonical -1.0G rest
+// level (399) suppresses spurious gyro/accel/stick-Y spikes while Cross/A injects
+// a clean 80 ms upward pulse (900) across all MotionModes without affecting X/Z steering.
+constexpr uint16_t SIXAXIS_REST_SENSOR_Y = 399;
+constexpr uint16_t SIXAXIS_JUMP_SENSOR_Y = 900;
+constexpr uint64_t SIXAXIS_JUMP_PULSE_MS = 80;
+constexpr float SIXAXIS_REST_PITCH_MAX_RAD = 1.10f;
+constexpr float SIXAXIS_ROLLING_ACCEL_Z_DEADZONE = 2.5f;
 // Soften binary DualShock 3 small motor relative to the large motor on modern host gamepads.
 constexpr float SMALL_MOTOR_BALANCE = 0.70f;
 
@@ -207,7 +222,7 @@ inline void step_sixaxis(SixaxisState &s, float raw_tilt_x, float raw_tilt_y, fl
             s.accel = raw_accel;
             s.roll_angle = accel_roll;
             s.pitch_angle = accel_pitch;
-            s.rest_pitch = std::clamp(accel_pitch, -0.60f, 0.60f);
+            s.rest_pitch = std::clamp(accel_pitch, -SIXAXIS_REST_PITCH_MAX_RAD, SIXAXIS_REST_PITCH_MAX_RAD);
             s.yaw_angle = 0.0f;
             s.steady_sec = 0.0f;
             s.accel_seeded = true;
@@ -250,11 +265,15 @@ inline void step_sixaxis(SixaxisState &s, float raw_tilt_x, float raw_tilt_y, fl
             bool steady_level = (std::abs(raw_gyro[0]) <= gz_dz + 0.02f) &&
                                 (std::abs(raw_gyro[1]) <= gz_dz + 0.02f) &&
                                 (std::abs(raw_gyro[2]) <= gz_dz + 0.02f) &&
-                                (std::abs(s.roll_angle) < 0.12f);
+                                (std::abs(s.roll_angle) < 0.25f);
             if (steady_level) {
                 s.steady_sec += dt_sec;
-                if (s.steady_sec > 0.6f)
-                    s.rest_pitch = ema_step(s.rest_pitch, std::clamp(s.pitch_angle, -0.60f, 0.60f), dt_sec, 3.0f);
+                if (s.steady_sec > 0.4f) {
+                    s.rest_pitch = ema_step(
+                        s.rest_pitch,
+                        std::clamp(s.pitch_angle, -SIXAXIS_REST_PITCH_MAX_RAD, SIXAXIS_REST_PITCH_MAX_RAD),
+                        dt_sec, 1.2f);
+                }
             } else {
                 s.steady_sec = 0.0f;
             }
@@ -325,6 +344,14 @@ inline void step_sixaxis(SixaxisState &s, float raw_tilt_x, float raw_tilt_y, fl
     out_tilt_x = std::clamp(s.tilt_x, -1.0f, 1.0f);
     out_tilt_y = std::clamp(s.tilt_y, -1.0f, 1.0f);
     out_accel = s.accel;
+    if (real_active && std::abs(s.rest_pitch) > 1e-4f) {
+        const float c = std::cos(s.rest_pitch);
+        const float sn = std::sin(s.rest_pitch);
+        const float ay = out_accel[1];
+        const float az = out_accel[2];
+        out_accel[1] = ay * c - az * sn;
+        out_accel[2] = ay * sn + az * c;
+    }
     if (cfg.gyro_invert_x)
         out_accel[0] = -out_accel[0];
     out_gyro = s.gyro;
@@ -564,21 +591,80 @@ inline bool physical_shake_active(SixaxisState &state, const std::array<float, 3
     return now < state.physical_shake_until_ms;
 }
 
+inline void apply_rolling_steer_toggle(std::array<float, ACTION_COUNT> &values, bool toggle_enabled,
+                                       bool rolling_active, bool shake_battle,
+                                       RollingAssistState *assist) {
+    if (!assist)
+        return;
+    const bool r2_pressed = values[R2] > 0.25f;
+    const bool r2_rising = r2_pressed && !assist->r2_held;
+    assist->r2_held = r2_pressed;
+    if (!rolling_active || shake_battle || !toggle_enabled) {
+        assist->steer_toggled = false;
+        assist->r2_release_gate = false;
+        return;
+    }
+    if (!r2_pressed)
+        assist->r2_release_gate = false;
+    if (r2_rising) {
+        assist->steer_toggled = !assist->steer_toggled;
+        if (!assist->steer_toggled)
+            assist->r2_release_gate = true;
+    }
+    if (assist->steer_toggled)
+        values[R2] = 1.0f;
+    else if (assist->r2_release_gate)
+        values[R2] = 0.0f;
+}
+
+inline void apply_rolling_cross_jump(const std::array<float, ACTION_COUNT> &values,
+                                     bool rolling_active, bool shake_battle,
+                                     bool throw_pulse_active, uint64_t now,
+                                     RollingAssistState *assist, Report &report) {
+    if (!assist)
+        return;
+    const bool cross_pressed = values[CROSS] > 0.25f;
+    if (!rolling_active || shake_battle) {
+        assist->jump_pulse.active = false;
+        assist->jump_pulse.held = cross_pressed;
+        return;
+    }
+    if (cross_pressed && !assist->jump_pulse.held) {
+        assist->jump_pulse.start = now;
+        assist->jump_pulse.active = true;
+    }
+    assist->jump_pulse.held = cross_pressed;
+    if (assist->jump_pulse.active) {
+        if (now - assist->jump_pulse.start < SIXAXIS_JUMP_PULSE_MS) {
+            report.sensors[1] = SIXAXIS_JUMP_SENSOR_Y;
+            return;
+        }
+        assist->jump_pulse.active = false;
+    }
+    if (!throw_pulse_active)
+        report.sensors[1] = SIXAXIS_REST_SENSOR_Y;
+}
+
 inline Report make_gamepad_report(const std::array<float, ACTION_COUNT> &values, const Config &config,
                                   bool has_sensors, const std::array<float, 3> &accel,
                                   const std::array<float, 3> &gyro, float dt_sec, uint64_t now,
                                   SixaxisState &sixaxis, MotionPulse &pulse,
                                   bool shake_battle = false,
                                   float shake_stick_x = std::numeric_limits<float>::quiet_NaN(),
-                                  float shake_stick_y = std::numeric_limits<float>::quiet_NaN()) {
+                                  float shake_stick_y = std::numeric_limits<float>::quiet_NaN(),
+                                  bool rolling_active = false,
+                                  RollingAssistState *rolling_assist = nullptr) {
+    auto eff_values = values;
+    apply_rolling_steer_toggle(eff_values, config.toggle_steer_rolling, rolling_active, shake_battle,
+                               rolling_assist);
     const bool real = has_sensors && config.motion != MotionMode::RightStick && finite_motion(accel, gyro);
     const bool hybrid_shake = shake_battle && real && config.motion == MotionMode::Auto;
     if (!hybrid_shake)
         sixaxis.physical_shake_until_ms = 0;
     const bool use_stick_shake = shake_battle && (!real ||
         (hybrid_shake && !physical_shake_active(sixaxis, accel, gyro, now)));
-    const float stick_x = values[R_RIGHT] - values[R_LEFT];
-    const float stick_y = values[R_DOWN] - values[R_UP];
+    const float stick_x = eff_values[R_RIGHT] - eff_values[R_LEFT];
+    const float stick_y = eff_values[R_DOWN] - eff_values[R_UP];
     /* The caller passes the undeadzoned right stick for the shake only: small
      * wiggles must register in the minigame without changing the reported
      * right stick or the tilt, so the mapped values stay untouched. */
@@ -589,18 +675,31 @@ inline Report make_gamepad_report(const std::array<float, ACTION_COUNT> &values,
     std::array<float, 3> filtered_accel{}, filtered_gyro{};
     step_sixaxis(sixaxis, stick_x, stick_y, 0.0f, real, accel, gyro, config, dt_sec,
                  tilt_x, tilt_y, filtered_accel, filtered_gyro);
+    if (rolling_active && !shake_battle && real) {
+        const float az = filtered_accel[2];
+        const float mag = std::abs(az);
+        if (mag <= SIXAXIS_ROLLING_ACCEL_Z_DEADZONE) {
+            filtered_accel[2] = 0.0f;
+        } else {
+            const float scaled = (mag - SIXAXIS_ROLLING_ACCEL_Z_DEADZONE) *
+                (9.80665f / (9.80665f - SIXAXIS_ROLLING_ACCEL_Z_DEADZONE));
+            filtered_accel[2] = std::copysign(scaled, az);
+        }
+    }
     const bool mix_stick = config.motion == MotionMode::Auto && !shake_battle;
     const float sensor_tilt_x = real ? (mix_stick ? sixaxis.stick_tilt_x : 0.0f) : tilt_x;
     const float sensor_tilt_y = real ? (mix_stick ? sixaxis.stick_tilt_y : 0.0f) : tilt_y;
     const float sensor_throw_y =
         real ? (mix_stick ? sixaxis.stick_sensor_y_tilt : 0.0f) : sixaxis.sensor_y_tilt;
-    Report report = make_report_with_tilt(values, sensor_tilt_x, sensor_tilt_y, config.motion, real,
+    Report report = make_report_with_tilt(eff_values, sensor_tilt_x, sensor_tilt_y, config.motion, real,
                                           filtered_accel, filtered_gyro, now, pulse,
                                           false, config.gyro_sensitivity, sensor_throw_y, !shake_battle);
     if (real) {
         report.rx = stick(std::max(0.0f, -tilt_x), std::max(0.0f, tilt_x));
         report.ry = stick(std::max(0.0f, -tilt_y), std::max(0.0f, tilt_y));
     }
+    apply_rolling_cross_jump(eff_values, rolling_active, shake_battle, pulse.active, now,
+                             rolling_assist, report);
     if (use_stick_shake)
         apply_stick_shake(sixaxis.shake, shake_x, shake_y, dt_sec, now, report);
     else
@@ -613,8 +712,12 @@ inline Report make_keyboard_mouse_report(const std::array<float, ACTION_COUNT> &
                                          SixaxisState &sixaxis, MotionPulse &pulse,
                                          bool active = true,
                                          const HostMotion &mirrored_motion = HostMotion{},
-                                         bool shake_battle = false, int mouse_dx = 0, int mouse_dy = 0) {
+                                         bool shake_battle = false, int mouse_dx = 0, int mouse_dy = 0,
+                                         bool rolling_active = false,
+                                         RollingAssistState *rolling_assist = nullptr) {
     auto out_values = values;
+    apply_rolling_steer_toggle(out_values, config.toggle_steer_rolling, active && rolling_active,
+                               shake_battle, rolling_assist);
     float tilt_x = 0.0f, tilt_y = 0.0f;
     std::array<float, 3> a{0.0f, 9.80665f, 0.0f}, g{}, filt_a{0.0f, 9.80665f, 0.0f}, filt_g{};
     // The mirrored sensors belong to another port. During a shake battle
@@ -648,6 +751,8 @@ inline Report make_keyboard_mouse_report(const std::array<float, ACTION_COUNT> &
     Report report = make_report_with_tilt(out_values, tilt_x, tilt_y, kb_mode, has_real, filt_a, filt_g, now, pulse,
         false, config.gyro_sensitivity, active ? sixaxis.sensor_y_tilt : 0.0f,
         !shake_battle);
+    apply_rolling_cross_jump(out_values, active && rolling_active, shake_battle, pulse.active, now,
+                             rolling_assist, report);
     if (shake_battle && active && std::isfinite(dt_sec) && dt_sec > 0.0f) {
         const float speed = std::hypot(static_cast<float>(mouse_dx), static_cast<float>(mouse_dy)) /
                             (dt_sec * shake_tuning().speed_pixels);

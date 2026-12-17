@@ -73,7 +73,9 @@ struct Config {
     /* Native PC control scheme: per-phase keyboard/mouse routing plus the Wii
      * pointer. Off restores the pre-scheme pad-only behaviour. */
     bool pc_controls = false;
+    bool toggle_steer_rolling = false;
     bool hd_textures = true;
+    bool ds_music = false;
 };
 void apply_sixaxis_profile(Config &config, SixaxisProfile profile);
 const wchar_t *action_name(int action, bool english = false);

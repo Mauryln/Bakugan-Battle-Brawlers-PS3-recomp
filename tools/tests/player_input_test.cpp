@@ -2369,6 +2369,317 @@ int main() {
         }
     }
 
+    // Rolling controls QoL (Issue #21): Y stabilization + Cross/A jump across all MotionModes and toggle R2 steering
+    {
+        Config rc = defaults();
+        CHECK(!rc.toggle_steer_rolling);
+        CHECK(!has_input_overrides(rc));
+        rc.toggle_steer_rolling = true;
+        CHECK(has_input_overrides(rc));
+        auto rc_path = std::filesystem::temp_directory_path() / L"bakugan-rolling-qol-test.ini";
+        std::filesystem::remove(rc_path);
+        std::wstring rc_err;
+        CHECK(save(rc, rc_path.wstring(), &rc_err));
+        Config rc_loaded;
+        CHECK(load(rc_loaded, rc_path.wstring(), &rc_err));
+        CHECK(rc_loaded.toggle_steer_rolling);
+        CHECK(rc_loaded.keymap_version == KEYMAP_VERSION);
+        rc_loaded.toggle_steer_rolling = false;
+        CHECK(save(rc_loaded, rc_path.wstring(), &rc_err));
+        Config rc_off;
+        CHECK(load(rc_off, rc_path.wstring(), &rc_err));
+        CHECK(!rc_off.toggle_steer_rolling);
+        std::filesystem::remove(rc_path);
+
+        // Rolling port state isolation, overwrite, and immediate clear
+        reset_context();
+        CHECK(!is_rolling_port(0, 10));
+        publish_rolling_port(0, 100);
+        CHECK(is_rolling_port(0, 100));
+        CHECK(is_rolling_port(0, 99)); // flip - 1 ordering tolerance
+        CHECK(is_rolling_port(0, 103));
+        CHECK(!is_rolling_port(0, 104));
+        CHECK(!is_rolling_port(1, 100));
+        publish_rolling_port(1, 101);
+        CHECK(!is_rolling_port(0, 101));
+        CHECK(is_rolling_port(1, 101));
+        clear_rolling_ports();
+        CHECK(!is_rolling_port(1, 101));
+        publish_rolling_port(0, 102);
+        reset_context();
+        CHECK(!is_rolling_port(0, 102));
+
+        // Y stabilization + Cross/A jump pulse across all 3 MotionModes (Auto, Sensors, RightStick)
+        const std::array<float, 3> flat_accel{0.0f, 9.80665f, 0.0f};
+        const std::array<float, 3> noisy_ps4_accel{-9.358f, -0.002f, 13.483f};
+        const std::array<float, 3> zero_gyro{0.0f, 0.0f, 0.0f};
+        for (MotionMode m : {MotionMode::Auto, MotionMode::Sensors, MotionMode::RightStick}) {
+            Config jc = defaults();
+            jc.motion = m;
+            SixaxisState sx{};
+            MotionPulse pulse{};
+            RollingAssistState assist{};
+            std::array<float, ACTION_COUNT> vals{};
+
+            // Outside rolling: sensors[1] is NOT clamped to 399 (Sixaxis throw works normally)
+            vals[MOTION_THROW] = 1.0f;
+            Report r_throw = make_gamepad_report(vals, jc, true, noisy_ps4_accel, zero_gyro, 0.016f,
+                                                 900, sx, pulse, false, 0.0f, 0.0f, false, &assist);
+            CHECK(r_throw.sensors[1] != SIXAXIS_REST_SENSOR_Y);
+            vals[MOTION_THROW] = 0.0f;
+            pulse = {};
+
+            // Not rolling -> Cross must NOT trigger jump
+            vals[CROSS] = 1.0f;
+            Report r_idle = make_gamepad_report(vals, jc, true, noisy_ps4_accel, zero_gyro, 0.016f,
+                                                1000, sx, pulse, false, 0.0f, 0.0f, false, &assist);
+            CHECK(r_idle.sensors[1] != SIXAXIS_JUMP_SENSOR_Y);
+
+            // Entering rolling with Cross already held must NOT fire spuriously; Y stays stabilized at 399
+            Report r_held_enter = make_gamepad_report(vals, jc, true, noisy_ps4_accel, zero_gyro, 0.016f,
+                                                      1016, sx, pulse, false, 0.0f, 0.0f, true, &assist);
+            CHECK(r_held_enter.sensors[1] == SIXAXIS_REST_SENSOR_Y);
+
+            // Even with tilted PS4 accel + R_DOWN stick tilt + R2 pressed, Y stays 399 (zero false jumps)
+            vals[CROSS] = 0.0f;
+            vals[R_DOWN] = 1.0f;
+            vals[R2] = 1.0f;
+            Report r_steady = make_gamepad_report(vals, jc, true, noisy_ps4_accel, zero_gyro, 0.016f,
+                                                  1032, sx, pulse, false, 0.0f, 0.0f, true, &assist);
+            CHECK(r_steady.sensors[1] == SIXAXIS_REST_SENSOR_Y);
+            vals[R_DOWN] = 0.0f;
+            vals[R2] = 0.0f;
+
+            // Press Cross while rolling -> immediate upward spike
+            vals[CROSS] = 1.0f;
+            Report r_jump0 = make_gamepad_report(vals, jc, true, noisy_ps4_accel, zero_gyro, 0.016f,
+                                                 1050, sx, pulse, false, 0.0f, 0.0f, true, &assist);
+            CHECK(r_jump0.sensors[1] == SIXAXIS_JUMP_SENSOR_Y);
+
+            // Held within pulse window (now + 60 < 80 ms) stays active
+            Report r_jump1 = make_gamepad_report(vals, jc, true, noisy_ps4_accel, zero_gyro, 0.016f,
+                                                 1110, sx, pulse, false, 0.0f, 0.0f, true, &assist);
+            CHECK(r_jump1.sensors[1] == SIXAXIS_JUMP_SENSOR_Y);
+
+            // Expires at now + 80 ms back to 399 even while Cross remains held
+            Report r_jump2 = make_gamepad_report(vals, jc, true, noisy_ps4_accel, zero_gyro, 0.016f,
+                                                 1130, sx, pulse, false, 0.0f, 0.0f, true, &assist);
+            CHECK(r_jump2.sensors[1] == SIXAXIS_REST_SENSOR_Y);
+
+            // Shake battle suppresses Cross jump even when rolling flag is true
+            vals[CROSS] = 0.0f;
+            make_gamepad_report(vals, jc, true, flat_accel, zero_gyro, 0.016f,
+                                1146, sx, pulse, false, 0.0f, 0.0f, true, &assist);
+            vals[CROSS] = 1.0f;
+            Report r_shake = make_gamepad_report(vals, jc, true, flat_accel, zero_gyro, 0.016f,
+                                                 1162, sx, pulse, true, 0.0f, 0.0f, true, &assist);
+            CHECK(r_shake.sensors[1] != SIXAXIS_JUMP_SENSOR_Y);
+        }
+
+        // Toggle R2 steering state machine
+        {
+            Config tc = defaults();
+            SixaxisState sx{};
+            MotionPulse pulse{};
+            RollingAssistState assist{};
+            std::array<float, ACTION_COUNT> vals{};
+            const uint16_t r2_bit = static_cast<uint16_t>(1u << R2);
+
+            // With toggle disabled, releasing R2 immediately clears R2
+            tc.toggle_steer_rolling = false;
+            vals[R2] = 1.0f;
+            Report r_hold = make_gamepad_report(vals, tc, false, flat_accel, zero_gyro, 0.016f,
+                                                2000, sx, pulse, false, 0.0f, 0.0f, true, &assist);
+            CHECK(r_hold.r2 == 255 && (r_hold.buttons & r2_bit) != 0);
+            vals[R2] = 0.0f;
+            Report r_rel = make_gamepad_report(vals, tc, false, flat_accel, zero_gyro, 0.016f,
+                                               2016, sx, pulse, false, 0.0f, 0.0f, true, &assist);
+            CHECK(r_rel.r2 == 0 && (r_rel.buttons & r2_bit) == 0);
+
+            // With toggle enabled:
+            tc.toggle_steer_rolling = true;
+            assist = {};
+            // Hold R2 before entering rolling, then enter rolling with R2 already held -> must NOT latch
+            vals[R2] = 1.0f;
+            make_gamepad_report(vals, tc, false, flat_accel, zero_gyro, 0.016f,
+                                2024, sx, pulse, false, 0.0f, 0.0f, false, &assist);
+            make_gamepad_report(vals, tc, false, flat_accel, zero_gyro, 0.016f,
+                                2032, sx, pulse, false, 0.0f, 0.0f, true, &assist);
+            vals[R2] = 0.0f;
+            Report r_no_latch = make_gamepad_report(vals, tc, false, flat_accel, zero_gyro, 0.016f,
+                                                    2048, sx, pulse, false, 0.0f, 0.0f, true, &assist);
+            CHECK(r_no_latch.r2 == 0 && (r_no_latch.buttons & r2_bit) == 0);
+
+            // First press latches ON and stays ON after release
+            vals[R2] = 1.0f;
+            Report r_t1 = make_gamepad_report(vals, tc, false, flat_accel, zero_gyro, 0.016f,
+                                              2064, sx, pulse, false, 0.0f, 0.0f, true, &assist);
+            CHECK(r_t1.r2 == 255 && (r_t1.buttons & r2_bit) != 0);
+            vals[R2] = 0.0f;
+            Report r_t1_rel = make_gamepad_report(vals, tc, false, flat_accel, zero_gyro, 0.016f,
+                                                  2080, sx, pulse, false, 0.0f, 0.0f, true, &assist);
+            CHECK(r_t1_rel.r2 == 255 && (r_t1_rel.buttons & r2_bit) != 0);
+
+            // Second press immediately turns OFF even while physical R2 stays held
+            vals[R2] = 1.0f;
+            Report r_t2 = make_gamepad_report(vals, tc, false, flat_accel, zero_gyro, 0.016f,
+                                              2096, sx, pulse, false, 0.0f, 0.0f, true, &assist);
+            CHECK(r_t2.r2 == 0 && (r_t2.buttons & r2_bit) == 0);
+            Report r_t2_hold = make_gamepad_report(vals, tc, false, flat_accel, zero_gyro, 0.016f,
+                                                   2112, sx, pulse, false, 0.0f, 0.0f, true, &assist);
+            CHECK(r_t2_hold.r2 == 0 && (r_t2_hold.buttons & r2_bit) == 0);
+
+            // Lift R2, then third press latches ON again; leaving rolling resets to OFF
+            vals[R2] = 0.0f;
+            make_gamepad_report(vals, tc, false, flat_accel, zero_gyro, 0.016f,
+                                2128, sx, pulse, false, 0.0f, 0.0f, true, &assist);
+            vals[R2] = 1.0f;
+            make_gamepad_report(vals, tc, false, flat_accel, zero_gyro, 0.016f,
+                                2144, sx, pulse, false, 0.0f, 0.0f, true, &assist);
+            vals[R2] = 0.0f;
+            Report r_t3 = make_gamepad_report(vals, tc, false, flat_accel, zero_gyro, 0.016f,
+                                              2160, sx, pulse, false, 0.0f, 0.0f, true, &assist);
+            CHECK(r_t3.r2 == 255);
+            Report r_exit = make_gamepad_report(vals, tc, false, flat_accel, zero_gyro, 0.016f,
+                                                2176, sx, pulse, false, 0.0f, 0.0f, false, &assist);
+            CHECK(r_exit.r2 == 0);
+            Report r_reenter = make_gamepad_report(vals, tc, false, flat_accel, zero_gyro, 0.016f,
+                                                   2192, sx, pulse, false, 0.0f, 0.0f, true, &assist);
+            CHECK(r_reenter.r2 == 0);
+        }
+
+        // Keyboard/mouse path also supports Cross jump and R2 toggle while rolling
+        {
+            Config kc = defaults();
+            kc.toggle_steer_rolling = true;
+            SixaxisState sx{};
+            MotionPulse pulse{};
+            RollingAssistState assist{};
+            std::array<float, ACTION_COUNT> vals{};
+            vals[R2] = 1.0f;
+            vals[CROSS] = 1.0f;
+            Report r_kb = make_keyboard_mouse_report(vals, 0.0f, 0.0f, kc, 0.016f, 3000,
+                                                     sx, pulse, true, HostMotion{}, false, 0, 0,
+                                                     true, &assist);
+            CHECK(r_kb.r2 == 255 && r_kb.sensors[1] == SIXAXIS_JUMP_SENSOR_Y);
+            vals[R2] = 0.0f;
+            vals[CROSS] = 0.0f;
+            Report r_kb_rel = make_keyboard_mouse_report(vals, 0.0f, 0.0f, kc, 0.016f, 3100,
+                                                         sx, pulse, true, HostMotion{}, false, 0, 0,
+                                                         true, &assist);
+            CHECK(r_kb_rel.r2 == 255 && r_kb_rel.sensors[1] == SIXAXIS_REST_SENSOR_Y);
+        }
+
+        // Ergonomic resting pitch (nose-down / nose-up) stays neutral on sensors[2] during rolling
+        {
+            const std::array<float, 3> zero_g{0.0f, 0.0f, 0.0f};
+            constexpr float deg2rad = 3.14159265f / 180.0f;
+            for (MotionMode m : {MotionMode::Auto, MotionMode::Sensors}) {
+                for (float deg : {25.0f, 45.0f, -25.0f, -45.0f}) {
+                    Config ec = defaults();
+                    ec.motion = m;
+                    SixaxisState sx{};
+                    MotionPulse pulse{};
+                    RollingAssistState assist{};
+                    std::array<float, ACTION_COUNT> vals{};
+                    const float rad = deg * deg2rad;
+                    const std::array<float, 3> rest_a{
+                        0.0f, 9.80665f * std::cos(rad), 9.80665f * std::sin(rad)};
+                    Report rep{};
+                    for (int i = 0; i < 30; ++i) {
+                        rep = make_gamepad_report(vals, ec, true, rest_a, zero_g, 0.016f,
+                                                  4000 + static_cast<uint64_t>(i) * 16, sx, pulse,
+                                                  false, 0.0f, 0.0f, true, &assist);
+                    }
+                    CHECK(rep.sensors[2] == 512 && rep.sensors[1] == SIXAXIS_REST_SENSOR_Y);
+
+                    // Small +-10 deg pitch wobble stays inside the rolling Z deadzone
+                    const float wob_rad = (deg + (deg >= 0.0f ? 10.0f : -10.0f)) * deg2rad;
+                    const std::array<float, 3> wob_a{
+                        0.0f, 9.80665f * std::cos(wob_rad), 9.80665f * std::sin(wob_rad)};
+                    Report rep_wob = make_gamepad_report(vals, ec, true, wob_a, zero_g, 0.016f,
+                                                         4500, sx, pulse, false, 0.0f, 0.0f,
+                                                         true, &assist);
+                    CHECK(rep_wob.sensors[2] == 512);
+                }
+            }
+
+            // Deliberate +25 deg forward/back pitch beyond 35 deg rest moves sensors[2] cleanly
+            {
+                Config pc = defaults();
+                pc.motion = MotionMode::Sensors;
+                SixaxisState sx{};
+                MotionPulse pulse{};
+                RollingAssistState assist{};
+                std::array<float, ACTION_COUNT> vals{};
+                const float rest35 = 35.0f * deg2rad;
+                const std::array<float, 3> rest_a{
+                    0.0f, 9.80665f * std::cos(rest35), 9.80665f * std::sin(rest35)};
+                for (int i = 0; i < 30; ++i) {
+                    make_gamepad_report(vals, pc, true, rest_a, zero_g, 0.016f,
+                                        5000 + static_cast<uint64_t>(i) * 16, sx, pulse,
+                                        false, 0.0f, 0.0f, true, &assist);
+                }
+                const float fwd60 = 60.0f * deg2rad;
+                const std::array<float, 3> fwd_a{
+                    0.0f, 9.80665f * std::cos(fwd60), 9.80665f * std::sin(fwd60)};
+                Report r_fwd{};
+                for (int i = 0; i < 20; ++i) {
+                    r_fwd = make_gamepad_report(vals, pc, true, fwd_a, zero_g, 0.016f,
+                                                5500 + static_cast<uint64_t>(i) * 16, sx, pulse,
+                                                false, 0.0f, 0.0f, true, &assist);
+                }
+                CHECK(r_fwd.sensors[2] < 512);
+
+                const float back10 = 10.0f * deg2rad;
+                const std::array<float, 3> back_a{
+                    0.0f, 9.80665f * std::cos(back10), 9.80665f * std::sin(back10)};
+                Report r_back{};
+                for (int i = 0; i < 20; ++i) {
+                    r_back = make_gamepad_report(vals, pc, true, back_a, zero_g, 0.016f,
+                                                 6000 + static_cast<uint64_t>(i) * 16, sx, pulse,
+                                                 false, 0.0f, 0.0f, true, &assist);
+                }
+                CHECK(r_back.sensors[2] > 512);
+            }
+
+            // Hybrid mode: right stick Y drives sensors[2] immediately while physical pad rests at 35 deg
+            {
+                Config hc = defaults();
+                hc.motion = MotionMode::Auto;
+                SixaxisState sx{};
+                MotionPulse pulse{};
+                RollingAssistState assist{};
+                std::array<float, ACTION_COUNT> vals{};
+                const float rest35 = 35.0f * deg2rad;
+                const std::array<float, 3> rest_a{
+                    0.0f, 9.80665f * std::cos(rest35), 9.80665f * std::sin(rest35)};
+                for (int i = 0; i < 30; ++i) {
+                    make_gamepad_report(vals, hc, true, rest_a, zero_g, 0.016f,
+                                        7000 + static_cast<uint64_t>(i) * 16, sx, pulse,
+                                        false, 0.0f, 0.0f, true, &assist);
+                }
+                vals[R_UP] = 1.0f;
+                Report r_up{};
+                for (int i = 0; i < 20; ++i) {
+                    r_up = make_gamepad_report(vals, hc, true, rest_a, zero_g, 0.016f,
+                                               7500 + static_cast<uint64_t>(i) * 16, sx, pulse,
+                                               false, 0.0f, 0.0f, true, &assist);
+                }
+                CHECK(r_up.sensors[2] < 512);
+                vals[R_UP] = 0.0f;
+                vals[R_DOWN] = 1.0f;
+                Report r_down{};
+                for (int i = 0; i < 30; ++i) {
+                    r_down = make_gamepad_report(vals, hc, true, rest_a, zero_g, 0.016f,
+                                                 8000 + static_cast<uint64_t>(i) * 16, sx, pulse,
+                                                 false, 0.0f, 0.0f, true, &assist);
+                }
+                CHECK(r_down.sensors[2] > 512);
+            }
+        }
+    }
+
     std::printf("Player config / input model: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;
 }
