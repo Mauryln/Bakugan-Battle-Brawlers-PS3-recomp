@@ -52,6 +52,8 @@ namespace BakuganUninstaller
             "BakuganRecomp.exe",
             "BakuganLauncher.exe",
             "SDL3.dll",
+            "dxcompiler.dll",
+            "dxil.dll",
             "ffx_fsr3_x64.dll",
             "ffx_fsr3upscaler_x64.dll",
             "ffx_opticalflow_x64.dll",

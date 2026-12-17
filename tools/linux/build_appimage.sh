@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-VERSION="1.5.2.7"
+VERSION="1.5.2.9"
 PAYLOAD_ARG=""
 ZIP_ARG=""
 OUTPUT_ARG=""
@@ -21,7 +21,7 @@ Uso:
 Opciones:
   --payload <dir>        Carpeta payload ya armada
   --zip <ruta.zip>       ZIP de release Windows v1.4.0 con payload/
-  --version <ver>        Versión del paquete (por defecto: 1.5.2.7)
+  --version <ver>        Versión del paquete (por defecto: 1.5.2.9)
   --output <ruta>        Ruta final del .AppImage
   --appimagetool <ruta>  Ruta a appimagetool
   --no-local-keys        No incluir keys/key_vault.json aunque exista keys/key_vault.cs
@@ -122,6 +122,8 @@ REQUIRED_FILES=(
     "BakuganLauncher.exe"
     "BakuganRecomp.exe"
     "SDL3.dll"
+    "dxcompiler.dll"
+    "dxil.dll"
     "ffx_fsr3_x64.dll"
     "ffx_fsr3upscaler_x64.dll"
     "ffx_opticalflow_x64.dll"
