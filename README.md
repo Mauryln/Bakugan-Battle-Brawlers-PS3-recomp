@@ -84,19 +84,6 @@ and pricing, ready to fight in any deck.
 - **Optional HD texture pack.** Scenery, HUD and effects are downloaded from the mods repository, checked by SHA-256 and stored in the game profile.
 - **Recomp Store.** Easy Setup, Linux AppImage support and the same manifest inside the ZIP and the AppImage.
 
-#### Hotfix v1.5.1.1
-
-Recomp Store adds its keyboard and mouse setting and PS3 trophy support. The restored shop rows stay enabled to protect saves. The hotfix fixes keyboard navigation and prompts, migrates old keymaps once, restores 3D motion in Shake Battle, and refreshes the save selector.
-
-#### v1.5.1
-
-- **Native keyboard and mouse.** Enable **Use keyboard and mouse as a controller** in `BakuganLauncher.exe` for a full PC layout. The game's own Wii pointer path drives Player 1 on menus, prompts and battle minigames, and the Windows cursor returns outside the play area.
-- **Restored Bakugan.** Manion, Ravenoid, Warius and Ventus Terrorclaw return to the shop with their original models, animations, audio and balanced prices. Existing saves keep working and the restored rows are always enabled.
-- **DirectX 12 battle renderer.** Real indexed drawing with compact staging cuts vertex and index traffic by ~79% in four-player battles, pre-sized upload buffers remove mid-fight growth, and a persistent PSO library plus asynchronous presentation reduce shader-compile and VSync stalls.
-- **Dynamic button prompts.** Auto mode follows the device of the player who receives the prompt: P1/P2 on Gate Cards, Ability Cards, the ready screen and timing duels.
-- **Controller hotfix.** Sixaxis input and SDL3 rumble work again; rumble stays at the level the game requests on supported controllers.
-- **Recomp Store and packaging.** Validated `recomplauncher.json`, hardened DLL search in the launcher, a junction-safe uninstaller and bilingual documentation with 17 WebP screenshots.
-
 ### Native keyboard and mouse
 
 **Where:** `BakuganLauncher.exe` → **Use keyboard and mouse as a controller** (off by default; saved as `[Input] PcControls=1` in `player.ini`).

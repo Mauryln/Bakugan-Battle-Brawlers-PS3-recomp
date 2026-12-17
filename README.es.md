@@ -84,19 +84,6 @@ lista para cualquier baraja.
 - **Pack HD opcional.** Escenarios, HUD y efectos se descargan del repositorio de mods, se verifican por SHA-256 y se guardan en el perfil.
 - **Recomp Store.** Easy Setup, soporte del AppImage de Linux y el mismo manifiesto dentro del ZIP y del AppImage.
 
-#### Hotfix v1.5.1.1
-
-Recomp Store añade el ajuste de teclado y ratón y el soporte de trofeos de PS3. Las filas restauradas de la tienda quedan activas para proteger las partidas. El hotfix corrige la navegación por teclado y sus iconos, migra una vez la asignación de teclas, recupera el movimiento 3D en Shake Battle y renueva el selector de guardado.
-
-#### v1.5.1
-
-- **Teclado y ratón nativos.** Activa **Usar teclado y ratón como control** en `BakuganLauncher.exe` para tener el esquema completo de PC. La ruta de puntero del modo Wii del propio juego controla a J1 en menús, avisos y minijuegos, y el cursor de Windows vuelve fuera del área de juego.
-- **Bakugan restaurados.** Manion, Ravenoid, Warius y Terrorclaw Ventus vuelven a la tienda con sus modelos, animaciones, audio y precios balanceados. Las partidas existentes siguen funcionando y las filas restauradas quedan siempre activas.
-- **Render de batalla en DirectX 12.** El dibujo indexado real con staging compacto recorta el tráfico de vértices e índices ~79 % en batallas de cuatro jugadores, los búferes reservados al arrancar eliminan el crecimiento a mitad de combate, y la biblioteca PSO persistente junto con la presentación asíncrona reducen los tirones por compilación y por VSync.
-- **Iconos de botones dinámicos.** El modo Auto sigue al dispositivo del jugador que recibe el aviso: J1/J2 en cartas de inicio, cartas de habilidades, pantalla de preparación y duelos de sincronización.
-- **Hotfix de mandos.** El Sixaxis y la vibración de SDL3 vuelven a funcionar; los mandos compatibles vibran con el nivel que pide el juego.
-- **Recomp Store y empaquetado.** `recomplauncher.json` validado, carga de DLL endurecida en el launcher, desinstalador seguro ante junctions y documentación bilingüe con 17 capturas WebP.
-
 ### Teclado y ratón nativos
 
 **Dónde:** `BakuganLauncher.exe` → **Usar teclado y ratón como control** (desactivado por defecto; se guarda como `[Input] PcControls=1` en `player.ini`).
