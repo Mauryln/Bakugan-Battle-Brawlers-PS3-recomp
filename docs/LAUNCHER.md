@@ -77,10 +77,31 @@ y giro. «Impulso Sixaxis» (R3 en mando, F en teclado por defecto) emite un imp
 de lanzamiento y frenado de 200 ms; mantenerlo pulsado no lo repite. También está
 disponible como alternativa manual cuando los sensores están activos.
 
+Al rodar el Bakugan en combate, pulsar **Cruz / A** emite un pulso vertical
+Sixaxis instantáneo para saltar en los tres modos (Híbrido, Solo sensores y Solo stick R),
+estabilizando el eje Y del giroscopio para evitar saltos accidentales al girar. La casilla
+**«Cambiar a presionar una vez para controlar el Bakugan»** (`[Input] ToggleSteerRolling`)
+permite alternar la dirección al rodar con un toque de `R2 / RT` (pulsar una vez para
+activar y otra para soltar) en lugar de mantenerlo pulsado.
+
 El selector nativo de partidas recibe los botones remapeados del mando, incluyendo
 la espera de liberación al salir. Para navegar con teclado y ratón, activa el esquema
 nativo de PC antes de abrir el juego.
 Al perder el foco se neutralizan botones, palancas, movimiento y captura de ratón.
+
+## Pestaña Mods (Banda sonora de Nintendo DS)
+
+La cabecera del launcher incluye las pestañas **Ajustes** y **Mods**. En **Mods** está la casilla **«Usar música de Nintendo DS (desmarcado: banda sonora original de PS3)»**, guardada como `[Audio] DsMusic=0|1` en `player.ini` (y expuesta como `PS3_DS_MUSIC=1|0` al juego y en `recomplauncher.json`).
+
+Para generar el paquete local `mods/ds_music/*.PAST` desde tu propia ROM de Nintendo DS:
+
+```powershell
+python tools/build_ds_music_mod.py --rom "<ruta-a-tu-rom.nds>"
+```
+
+Si una pista no está presente en `mods/ds_music/`, el juego vuelve automáticamente al `.PAST` original de PS3. Las voces dobladas y los efectos SFX nunca se sobrescriben.
+
+Desde la misma pestaña **Mods** también puedes instalar, abrir y eliminar el **Editor de partidas (Save Editor 1.1)** (`mods/save_editor/`), descargado directamente desde `Mauryln/Bakugan-Battle-Brawlers-PS3-Mods` con verificación SHA-256 vía `BakuganSetup.exe`.
 
 ## Configuración y desarrollo
 

@@ -14,7 +14,7 @@ struct Layout {
 Layout measure_layout(const RECT &client);
 void initialize(const std::wstring &directory);
 void shutdown();
-void paint(HWND window, HDC dc);
+void paint(HWND window, HDC dc, bool mods_tab = false);
 HBRUSH control_color(HWND child, HDC dc, bool footer);
 void track_button(HWND button);
 void draw_button(const DRAWITEMSTRUCT &item, bool primary);

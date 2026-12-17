@@ -1,0 +1,34 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -3045,9 +3045,10 @@
+         }
+     }
+     if (!vb) {
++        const size_t hlsl_size = strlen(hlsl);
+         const double compile_start = rsx_stall_mark();
+         cellAudioHostStallBegin();
+-        hr = D3DCompile(hlsl, strlen(hlsl), "guest_vp2", NULL, NULL,
++        hr = D3DCompile(hlsl, hlsl_size, "guest_vp2", NULL, NULL,
+                         "main", "vs_5_0", 0, 0, &vb, &e);
+         cellAudioHostStallEnd();
+         rsx_stall_end("vs-compile", compile_start, hash);
+@@ -3055,6 +3056,18 @@
+         if (FAILED(hr) || !vb) {
+             static int _e=0; if (PS3_LOG_FIRST(_e, 4)) printf("[VP] per-draw VS compile FAIL (hash=0x%08X)\n", hash);
+             return -1;
++        }
++        /* Match the RSX program ID reported as arg= by the vs-compile trace. */
++        const char* dump_hash = getenv("RSX_VS_DUMP_HASH");
++        if (dump_hash && *dump_hash && strtoul(dump_hash, NULL, 10) == hash) {
++            const wchar_t* path = _wgetenv(L"RSX_VS_DUMP_PATH");
++            FILE* dump = path && *path ? _wfopen(path, L"wb") : NULL;
++            int saved = 0;
++            if (dump) {
++                saved = fwrite(hlsl, 1, hlsl_size, dump) == hlsl_size;
++                if (fclose(dump) != 0) saved = 0;
++            }
++            fprintf(stderr, "[VS dump] hash=%u %s\n", hash, saved ? "saved" : "write failed");
+         }
+         vs_cache_put(vs_hash, vb->lpVtbl->GetBufferPointer(vb), (u32)vb->lpVtbl->GetBufferSize(vb));
+     }

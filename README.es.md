@@ -2,9 +2,9 @@
 
 Recompilación estática del juego de PlayStation 3. Se ejecuta de forma nativa en **Windows x64** con Direct3D 12, en **Linux** mediante el AppImage y Proton, y en **iOS** (iOS/iPadOS 17+) con ARM64 y Metal.
 
-Usa una copia de tu propio disco de PS3. La v1.5.2.7 admite **PAL (`BLES00758`)** y **NTSC-U (`BLUS30356`)** en formato ISO o como carpeta `PS3_GAME` extraída.
+Usa una copia de tu propio disco de PS3. La v1.5.2.9 admite **PAL (`BLES00758`)** y **NTSC-U (`BLUS30356`)** en formato ISO o como carpeta `PS3_GAME` extraída.
 
-[Descargar v1.5.2.7](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.2.7) · [iOS](README.es.md#ios-17-metal) · [RecompLauncher](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp?lang=es) · [English version](README.md)
+[Descargar v1.5.2.9](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.2.9) · [iOS](README.es.md#ios-17-metal) · [RecompLauncher](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp?lang=es) · [English version](README.md)
 
 > [!TIP]
 > **¡Ya disponible en iOS!** Bakugan: Battle Brawlers se ejecuta de forma nativa en iOS y iPadOS 17+ con ARM64 y Metal. Descarga el [IPA de iOS v1.0.18](https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/releases/tag/v1.0.18) y crea tu propio `romfs.img` con el [ROMFS Builder](https://mauryln.github.io/Bakugan-Battle-Brawlers-iOS-recomp/). Consulta [iOS](#ios-17-metal).
@@ -13,7 +13,7 @@ Usa una copia de tu propio disco de PS3. La v1.5.2.7 admite **PAL (`BLES00758`)*
 
 [![Disponible en RecompLauncher](https://recomplauncher.com/assets/press/launcher/badge-dark.svg)](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp?lang=es)
 
-[Novedades](docs/RELEASE_1.5.2.7.md) · [Requisitos del sistema](README.es.md#requisitos-del-sistema) · [Guía de instalación](README.es.md#instalación-y-cómo-jugar) · [Controles y Sixaxis](README.es.md#controles-y-sixaxis) · [Créditos](README.es.md#agradecimientos-y-créditos)
+[Novedades](docs/RELEASE_1.5.2.9.md) · [Requisitos del sistema](README.es.md#requisitos-del-sistema) · [Guía de instalación](README.es.md#instalación-y-cómo-jugar) · [Controles y Sixaxis](README.es.md#controles-y-sixaxis) · [Créditos](README.es.md#agradecimientos-y-créditos)
 
 ---
 
@@ -39,9 +39,26 @@ La misma recompilación de PS3 se ejecuta ahora de forma nativa en **iOS** (ARM6
 
 ---
 
-## Novedades y Correcciones (v1.5.2.7)
+## Novedades y Correcciones (v1.5.2.9)
 
-[Notas de la v1.5.2.7](docs/RELEASE_1.5.2.7.md) · [v1.5.2.5](docs/RELEASE_1.5.2.5.md) · [v1.5.2](docs/RELEASE_1.5.2.md) · [v1.5.1](docs/RELEASE_1.5.1.md) · [hotfix v1.5.1.1](docs/RELEASE_1.5.1.1.md) · [v1.4.0](docs/RELEASE_1.4.0.md) · [v1.3.6](docs/RELEASE_1.3.6.md) · [v1.3.5](docs/RELEASE_1.3.5.md) · [v1.3.0](docs/RELEASE_1.3.0.md)
+[Notas de la v1.5.2.9](docs/RELEASE_1.5.2.9.md) · [v1.5.2.7](docs/RELEASE_1.5.2.7.md) · [v1.5.2.5](docs/RELEASE_1.5.2.5.md) · [v1.5.2](docs/RELEASE_1.5.2.md) · [v1.5.1](docs/RELEASE_1.5.1.md) · [hotfix v1.5.1.1](docs/RELEASE_1.5.1.1.md) · [v1.4.0](docs/RELEASE_1.4.0.md) · [v1.3.6](docs/RELEASE_1.3.6.md) · [v1.3.5](docs/RELEASE_1.3.5.md) · [v1.3.0](docs/RELEASE_1.3.0.md)
+
+### Efectos ambientales y partículas en las seis arenas
+
+El calor ondula el aire en **Pyrus**, las gotas de agua salpican la pantalla en **Aquos**, las ráfagas de viento atraviesan **Ventus** y el polvo se levanta en **Subterra**. En **Darkus**, una sombra circular se cierra poco a poco. **Haos** recupera los destellos dorados y el desenfoque radial original del rugido del Bakugan. La mira se mantiene nítida.
+
+| Aquos · Salpicaduras | Subterra · Polvo | Darkus · Sombra circular |
+| --- | --- | --- |
+| ![Gotas de agua sobre la arena de Aquos](docs/images/v1.5.2.9/arena-aquos.webp) | ![Polvo suspendido al apuntar en Subterra](docs/images/v1.5.2.9/arena-subterra.webp) | ![Sombra circular alrededor de la mira en Darkus](docs/images/v1.5.2.9/arena-darkus.webp) |
+
+### Más novedades de v1.5.2.9
+
+- **Cinemáticas y sombras.** Las escenas en tiempo real se reproducen a su ritmo nativo y mantienen la sincronización con el audio. El juego compila los shaders con DXC y recurre a FXC si hace falta. También se corrigieron los huecos en las sombras de los personajes y pequeños defectos de las texturas y el HUD.
+- **Mods.** Abre **Mods** en `BakuganLauncher.exe` para descargar, instalar o quitar la **música de Nintendo DS** (~265 MB) y el **Save Editor 1.1** (editor de partidas) (~11 MB). El tema de los menús se repite completo. Si falta una pista, suena la original de PS3. Se conservan las voces y los efectos de sonido. Cierra el juego antes de editar una partida.
+- **Controles al rodar.** Pulsa **Cruz/A** para saltar. La estabilización del eje vertical del giroscopio ayuda a evitar saltos accidentales. **Controles → Alternar R2** está apagado por defecto. Mantén **R2/RT** para dirigir o activa la opción para pulsar una vez y soltar con otra pulsación.
+- **Launcher y Recomp Store.** **Idioma del juego** pasa a **Pantalla y gráficos**, entre Fluidez de imagen y Texturas HD. El manifiesto `recomplauncher.json` incorpora la dirección con pulsación alternada y la opción de abrir el launcher antes de jugar. En Windows también puedes instalar ambos mods durante la configuración inicial.
+
+**¿Vienes de v1.5.2?** También puedes elegir entre 720p, 1080p (por defecto), 1440p y 4K de resolución interna. La imagen se mantiene centrada en 16:9 por HDMI. Se incluyen SMAA, generación de fotogramas FSR 3.1 en combates compatibles y el pack opcional de texturas HD 2.0. Las versiones anteriores añadieron variantes de los seis atributos, corrigieron la ruleta de atributos de Preyas (Attribute Roulette) e incorporaron avisos de actualización en el launcher.
 
 #### v1.5.2.7
 
@@ -83,19 +100,6 @@ lista para cualquier baraja.
 - **Menú de pausa.** `Start` abre y cierra el menú con la inclinación Sixaxis activa.
 - **Pack HD opcional.** Escenarios, HUD y efectos se descargan del repositorio de mods, se verifican por SHA-256 y se guardan en el perfil.
 - **Recomp Store.** Easy Setup, soporte del AppImage de Linux y el mismo manifiesto dentro del ZIP y del AppImage.
-
-#### Hotfix v1.5.1.1
-
-Recomp Store añade el ajuste de teclado y ratón y el soporte de trofeos de PS3. Las filas restauradas de la tienda quedan activas para proteger las partidas. El hotfix corrige la navegación por teclado y sus iconos, migra una vez la asignación de teclas, recupera el movimiento 3D en Shake Battle y renueva el selector de guardado.
-
-#### v1.5.1
-
-- **Teclado y ratón nativos.** Activa **Usar teclado y ratón como control** en `BakuganLauncher.exe` para tener el esquema completo de PC. La ruta de puntero del modo Wii del propio juego controla a J1 en menús, avisos y minijuegos, y el cursor de Windows vuelve fuera del área de juego.
-- **Bakugan restaurados.** Manion, Ravenoid, Warius y Terrorclaw Ventus vuelven a la tienda con sus modelos, animaciones, audio y precios balanceados. Las partidas existentes siguen funcionando y las filas restauradas quedan siempre activas.
-- **Render de batalla en DirectX 12.** El dibujo indexado real con staging compacto recorta el tráfico de vértices e índices ~79 % en batallas de cuatro jugadores, los búferes reservados al arrancar eliminan el crecimiento a mitad de combate, y la biblioteca PSO persistente junto con la presentación asíncrona reducen los tirones por compilación y por VSync.
-- **Iconos de botones dinámicos.** El modo Auto sigue al dispositivo del jugador que recibe el aviso: J1/J2 en cartas de inicio, cartas de habilidades, pantalla de preparación y duelos de sincronización.
-- **Hotfix de mandos.** El Sixaxis y la vibración de SDL3 vuelven a funcionar; los mandos compatibles vibran con el nivel que pide el juego.
-- **Recomp Store y empaquetado.** `recomplauncher.json` validado, carga de DLL endurecida en el launcher, desinstalador seguro ante junctions y documentación bilingüe con 17 capturas WebP.
 
 ### Teclado y ratón nativos
 
@@ -180,7 +184,22 @@ Medido con el banco de batalla 4P (`diagnostics/battle4p-bench`, misma ruta grab
 - **Endurecimiento del instalador.** El desinstalador rechaza rutas e hijos que resuelven a través de reparse points o junctions antes de borrar nada.
 - **Documentación.** Ambos README incluyen 17 capturas WebP de la tienda restaurada y los avisos dinámicos.
 
-### Verificación de la v1.5.2.7 en VirusTotal
+### Verificación de la v1.5.2.9 en VirusTotal
+
+Los siete archivos registraron **0 detecciones**. Compara el SHA-256 de tu descarga con el de la tabla. Cada resultado enlaza al informe correspondiente.
+
+| Archivo | Tamaño | SHA-256 | VirusTotal |
+| --- | ---: | --- | ---: |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2.9-win64.zip` | 90.723.948 B | `e0357796a0ac72c978037d1462b14366cc2d1f4c0ef238baf6a2b272af1ae144` | [0/65](https://www.virustotal.com/gui/file/e0357796a0ac72c978037d1462b14366cc2d1f4c0ef238baf6a2b272af1ae144) |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.2.9-x86_64.AppImage` | 82.430.456 B | `a5233346bf52b9acf4e838ccb4ad386bf322dc875132bc1b91aef1675b0dc77e` | [0/63](https://www.virustotal.com/gui/file/a5233346bf52b9acf4e838ccb4ad386bf322dc875132bc1b91aef1675b0dc77e) |
+| `BakuganRecomp.exe` | 58.603.520 B | `aa817084c943634a5807bd8eb537db4e32aab4b3f84f2737cdacdc230566eceb` | [0/68](https://www.virustotal.com/gui/file/aa817084c943634a5807bd8eb537db4e32aab4b3f84f2737cdacdc230566eceb) |
+| `BakuganRecomp-US.exe` | 58.601.472 B | `9c0ab76b58bfd859c8c7588df751d2b7952c78513011e661e87c92476072c6f4` | [0/68](https://www.virustotal.com/gui/file/9c0ab76b58bfd859c8c7588df751d2b7952c78513011e661e87c92476072c6f4) |
+| `BakuganLauncher.exe` | 429.056 B | `7f75c7f839e5f6357a4af25fa22c9df789c718c31345a6be956773dd699b5e2b` | [0/66](https://www.virustotal.com/gui/file/7f75c7f839e5f6357a4af25fa22c9df789c718c31345a6be956773dd699b5e2b) |
+| `BakuganSetup.exe` | 73.728 B | `e13cf3be145b2aace46a7476b7000fe800590ff4ffffff221fef162fe97d910d` | [0/69](https://www.virustotal.com/gui/file/e13cf3be145b2aace46a7476b7000fe800590ff4ffffff221fef162fe97d910d) |
+| `Uninstall.exe` | 34.816 B | `bfdae82f67356e2f5e3cbbf40d280476dc0daccf3a95479398b721bd08a55837` | [0/69](https://www.virustotal.com/gui/file/bfdae82f67356e2f5e3cbbf40d280476dc0daccf3a95479398b721bd08a55837) |
+
+<details>
+<summary>Versión anterior (v1.5.2.7)</summary>
 
 Los siete artefactos dieron **0 detecciones** en VirusTotal.
 
@@ -193,6 +212,8 @@ Los siete artefactos dieron **0 detecciones** en VirusTotal.
 | `Uninstall.exe` | `b318f398c7945f825e54caac0208ab8f02e8f6690e9a258e4d94d01d41e210a7` | [0/69](https://www.virustotal.com/gui/file/b318f398c7945f825e54caac0208ab8f02e8f6690e9a258e4d94d01d41e210a7) |
 | `Bakugan-Battle-Brawlers-Recomp-1.5.2.7-x86_64.AppImage` | `02c7bbcbe47fba7a013798093811697b3d49fa206a7d96f4f4857252ad28a623` | [0/62](https://www.virustotal.com/gui/file/02c7bbcbe47fba7a013798093811697b3d49fa206a7d96f4f4857252ad28a623) |
 | `Bakugan-Battle-Brawlers-Recomp-1.5.2.7-win64.zip` | `6036fee2f1ff536da64d7d37dac059304779c777e7638e4e2992d43ff1712ffe` | [0/67](https://www.virustotal.com/gui/file/6036fee2f1ff536da64d7d37dac059304779c777e7638e4e2992d43ff1712ffe) |
+
+</details>
 
 <details>
 <summary>Versión anterior (v1.5.2.5)</summary>
@@ -264,14 +285,14 @@ Debes proporcionar tu propia copia legal del disco en formato **archivo ISO (`.i
 ## Instalación y Cómo Jugar
 
 ### Instalación Nueva
-1. Descarga el paquete completo de la versión **`Bakugan-Battle-Brawlers-Recomp-1.5.2-win64.zip`** desde la sección de [lanzamiento en GitHub](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.2).
+1. Descarga el paquete completo de la versión **`Bakugan-Battle-Brawlers-Recomp-1.5.2.9-win64.zip`** desde la sección de [lanzamiento en GitHub](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.2.9).
 2. Descomprime completamente el archivo ZIP en la carpeta que prefieras (mantén `payload` junto a `BakuganSetup.exe`).
 3. Ejecuta **`BakuganSetup.exe`** desde la carpeta descomprimida.
 4. Selecciona tu **archivo ISO PAL (`BLES00758`)** o **ISO NTSC-U (`BLUS30356`)**, o la carpeta **`PS3_GAME`** extraída (mediante **ISO...** o **Carpeta...**).
 5. Elige la carpeta de destino y accesos directos (Escritorio / Menú Inicio), y pulsa en **Instalar / Actualizar**. `BakuganSetup.exe` copia los datos del juego y extrae `EBOOT.elf` nativamente con `SelfExtract` (sin binarios de emulador).
 6. Abre el juego desde el acceso directo o ejecutando **`BakuganLauncher.exe`**, configura gráficos y controles, y pulsa **Jugar**.
 
-### Actualizar desde una Versión Anterior (v1.2.0 - v1.5.1)
+### Actualizar desde una Versión Anterior
 1. Cierra el juego y `BakuganLauncher.exe`.
 2. Descomprime el ZIP y ejecuta **`BakuganSetup.exe`**.
 3. Selecciona la carpeta donde ya lo tienes instalado y **deja el campo de ISO/carpeta en blanco**. El instalador actualizará los binarios y recursos del launcher reutilizando los datos del juego y conservando tus partidas guardadas y `player.ini`.
@@ -280,12 +301,12 @@ Debes proporcionar tu propia copia legal del disco en formato **archivo ISO (`.i
 - **Requisitos del sistema**: `umu-launcher` (`umu-run`), `zenity`, `7zip` (`7z`) y una GPU compatible con Vulkan 1.3 (para `vkd3d-proton` / Direct3D 12).
 - **Instalación y ejecución**:
   ```bash
-  chmod +x Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage
-  ./Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage
+  chmod +x Bakugan-Battle-Brawlers-Recomp-1.5.2.9-x86_64.AppImage
+  ./Bakugan-Battle-Brawlers-Recomp-1.5.2.9-x86_64.AppImage
   ```
 - El Set Up descifra `EBOOT.BIN` con el mismo material de claves que el instalador de Windows; no hace falta un dump previamente descifrado.
 - En el primer arranque pide tu archivo `.iso` o carpeta `PS3_GAME` (`BLES00758` PAL o `BLUS30356` NTSC-U), permite elegir la versión de Proton (`GE-Proton` mediante `umu-run` por defecto, `UMU-Proton` o cualquier Proton local de Steam/personalizado guardado en `~/.local/share/BakuganRecomp/linux_proton.conf`), guarda los datos, prefijo y partidas en `~/.local/share/BakuganRecomp/` y crea los accesos directos en el escritorio y en el menú de aplicaciones (se omiten automáticamente si usas Gear Lever o AppImageLauncher para evitar duplicados). Flags opcionales: `--play` (iniciar directo), `--proton` / acción **"Select Proton Version"** (cambiar Proton; `PROTONPATH=...` tiene prioridad), `--setup` (reabrir el asistente) y `--check` (mostrar rutas y estado de la instalación). Ejecútalo con `--help` para ver la lista completa.
-- **SHA-256 (`Bakugan-Battle-Brawlers-Recomp-1.5.2-x86_64.AppImage`)**: `44418e1cef5d514be3815679ffc5409e63c6b9f7540fd6cdbaed34cdfa3b2b71`
+- **SHA-256 (`Bakugan-Battle-Brawlers-Recomp-1.5.2.9-x86_64.AppImage`)**: `a5233346bf52b9acf4e838ccb4ad386bf322dc875132bc1b91aef1675b0dc77e`
 
 ---
 

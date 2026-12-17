@@ -25,7 +25,8 @@ bool av_sync_debug()
     static int enabled=-1;
     if (enabled<0) {
         const char* e=std::getenv("BAKUGAN_AV_SYNC_DEBUG");
-        enabled=(e && *e && std::string_view(e)!="0") ? 1 : 0;
+        const std::string_view mode=e ? e : "";
+        enabled=!mode.empty() && mode!="0" && mode!="3d";
     }
     return enabled!=0;
 }

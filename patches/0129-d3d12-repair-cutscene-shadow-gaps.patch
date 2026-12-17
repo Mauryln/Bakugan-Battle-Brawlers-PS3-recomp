@@ -1,0 +1,172 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -504,6 +504,14 @@
+ static rsx_d3d12_swapchain_provider s_swapchain_provider;
+ static rsx_d3d12_present_scene s_pending_scene;
+ static u32 s_pending_scene_zeta;
++static u32 s_shadow_gap_zeta;
++static int (*s_shadow_gap_active)(void);
++
++void rsx_d3d12_backend_set_shadow_gap_repair(u32 zeta, int (*active)(void))
++{
++    s_shadow_gap_zeta = zeta;
++    s_shadow_gap_active = active;
++}
+ 
+ int rsx_d3d12_backend_set_swapchain_provider(const rsx_d3d12_swapchain_provider* provider)
+ {
+@@ -3937,10 +3945,16 @@
+     h = hash_mix64(h, ((u64)depth_key << 32) | (u64)packed_depth_units);
+     h = hash_mix64(h, ((u64)alpha_ctl << 32) | (u64)(u32)depth_bias);
+     h = hash_mix64(h, ((u64)strip_cut << 32) | sb_bits);
+-    const u32* sw = (const u32*)shadow;
+-    for (size_t i = 0; i < sizeof(rsx_fp_shadow_desc) * RSX_MAX_TEXTURES / sizeof(u32); i++)
+-        h = hash_mix64(h, (u64)sw[i]);
+-    return h;
++    u32 repaired_units = 0;
++    for (u32 i = 0; i < RSX_MAX_TEXTURES; ++i) {
++        u32 original[2];
++        memcpy(original, &shadow[i], sizeof original);
++        h = hash_mix64(h, (u64)original[0]);
++        h = hash_mix64(h, (u64)original[1]);
++        repaired_units |= (shadow[i].repair_clear_gaps != 0) << i;
++    }
++    /* Keep existing shader and PSO keys when no lookup needs the repair. */
++    return repaired_units ? hash_mix64(h, repaired_units) : h;
+ }
+ 
+ static int vp_fp_entry_matches(const VPFPEntry* e, u64 vs_id, u32 input_mask,
+@@ -9841,6 +9855,7 @@
+      * A texture whose offset matches an offscreen RT samples the RT directly
+      * (tex_slot 1000+idx) -- no guest-memory upload. */
+     double _pre0 = perf_on() ? perf_now() : 0.0;
++    const u32 shadow_gap_zeta = s_shadow_gap_active && s_shadow_gap_active() ? s_shadow_gap_zeta : 0;
+     static int packed_depth = -1;
+     static const char* packed_gate;
+     if (packed_depth < 0) {
+@@ -9989,6 +10004,18 @@
+                         if (dr->shadow[_u].unnormalized && s_depth_pool.surfaces[zeta].scale > 100) {
+                             dr->shadow[_u].guest_width = (u16)w;
+                             dr->shadow[_u].guest_height = (u16)h;
++                        }
++                        /* Repair unpainted texels inside the known caster
++                         * silhouettes before the guest's PCF comparison. */
++                        if (shadow_gap_zeta && raw == shadow_gap_zeta && w == 1024u && h == 1024u &&
++                            dr->rt_off == BAKUGAN_SCENE_COLOR_OFFSET &&
++                            dr->shadow[_u].linear && dr->shadow[_u].func == 4u) {
++                            dr->shadow[_u].repair_clear_gaps = 1;
++                            static int logged_shadow_gap;
++                            if (!logged_shadow_gap) {
++                                logged_shadow_gap = 1;
++                                fprintf(stderr, "[SHADOW] repair clear gaps for zeta=0x%08X\n", raw);
++                            }
+                         }
+                     }
+                     dr->tex_depth[_u] = zeta;
+diff --git a/libs/video/rsx_d3d12_backend.h b/libs/video/rsx_d3d12_backend.h
+--- a/libs/video/rsx_d3d12_backend.h
++++ b/libs/video/rsx_d3d12_backend.h
+@@ -120,6 +120,10 @@
+ } rsx_d3d12_swapchain_provider;
+ int rsx_d3d12_backend_set_swapchain_provider(const rsx_d3d12_swapchain_provider* provider);
+ 
++/* Optional depth comparison repair for the title's cutscene shadow map.
++ * Register before backend init. The active query runs on the render thread. */
++void rsx_d3d12_backend_set_shadow_gap_repair(u32 zeta, int (*active)(void));
++
+ typedef struct rsx_d3d12_overlay_frame {
+     rsx_d3d12_output_rect content;
+     u32 internal_width, internal_height;
+diff --git a/libs/video/rsx_fp_decompiler.c b/libs/video/rsx_fp_decompiler.c
+--- a/libs/video/rsx_fp_decompiler.c
++++ b/libs/video/rsx_fp_decompiler.c
+@@ -489,6 +489,41 @@
+     const char* cmp[] = { "0.0", "depth < reference", "depth == reference",
+         "depth <= reference", "depth > reference", "depth != reference",
+         "depth >= reference", "1.0" };
++    if (d->repair_clear_gaps && d->linear) {
++        /* Sample in guest texels so the search spans the same world-space
++         * distance at native and enlarged shadow map resolutions. */
++        snprintf(text, sizeof text,
++            "float _rsx_shadow_ray%u(int2 center, float2 axis) {\n"
++            "    float depth = 1.0;\n"
++            "    [unroll] for (int step = 2; step <= 6; step += 2) {\n"
++            "        [branch] if (depth == 1.0) {\n"
++            "            int2 delta = int2(round(abs(axis) * step) * sign(axis));\n"
++            "            depth = %s.Load(int3(center + delta, 0)).r;\n"
++            "        }\n"
++            "    }\n"
++            "    return depth;\n"
++            "}\n"
++            "float _rsx_shadow_pair%u(int2 center, float2 axis) {\n"
++            "    float nearDepth = _rsx_shadow_ray%u(center, axis);\n"
++            "    [branch] if (nearDepth == 1.0) return 1.0;\n"
++            "    return max(nearDepth, _rsx_shadow_ray%u(center, -axis));\n"
++            "}\n"
++            "float _rsx_shadow_repair%u(float depth, int2 center, float2 size) {\n"
++            "    [branch] if (depth < 1.0) return depth;\n"
++            "    float2 step = size / 1024.0;\n"
++            "    int2 border = int2(ceil(step * 6.0));\n"
++            "    if (any(center < border) || any(center >= int2(size) - border)) return depth;\n"
++            "    float x = _rsx_shadow_pair%u(center, float2(step.x, 0.0));\n"
++            "    float y = _rsx_shadow_pair%u(center, float2(0.0, step.y));\n"
++            "    [branch] if (x == 1.0 && y == 1.0) return depth;\n"
++            "    float2 diagonal = step * 0.70710678;\n"
++            "    float a = _rsx_shadow_pair%u(center, diagonal);\n"
++            "    [branch] if (a == 1.0 && (x == 1.0 || y == 1.0)) return depth;\n"
++            "    float b = _rsx_shadow_pair%u(center, float2(diagonal.x, -diagonal.y));\n"
++            "    return min(max(max(x, y), min(a, b)), max(max(a, b), min(x, y)));\n"
++            "}\n", unit, tex, unit, unit, unit, unit, unit, unit, unit, unit);
++        out_puts(p, text);
++    }
+     snprintf(text, sizeof text,
+         "float _rsx_shadow_cmp%u(float reference, float depth) { return (float)(%s); }\n"
+         "float4 _rsx_shadow%u(float3 coordinate) {\n"
+@@ -520,9 +555,32 @@
+         "    float2 base = floor(position); float2 fraction = position - base;\n");
+     for (u32 tap = 0; tap < 4; tap++) {
+         snprintf(text, sizeof text,
+-            "    float d%u = %s.SampleLevel(rsx_samp[%u], (base + float2(%s, %s)) / size, 0.0).r;\n"
+-            "    float c%u = _rsx_shadow_cmp%u(reference, d%u);\n",
+-            tap, tex, unit, (tap & 1) ? "1.5" : "0.5", (tap & 2) ? "1.5" : "0.5", tap, unit, tap);
++            "    float d%u = %s.SampleLevel(rsx_samp[%u], (base + float2(%s, %s)) / size, 0.0).r;\n",
++            tap, tex, unit, (tap & 1) ? "1.5" : "0.5", (tap & 2) ? "1.5" : "0.5");
++        out_puts(p, text);
++        if (!d->repair_clear_gaps) {
++            snprintf(text, sizeof text,
++                "    float c%u = _rsx_shadow_cmp%u(reference, d%u);\n",
++                tap, unit, tap);
++            out_puts(p, text);
++        }
++    }
++    if (d->repair_clear_gaps) {
++        /* Search once at the nearest tap. Keep true depth for all four taps. */
++        snprintf(text, sizeof text,
++            "    bool right = fraction.x >= 0.5, bottom = fraction.y >= 0.5;\n"
++            "    float nearest = bottom ? (right ? d3 : d2) : (right ? d1 : d0);\n"
++            "    [branch] if (nearest == 1.0) {\n"
++            "        int2 center = int2(base) + int2(right ? 1 : 0, bottom ? 1 : 0);\n"
++            "        float fallback = _rsx_shadow_repair%u(nearest, center, size);\n"
++            "        d0 = d0 == 1.0 ? fallback : d0; d1 = d1 == 1.0 ? fallback : d1;\n"
++            "        d2 = d2 == 1.0 ? fallback : d2; d3 = d3 == 1.0 ? fallback : d3;\n"
++            "    }\n"
++            "    float c0 = _rsx_shadow_cmp%u(reference, d0);\n"
++            "    float c1 = _rsx_shadow_cmp%u(reference, d1);\n"
++            "    float c2 = _rsx_shadow_cmp%u(reference, d2);\n"
++            "    float c3 = _rsx_shadow_cmp%u(reference, d3);\n",
++            unit, unit, unit, unit, unit);
+         out_puts(p, text);
+     }
+     out_puts(p, "    return (float4)lerp(lerp(c0, c1, fraction.x), lerp(c2, c3, fraction.x), fraction.y);\n}\n");
+diff --git a/libs/video/rsx_fp_decompiler.h b/libs/video/rsx_fp_decompiler.h
+--- a/libs/video/rsx_fp_decompiler.h
++++ b/libs/video/rsx_fp_decompiler.h
+@@ -135,6 +135,7 @@
+     u8 enabled, func, linear, unnormalized;
+     /* Texel-space coordinates use the guest extent on an enlarged depth RT. */
+     u16 guest_width, guest_height;
++    u32 repair_clear_gaps;
+ } rsx_fp_shadow_desc;
+ void rsx_fp_shadow_desc_from_texture(rsx_fp_shadow_desc* out, u32 format,
+     u32 dimension, u32 cube, u32 mips, u32 filter, u32 address, u32 control0);

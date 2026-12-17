@@ -21,6 +21,7 @@ std::atomic<int> g_pointer_nav_active{1};
 /* Writing the next frame must leave the current frame's draw readable. The
  * extra bit in each slot distinguishes an empty slot from flip zero. */
 std::atomic<uint64_t> g_pointer_draw_flip[2]{};
+std::array<std::atomic<uint64_t>, kMaxPlayerPorts> g_rolling_port_flip{};
 
 void raise(std::array<float, ACTION_COUNT> &values, int action, float strength = 1.0f) {
     if (action >= 0 && action < ACTION_COUNT && values[action] < strength)
@@ -63,6 +64,38 @@ void reset_context() {
     g_pointer_nav_active.store(1, std::memory_order_relaxed);
     for (auto &draw : g_pointer_draw_flip)
         draw.store(0, std::memory_order_relaxed);
+    clear_rolling_ports();
+}
+
+void clear_rolling_ports() {
+    for (auto &rolling : g_rolling_port_flip)
+        rolling.store(0, std::memory_order_relaxed);
+}
+
+void publish_rolling_port(int port, unsigned flip) {
+    if (port < 0 || port >= kMaxPlayerPorts)
+        return;
+    for (int i = 0; i < kMaxPlayerPorts; ++i) {
+        if (i == port) {
+            g_rolling_port_flip[static_cast<size_t>(i)].store(
+                uint64_t{flip} + 1, std::memory_order_relaxed);
+        } else {
+            g_rolling_port_flip[static_cast<size_t>(i)].store(
+                0, std::memory_order_relaxed);
+        }
+    }
+}
+
+bool is_rolling_port(int port, unsigned flip, unsigned stale_frames) {
+    if (port < 0 || port >= kMaxPlayerPorts)
+        return false;
+    const uint64_t stored = g_rolling_port_flip[static_cast<size_t>(port)].load(
+        std::memory_order_relaxed);
+    if (stored == 0)
+        return false;
+    const unsigned published = static_cast<unsigned>(stored - 1);
+    const int diff = static_cast<int>(flip - published);
+    return diff >= -1 && diff <= static_cast<int>(stale_frames);
 }
 
 PointerMode pointer_mode_for(GameInputContext context) {

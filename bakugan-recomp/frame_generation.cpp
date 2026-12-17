@@ -1,4 +1,5 @@
 #include "frame_generation.h"
+#include "cutscene_pacing.h"
 #include "graphics_config.h"
 #include "rsx_d3d12_backend.h"
 
@@ -319,6 +320,14 @@ void clear_motion_vectors(ID3D12GraphicsCommandList *commands) {
 
 void record_frame(void *commands, const rsx_d3d12_present_scene *scene) {
     ++generation.frame_id;
+    if (bakugan::realtime_cutscene_active()) {
+        if (generation.enabled.load(std::memory_order_acquire)) {
+            const auto result = configure_dispatch(false, nullptr, "realtime_cutscene");
+            if (result != FFX_OK)
+                log_error("configure cutscene", result);
+        }
+        return;
+    }
     FfxFsr3DispatchFrameGenerationPrepareDescription prepare{};
     if (generation.failed.load(std::memory_order_acquire) || !scene || !scene->hudless || !get_camera(*scene, prepare)) {
         skip_frame();

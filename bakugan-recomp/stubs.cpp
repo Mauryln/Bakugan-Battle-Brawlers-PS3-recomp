@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cstdio>
@@ -23,6 +24,8 @@
 #include <mutex>
 #include <unordered_map>
 #include "ppu_recomp.h"
+#include "cutscene_pacing.h"
+#include "arena_effects.h"
 #include "port_region.h"
 #include "cellPad.h"
 #include "input_bridge.h"
@@ -48,6 +51,9 @@ extern "C" void ps3_hle_register_ctx(uint32_t, const char*, void (*)(ppu_context
 extern "C" unsigned cellGcm_flip_request_count();
 extern "C" int rsx_d3d12_backend_video_active(void);
 extern "C" uint32_t rsx_d3d12_backend_render_scale(void);
+#if defined(_WIN32) && !BAKUGAN_REGION_IS_NTSCU
+extern "C" void rsx_d3d12_backend_set_shadow_gap_repair(uint32_t zeta, int (*active)(void));
+#endif
 extern "C" uint64_t ppu_guest_call(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t,
                                   uint64_t, uint64_t, uint64_t, uint64_t);
 extern "C" uint64_t ppu_guest_call_ct(uint32_t, uint32_t, uint64_t, uint64_t, uint64_t, uint64_t,
@@ -1245,9 +1251,25 @@ static void ctx_battle_turn(ppu_context* ctx)
 {
     const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
     if (valid_guest_ptr(self)) {
+        // The turn spans the CPU camera and the handoff from aiming to flight
+        // and rolling, even when no human input task is being updated.
+        bakugan::arena::last_action.store(cellGcm_flip_request_count(), std::memory_order_relaxed);
+        const uint32_t player_index = vm_read32(self + 0xAC);
         // The turn update indexes the player table with +0xAC before
         // creating the card placement and launch tasks.
-        update_battle_prompt_player(ctx, vm_read32(self + 0xAC));
+        update_battle_prompt_player(ctx, player_index);
+        // States 0x0F (enter rolling) and 0x10 (active rolling) are the only
+        // states in func_000FDFC8 that invoke func_000C8104.
+        const uint32_t state = vm_read32(self + 0x14);
+        if (state == 0x0Fu || state == 0x10u) {
+            const int port = duel_human_port(battle_player_record(ctx, player_index));
+            if (port >= 0 && port < player::kMaxPlayerPorts)
+                player::publish_rolling_port(port, cellGcm_flip_request_count());
+            else
+                player::clear_rolling_ports();
+        } else {
+            player::clear_rolling_ports();
+        }
     }
     func_000FDFC8(ctx);
 }
@@ -1267,6 +1289,7 @@ static void ctx_battle_menu_prompts(ppu_context* ctx)
 
 static void ctx_aiming(ppu_context* ctx)
 {
+    bakugan::arena::last_action.store(cellGcm_flip_request_count(), std::memory_order_relaxed);
     const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
     const int port = valid_guest_ptr(self) ? update_battle_prompt_player(ctx, vm_read32(self + 0x30)) : -1;
     const int kb_port = bakugan_input_pc_mouse_port();
@@ -1278,6 +1301,7 @@ static void ctx_aiming(ppu_context* ctx)
 
 static void ctx_rolling(ppu_context* ctx)
 {
+    bakugan::arena::last_action.store(cellGcm_flip_request_count(), std::memory_order_relaxed);
     const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
     const int port = valid_guest_ptr(self) ? update_battle_prompt_player(ctx, vm_read32(self + 0x24)) : -1;
     const int kb_port = bakugan_input_pc_mouse_port();
@@ -1358,10 +1382,12 @@ static void tray_cursor_index(ppu_context* ctx)
 static void ctx_throw(ppu_context* ctx)
 {
     const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+    const uint32_t state = valid_guest_ptr(self) ? vm_read32(self + 0x14) : 0;
+    if (state != 4 && state != 5)
+        bakugan::arena::last_action.store(cellGcm_flip_request_count(), std::memory_order_relaxed);
     const int port = valid_guest_ptr(self) ? update_battle_prompt_player(ctx, vm_read32(self + 0x34)) : -1;
     const int kb_port = bakugan_input_pc_mouse_port();
     if (kb_port >= 0 && port == kb_port) {
-        const uint32_t state = vm_read32(self + 0x14);
         enter_context(state == 4 || state == 5 ? player::GameInputContext::BakuganTray
                                                : player::GameInputContext::PowerAndThrow);
     }
@@ -1640,6 +1666,30 @@ void bakugan_install_pc_input()
     ppu_register_function(bakugan::port_va(0x004439C8u), ctx_arena);
 }
 
+static std::atomic<uint64_t> s_cutscene_tick{0};
+
+bool bakugan::realtime_cutscene_active()
+{
+    const uint32_t flip = cellGcm_flip_request_count();
+    const uint64_t tick = s_cutscene_tick.load(std::memory_order_relaxed);
+    // The task publishes before the next flip. Allow for that flip and one
+    // queued frame, then stop limiting as soon as the task stops updating.
+    return tick && flip - static_cast<uint32_t>(tick - 1) <= 2 &&
+           !rsx_d3d12_backend_video_active();
+}
+
+static void cutscene_task_update(ppu_context* ctx)
+{
+    const auto task = static_cast<uint32_t>(ctx->gpr[3]);
+    // CutScene::CCutSceneTask drives the real-time timeline in states 0..3.
+    // Its last state can still draw a fade before the task retires.
+    constexpr uint32_t kCutSceneTaskVtable = bakugan::port_va(0x0068D8B0u);
+    if (ctx->gpr[2] == kModuleToc && valid_guest_ptr(task) &&
+        vm_read32(task) == kCutSceneTaskVtable && vm_read32(task + 0x14) <= 3)
+        s_cutscene_tick.store(uint64_t{cellGcm_flip_request_count()} + 1, std::memory_order_relaxed);
+    func_0024433C(ctx);
+}
+
 static void trace_boot_movies(ppu_context* ctx)
 {
     const uint32_t self = (uint32_t)ctx->gpr[3];
@@ -1722,6 +1772,12 @@ static void shadow_light_dir_scaled_pcf(ppu_context* ctx)
 
 extern "C" void ps3_load_prx_modules(void)
 {
+    ppu_register_function(bakugan::port_va(0x0024433Cu), cutscene_task_update);
+#if defined(_WIN32) && !BAKUGAN_REGION_IS_NTSCU
+    rsx_d3d12_backend_set_shadow_gap_repair(0x0F100000u, []() -> int {
+        return bakugan::realtime_cutscene_active();
+    });
+#endif
     ppu_register_function(bakugan::port_va(0x002EFB10u), shadow_light_dir_scaled_pcf);
     if (getenv("BAKUGAN_VIDEO_TRACE"))
     {

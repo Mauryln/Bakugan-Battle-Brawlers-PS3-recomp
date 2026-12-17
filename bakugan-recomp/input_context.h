@@ -33,6 +33,12 @@ void publish_context(GameInputContext context, unsigned flip);
 GameInputContext current_context(unsigned flip, unsigned stale_frames = 12);
 void reset_context();
 
+/* Guest-thread side: mark or clear a human pad port as actively rolling. */
+void publish_rolling_port(int port, unsigned flip);
+void clear_rolling_ports();
+/* Any-thread side: true while the given port's Bakugan is actively rolling. */
+bool is_rolling_port(int port, unsigned flip, unsigned stale_frames = 3);
+
 /* How a phase consumes the mouse. Absolute phases read the cursor as their main
  * pointer; Relative phases read movement as stick input. The host cursor stays
  * free in both cases, so the game's sprite always follows it. */

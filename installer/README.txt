@@ -1,7 +1,7 @@
 Bakugan: Battle Brawlers (BLES00758 / BLUS30356) - Port nativo para Windows x64
 ====================================================================
 
-Versión 1.5.2.7 - Windows x64
+Versión 1.5.2.9 - Windows x64
 
 QUÉ ES
 ------
@@ -30,7 +30,10 @@ en la carpeta final del juego). En modo silencioso acepta además `--eboot <ruta
 como respaldo opcional por línea de comandos.
 
 El juego compila y guarda su caché de shaders en el primer uso. El paquete
-incluye los shaders de FSR1 y la biblioteca SDL3.
+incluye el shader de presentación, DXC, FidelityFX y SDL3.
+
+La pestaña Mods descarga por separado la música de Nintendo DS y el editor
+de partidas. Puedes volver a la música de PS3 desmarcando la opción.
 
 Al terminar, abre "Bakugan: Battle Brawlers" desde el escritorio, el menú Inicio
 o BakuganLauncher.exe de la carpeta instalada, y pulsa Jugar. El launcher se

@@ -155,6 +155,7 @@ bool has_input_overrides(const Config& c) {
            !c.device_guid.empty() || !c.device_serial.empty() ||
            c.mouse_look != base.mouse_look || c.mouse_left_cross != base.mouse_left_cross ||
            c.pc_controls != base.pc_controls ||
+           c.toggle_steer_rolling != base.toggle_steer_rolling ||
            c.mouse_sensitivity != base.mouse_sensitivity || c.deadzone != base.deadzone ||
            c.gyro_sensitivity != base.gyro_sensitivity || c.gyro_deadzone != base.gyro_deadzone ||
            c.gyro_invert_x != base.gyro_invert_x || c.gyro_invert_y != base.gyro_invert_y ||
@@ -358,6 +359,7 @@ bool load(Config &c, const std::wstring &path, std::wstring *error) {
     std::wstring grade_raw = lower_ws(first_set(L"Grade", L"grade", L"off"));
     c.grade = choose(grade_raw, {L"off", L"vivid", L"anime"}, L"off");
     c.hd_textures = first_set(L"HDTextures", L"hd_textures", L"1") != L"0";
+    c.ds_music = get(L"Audio", L"DsMusic", L"0", path) == L"1";
     c.input = (InputMode)(int)number(get(L"Input", L"Mode", L"0", path), 0, 0, 2);
     c.motion = (MotionMode)(int)number(get(L"Input", L"Motion", L"0", path), 0, 0, 2);
     const auto profile = static_cast<SixaxisProfile>(static_cast<int>(
@@ -371,6 +373,7 @@ bool load(Config &c, const std::wstring &path, std::wstring *error) {
     c.mouse_look = get(L"Input", L"MouseLook", L"1", path) != L"0";
     c.mouse_left_cross = get(L"Input", L"MouseLeftCross", L"1", path) != L"0";
     c.pc_controls = get(L"Input", L"PcControls", L"0", path) == L"1";
+    c.toggle_steer_rolling = get(L"Input", L"ToggleSteerRolling", L"0", path) == L"1";
     c.gyro_sensitivity = input_number(L"GyroSensitivity", c.gyro_sensitivity, 0.1f, 5.0f);
     c.gyro_deadzone = input_number(L"GyroDeadzone", c.gyro_deadzone, 0.0f, 0.5f);
     c.sixaxis_curve = input_number(L"SixaxisCurve", c.sixaxis_curve, 0.0f, 1.0f);
@@ -431,6 +434,7 @@ bool save(const Config &c, const std::wstring &path, std::wstring *error) {
     put(L"Graphics", L"LodBias", c.lod_bias);
     put(L"Graphics", L"Grade", c.grade);
     put(L"Graphics", L"HDTextures", c.hd_textures ? L"1" : L"0");
+    put(L"Audio", L"DsMusic", c.ds_music ? L"1" : L"0");
     put(L"Input", L"Mode", std::to_wstring((int)c.input));
     put(L"Input", L"Motion", std::to_wstring((int)c.motion));
     put(L"Input", L"SixaxisProfile", std::to_wstring((int)c.sixaxis_profile));
@@ -441,6 +445,7 @@ bool save(const Config &c, const std::wstring &path, std::wstring *error) {
     put(L"Input", L"MouseLook", c.mouse_look ? L"1" : L"0");
     put(L"Input", L"MouseLeftCross", c.mouse_left_cross ? L"1" : L"0");
     put(L"Input", L"PcControls", c.pc_controls ? L"1" : L"0");
+    put(L"Input", L"ToggleSteerRolling", c.toggle_steer_rolling ? L"1" : L"0");
     put(L"Input", L"GyroSensitivity", std::to_wstring(c.gyro_sensitivity));
     put(L"Input", L"GyroDeadzone", std::to_wstring(c.gyro_deadzone));
     put(L"Input", L"SixaxisCurve", std::to_wstring(c.sixaxis_curve));
@@ -573,6 +578,7 @@ void apply_environment(const Config &c, const std::wstring &path) {
     env(L"PS3_WINDOW_MODE", c.display_mode);
     env(L"PS3_WINDOW_MONITOR", L"primary");
     env(L"PS3_LANG", c.language == L"auto" ? L"" : c.language);
+    env(L"PS3_DS_MUSIC", c.ds_music ? L"1" : L"0");
     env(L"PS3_VERBOSE", L"0");
     const wchar_t *probes[] = {L"PAD_RECORD",    L"PAD_REPLAY",      L"PAD_FILE",
                                L"PAD_AUTOPRESS", L"PAD_SCRIPT",      L"PAD_STICK",

@@ -1,0 +1,314 @@
+diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -1131,6 +1131,9 @@
+ /* rsx_d3d12_backend.c: this backend keeps render targets on the GPU, so the
+  * only way a resolved copy can be sampled is to redirect it to the target. */
+ void rsx_d3d12_backend_alias_resolve(u32 dst_off, u32 src_off);
++#ifdef _WIN32
++void rsx_d3d12_backend_display_tile(u32 dst_ea, u32 src, u32 pitch, u32 cols, u32 rows);
++#endif
+ void rsx_d3d12_backend_depth_resolve_tile(u32 dst, u32 src, u32 width, u32 rows, u32 cols);
+ 
+ static void nv3089_blit_impl(void)
+@@ -1378,6 +1381,14 @@
+         const u32 x1 = (out_x + out_w < cx1) ? out_x + out_w : cx1;
+         const u32 y1 = (out_y + out_h < cy1) ? out_y + out_h : cy1;
+         nv3089_engine_wrote(dst_pitch, x0, y0, x1, y1);
++#ifdef _WIN32
++        /* CScreenBlur copies the display to a linear main-memory texture in
++         * horizontal strips. The CPU copy cannot see D3D12 render targets. */
++        if (f == 3 && src_local && !dst_local && in_pitch == dst_pitch &&
++            s_nv3089.ds_dx == 0x100000u && s_nv3089.dt_dy == 0x100000u &&
++            !out_x && !out_y && !x0 && !y0 && x1 && y1 && u0 < 16 && v0 < 16)
++            rsx_d3d12_backend_display_tile(dst, s_nv3089.in_off, dst_pitch, x1, y1);
++#endif
+         /* The copy above moved zeros when the source is a live target: nothing
+          * writes rendered colour back to guest memory. Point the destination at
+          * the target so the composite that samples it shows the scene. Only a
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -121,6 +121,7 @@
+     /* VP path per-draw shader/texture state, captured at draw_arrays time. */
+     u32 fp_addr;        /* SET_SHADER_PROGRAM value (guest FP ucode location)   */
+     int fp_exp32;       /* SET_SHADER_CONTROL 32-bit-exports bit at draw time   */
++    u32 display_copy_ea; /* completed NV3089 transfer immediately after this draw */
+     u32 sampled_units;  /* fragment program texture-use mask at submit time */
+     u32 alpha_ctl;      /* alpha test: enable<<16 | (func&0xFF)<<8 | ref */
+     u32 begin_epoch;    /* SET_BEGIN_END generation, for batch concatenation */
+@@ -861,6 +862,10 @@
+  * reflection is not visible. */
+ static ID3D12Resource* s_screen_copy = NULL;
+ static u64 s_screen_copy_id = 0;
++static ID3D12Resource* s_display_history;
++static u64 s_display_history_id;
++static u32 s_display_history_ea;
++static u64 s_display_history_frame;
+ /* Sub-viewport render-to-texture. This title renders its reflection/refraction
+  * pre-pass into a REGION of the same surface (vp 0,208 512x512 and 0,208
+  * 1024x512, cmask=F) and then samples a texture of exactly that size. On
+@@ -7508,6 +7513,7 @@
+ static void vp_record_cb(u32 slot, int vs_idx, D3D12DrawRecord* draw)
+ {
+     double start = perf_on() ? perf_now() : 0.0;
++    if (draw) draw->display_copy_ea = 0;
+     vp_record_cb_impl(slot, vs_idx, draw);
+     if (perf_on()) s_perf_cb_record += perf_now() - start;
+ }
+@@ -8117,6 +8123,77 @@
+     return (u32)strtoul(e, NULL, 16);
+ }
+ 
++/* shortcut: one full display history, extend to a pool for concurrent destinations. */
++void rsx_d3d12_backend_display_tile(u32 dst_ea, u32 src, u32 pitch, u32 cols, u32 rows)
++{
++    extern int cellGcmOffsetIsDisplay(u32 offset);
++    static u32 src_base, dst_base, covered, at_draw;
++    static u64 at_frame;
++    if (!s_d3d.draw_count || !dst_ea || rows != s_d3d.height ||
++        pitch != s_d3d.width * 4u || !cols || cols > s_d3d.width) return;
++    if (cellGcmOffsetIsDisplay(src)) {
++        src_base = src;
++        dst_base = dst_ea;
++        at_draw = s_d3d.draw_count;
++        at_frame = s_d3d.frame_count;
++        covered = 0;
++    }
++    if (at_frame != s_d3d.frame_count || at_draw != s_d3d.draw_count ||
++        src != src_base + covered * 4u || dst_ea != dst_base + covered * 4u ||
++        cols > s_d3d.width - covered) return;
++    covered += cols;
++    if (covered != s_d3d.width) return;
++    D3D12DrawRecord* last = &s_d3d.draws[at_draw - 1];
++    at_draw = 0;
++    if (!last->is_vp || last->is_clear || last->rt_off) return;
++    last->display_copy_ea = dst_base;
++    s_d3d.merge_prev_draw = 0;
++}
++
++static void ensure_screen_texture(ID3D12Resource** resource, u64* id)
++{
++    if (!*resource) {
++        D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
++        D3D12_RESOURCE_DESC td = {0};
++        td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
++        td.Width = s_d3d.raster_width; td.Height = s_d3d.raster_height;
++        td.DepthOrArraySize = 1; td.MipLevels = 1;
++        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
++        td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
++        if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(
++                s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &td,
++                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, NULL,
++                &IID_ID3D12Resource, (void**)resource)))
++            { *resource = NULL; *id = 0; }
++        else
++            *id = ++s_next_srv_res_id;
++    }
++}
++
++static void copy_display_to(u32 fi, ID3D12Resource* target)
++{
++    D3D12_RESOURCE_BARRIER bb[2] = {0};
++    bb[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
++    bb[0].Transition.pResource   = s_d3d.render_targets[fi];
++    bb[0].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
++    bb[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_SOURCE;
++    bb[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
++    bb[1] = bb[0];
++    bb[1].Transition.pResource   = target;
++    bb[1].Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
++    bb[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_DEST;
++    s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 2, bb);
++
++    s_d3d.cmd_list->lpVtbl->CopyResource(s_d3d.cmd_list,
++        target, s_d3d.render_targets[fi]);
++
++    bb[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
++    bb[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_RENDER_TARGET;
++    bb[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
++    bb[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
++    s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 2, bb);
++}
++
+ /* Copy the current backbuffer into s_screen_copy. Called mid-frame the moment
+  * the reduced-viewport passes finish -- this title renders its reflection into
+  * the TOP-LEFT REGION of the render target and the main scene then overwrites
+@@ -8128,77 +8205,42 @@
+     static int en = -1;
+     if (en < 0) { const char* e = getenv("SCREEN_AS_TEX"); en = e ? atoi(e) : 1; }
+     if (!en || !s_d3d.device) return;
+-            if (!s_screen_copy) {
+-                D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+-                D3D12_RESOURCE_DESC td = {0};
+-                td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+-                td.Width = s_d3d.raster_width; td.Height = s_d3d.raster_height;
+-                td.DepthOrArraySize = 1; td.MipLevels = 1;
+-                td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+-                td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+-                if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(
+-                        s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &td,
+-                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, NULL,
+-                        &IID_ID3D12Resource, (void**)&s_screen_copy)))
+-                    { s_screen_copy = NULL; s_screen_copy_id = 0; }
+-                else
+-                    s_screen_copy_id = ++s_next_srv_res_id;
+-            }
+-            if (s_screen_copy) {
+-                D3D12_RESOURCE_BARRIER bb[2] = {0};
+-                bb[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+-                bb[0].Transition.pResource   = s_d3d.render_targets[fi];
+-                bb[0].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+-                bb[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_SOURCE;
+-                bb[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+-                bb[1] = bb[0];
+-                bb[1].Transition.pResource   = s_screen_copy;
+-                bb[1].Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+-                bb[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_DEST;
+-                s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 2, bb);
+-
+-                s_d3d.cmd_list->lpVtbl->CopyResource(s_d3d.cmd_list,
+-                    s_screen_copy, s_d3d.render_targets[fi]);
+-
+-                bb[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+-                bb[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_RENDER_TARGET;
+-                bb[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+-                bb[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+-                s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 2, bb);
+-
+-                /* SCREENCOPY_DUMP=1: stage the captured image into the readback
+-                 * buffer so it can be written out and LOOKED AT. Claiming a
+-                 * capture happened is not the same as showing what is in it. */
+-                { static int sd = -1;
+-                  if (sd < 0) { const char* e = getenv("SCREENCOPY_DUMP"); sd = e ? atoi(e) : 0; }
+-                  if (sd && s_d3d.readback_buf) {
+-                      D3D12_RESOURCE_BARRIER t = {0};
+-                      t.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+-                      t.Transition.pResource   = s_screen_copy;
+-                      t.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+-                      t.Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_SOURCE;
+-                      t.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+-                      s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &t);
+-
+-                      D3D12_TEXTURE_COPY_LOCATION cd = {0}, cs = {0};
+-                      cd.pResource = s_d3d.readback_buf;
+-                      cd.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+-                      cd.PlacedFootprint.Footprint.Format   = DXGI_FORMAT_R8G8B8A8_UNORM;
+-                      cd.PlacedFootprint.Footprint.Width    = s_d3d.raster_width;
+-                      cd.PlacedFootprint.Footprint.Height   = s_d3d.raster_height;
+-                      cd.PlacedFootprint.Footprint.Depth    = 1;
+-                      cd.PlacedFootprint.Footprint.RowPitch = s_d3d.readback_pitch;
+-                      cs.pResource = s_screen_copy;
+-                      cs.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+-                      s_d3d.cmd_list->lpVtbl->CopyTextureRegion(s_d3d.cmd_list, &cd, 0, 0, 0, &cs, NULL);
+-
+-                      t.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+-                      t.Transition.StateAfter  = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+-                      s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &t);
+-                      s_sc_dump_pending = 1;
+-                  } }
+-            }
+-
++    ensure_screen_texture(&s_screen_copy, &s_screen_copy_id);
++    if (s_screen_copy) {
++        copy_display_to(fi, s_screen_copy);
++
++        /* SCREENCOPY_DUMP=1: stage the captured image into the readback
++         * buffer so it can be written out and LOOKED AT. Claiming a
++         * capture happened is not the same as showing what is in it. */
++        { static int sd = -1;
++          if (sd < 0) { const char* e = getenv("SCREENCOPY_DUMP"); sd = e ? atoi(e) : 0; }
++          if (sd && s_d3d.readback_buf) {
++              D3D12_RESOURCE_BARRIER t = {0};
++              t.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
++              t.Transition.pResource   = s_screen_copy;
++              t.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
++              t.Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_SOURCE;
++              t.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
++              s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &t);
++
++              D3D12_TEXTURE_COPY_LOCATION cd = {0}, cs = {0};
++              cd.pResource = s_d3d.readback_buf;
++              cd.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
++              cd.PlacedFootprint.Footprint.Format   = DXGI_FORMAT_R8G8B8A8_UNORM;
++              cd.PlacedFootprint.Footprint.Width    = s_d3d.raster_width;
++              cd.PlacedFootprint.Footprint.Height   = s_d3d.raster_height;
++              cd.PlacedFootprint.Footprint.Depth    = 1;
++              cd.PlacedFootprint.Footprint.RowPitch = s_d3d.readback_pitch;
++              cs.pResource = s_screen_copy;
++              cs.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
++              s_d3d.cmd_list->lpVtbl->CopyTextureRegion(s_d3d.cmd_list, &cd, 0, 0, 0, &cs, NULL);
++
++              t.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
++              t.Transition.StateAfter  = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
++              s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &t);
++              s_sc_dump_pending = 1;
++          } }
++    }
+ }
+ 
+ /* rsx_topology -> D3D_PRIMITIVE_TOPOLOGY. Spelled out rather than relying on
+@@ -9869,12 +9911,19 @@
+     }
+     extern u32 cellGcmResolveLocated(int local, u32 offset);
+     u32 zeta_writer[MAX_DEPTH_SURFACES] = {0};
++    /* The first pass seeds the history. Subsequent passes blend it with the
++     * new scene, then copy that result before the HUD. Expire across gaps. */
++    u32 history_ea = s_display_history_frame + 1u == s_d3d.frame_count ? s_display_history_ea : 0;
+     for (int _i = 0; _i < VP_TEX_SLOTS; _i++) s_d3d.vp_tex[_i].used = 0;
+     // Latch one style for the draw list and the textures it caches.
+     s_frame_prompt_style = rsx_d3d12_backend_get_button_prompts();
+     const int duel_pair = (int)InterlockedCompareExchange(&s_duel_button_prompts, 0, 0) - 1;
+     for (u32 _d = 0; _d < s_d3d.draw_count && _d < MAX_DRAWS; _d++) {
+         D3D12DrawRecord* dr = &s_d3d.draws[_d];
++        if (_d && s_d3d.draws[_d - 1].is_vp && s_d3d.draws[_d - 1].display_copy_ea)
++            history_ea = s_d3d.draws[_d - 1].display_copy_ea;
++        if (dr->is_vp && dr->display_copy_ea)
++            ensure_screen_texture(&s_display_history, &s_display_history_id);
+         if (dr->zeta_slot >= 0 && draw_writes_zeta(dr)) zeta_writer[dr->zeta_slot] = _d + 1;
+         if (!dr->is_vp || dr->is_clear) continue;
+         const int duel_style = duel_pair < 0 ? -1 :
+@@ -10040,6 +10089,19 @@
+                                       D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, 0);
+                     continue;
+                 }
++            }
++            /* An explicit transfer can populate main memory. Keep unrelated
++             * transparent overlays on the normal guest path (duel HUD). */
++            if (history_ea && dr->tex[_u].set && dr->tex[_u].off == history_ea &&
++                dr->tex[_u].fmt == 0xA5 && dr->tex[_u].w == s_d3d.width &&
++                dr->tex[_u].h == s_d3d.height && s_display_history &&
++                !tex_guest_has_data(history_ea, dr->tex[_u].w, dr->tex[_u].h,
++                                    dr->tex[_u].fmt, dr->tex[_u].cube,
++                                    dr->tex[_u].mips, dr->tex[_u].pitch)) {
++                srv_write_tracked(wslot, s_display_history, s_display_history_id,
++                                  DXGI_FORMAT_R8G8B8A8_UNORM,
++                                  D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, 0);
++                continue;
+             }
+             /* The reflection fallback substitutes the frame for empty local
+              * render storage. Main-memory textures can be transparent even
+@@ -10638,6 +10700,11 @@
+                 } else {
+                     s_d3d.cmd_list->lpVtbl->DrawInstanced(s_d3d.cmd_list, dr->vertex_count, 1, 0, 0);
+                 }
++                if (dr->display_copy_ea && s_display_history) {
++                    copy_display_to(fi, s_display_history);
++                    s_display_history_ea = dr->display_copy_ea;
++                    s_display_history_frame = s_d3d.frame_count;
++                }
+                 const int want_scene_hook = s_d3d.custom_swapchain || (s_output_pass_ready && s_output_pass.record_scene_aa);
+                 const u32 scene_color_off = s_swapchain_provider.scene_color_offset
+                     ? s_swapchain_provider.scene_color_offset : BAKUGAN_SCENE_COLOR_OFFSET;
+@@ -13753,6 +13820,11 @@
+     memset(s_vp_tex_ht, 0, sizeof s_vp_tex_ht);
+     s_vp_tex_cursor = 0;
+     s_screen_copy_id = 0;
++    if (s_display_history) s_display_history->lpVtbl->Release(s_display_history);
++    s_display_history = NULL;
++    s_display_history_id = 0;
++    s_display_history_ea = 0;
++    s_display_history_frame = 0;
+     /* The HD dump's manifest is rewritten on close, not appended per bind. */
+     hd_dump_shutdown();
+     hd_tex_shutdown();

@@ -142,6 +142,7 @@ unsigned cellGcm_flip_request_count(void);
  * toolkit's boot harness make. All three expose the same three entry points,
  * so the frame clock below is backend-agnostic. */
 #include "fps_cap.h"
+#include "cutscene_pacing.h"
 #include "d00_overlay.h"
 #include "store_patch.h"
 #if defined(_WIN32)
@@ -306,6 +307,7 @@ static void fps_cap_wait(void)
     static int vsync_on = -1;
     static double next = 0.0;
     bool interpolating = false;
+    bool cutscene = false;
     if (cap < 0) {
         const char* e = getenv("PS3_FPS_CAP");
         if (e && (!strcmp(e, "monitor") || !strcmp(e, "auto"))) {
@@ -329,9 +331,11 @@ static void fps_cap_wait(void)
     }
 #ifdef _WIN32
     static bool was_interpolating = false;
+    static bool was_cutscene = false;
     interpolating = bakugan_frame_generation_active();
+    cutscene = bakugan::realtime_cutscene_active();
 #endif
-    const int base_cap = interpolating ? 30 : cap;
+    const int base_cap = bakugan::effective_fps_cap(cap, interpolating, cutscene);
     static int prev_base_cap = -1;
     double now = 0.0;
     if (base_cap > 0) {
@@ -340,7 +344,13 @@ static void fps_cap_wait(void)
         now = (double)c.QuadPart / s_qpc_freq2;
     }
 #ifdef _WIN32
-    if (was_interpolating != interpolating) {
+    if (was_cutscene != cutscene) {
+        if (av_sync_debug())
+            fprintf(stderr, "[CUTSCENE] %s flip=%u base_cap=%d\n",
+                    cutscene ? "enter" : "leave", cellGcm_flip_request_count(), base_cap);
+        was_cutscene = cutscene;
+    }
+    if (was_interpolating != interpolating || (prev_base_cap >= 0 && prev_base_cap != base_cap)) {
         const bool reanchored = (prev_base_cap >= 0 && base_cap > 0)
             ? bakugan::fps_cap_reanchor_on_transition(prev_base_cap, base_cap, now, &next)
             : false;
@@ -1330,6 +1340,7 @@ int main(int argc, char** argv)
              * (PS3_HD_TEX=2 in the environment must not re-enable it). On is
              * left alone: the runtime auto-detects the installed pack. */
             if (!cfg.hd_textures) _putenv_s("PS3_HD_TEX", "0");
+            set_default("PS3_DS_MUSIC", cfg.ds_music ? L"1" : L"0");
             const bool default_input = !player::has_input_overrides(cfg);
             if (!default_input && !getenv("PS3_PLAYER_CONFIG")) {
                 const std::wstring wpath = player::config_path();
@@ -1405,9 +1416,10 @@ int main(int argc, char** argv)
                 "PS3_PLAYER_CONFIG", "PS3_INTERNAL", PS3_ENV_RENDER_RESOLUTION, "PS3_RENDER_SCALE", "PS3_OUTPUT", "PS3_AA",
                 PS3_ENV_FRAME_GEN, "PS3_FPS_CAP", "PS3_TICK_HZ", "PS3_WINDOW_MODE",
                 "PS3_WINDOW_MONITOR", "PS3_LANG", "PS3_ANISO",
-                "PS3_LOD_BIAS", "PS3_GRADE", "PS3_BUTTON_PROMPTS",
+                "PS3_LOD_BIAS", "PS3_GRADE", "PS3_BUTTON_PROMPTS", "PS3_DS_MUSIC",
                 "SPU_INTERP_UNLIFTED", "RSX_ACCUM_FRAME", "GCM_FULL_FRAMES",
-                "RSX_PACK_WORKERS", "PAD_REPLAY", "PAD_CLOCK", "PS3_SAVEDATA_CHOICE"};
+                "RSX_PACK_WORKERS", "RSX_DXC_PATH", "RSX_VS_DUMP_HASH", "PAD_REPLAY", "PAD_CLOCK",
+                "PS3_SAVEDATA_CHOICE"};
             for (const char* key : keys)
                 fprintf(file, "%s=%s\n", key, getenv(key) ? getenv(key) : "<unset>");
             fprintf(file, "PS3_UNLOCK_HIDDEN_BAKUGAN=on\n");
@@ -1553,6 +1565,8 @@ int main(int argc, char** argv)
         bakugan_install_portrait_patch(ppu_vfs_root);
         bakugan_install_portrait_d00_bridge(ppu_vfs_root);
     }
+    extern bool bakugan_install_ds_music_bridge(const char* vfs_root);
+    bakugan_install_ds_music_bridge(ppu_vfs_root);
     ppu_sysprx_register();   /* boot-critical CRT */
     ppu_fs_register();       /* cellFs over the game directory */
     lv2_init_syscalls();     /* the lv2 syscall table */

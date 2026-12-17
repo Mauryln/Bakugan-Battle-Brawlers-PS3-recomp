@@ -130,6 +130,44 @@ manifiesto están en `release-candidate/validation-131521829/frame_00`.
 `ab-skip-overlay` solo sirvió para aislar el pase durante el diagnóstico.
 El defecto del cursor queda como tarea separada.
 
+## Desenfoque radial de las arenas en D3D12
+
+En Haos, el rugido usa `CScreenBlur`. El juego copia la pantalla a memoria
+principal con NV3089 en dos franjas contiguas de 1024×720 y 256×720, con
+pitch de 5120 bytes. El siguiente cuadro mezcla esa imagen con la escena,
+vuelve a copiar el resultado y finalmente dibuja el HUD. La copia de CPU
+leía ceros porque la escena solo existía en la GPU.
+
+El [parche 0130](../patches/0130-d3d12-display-history.patch) conserva esa
+copia en una textura D3D12 independiente a la resolución del host. Solo
+reconoce una transferencia completa desde un buffer de presentación
+registrado. La dirección `0x12133D00` también aparece en el duelo y por sí
+sola no identifica el efecto. Se mantiene la protección del parche 0076.
+
+En la captura local de Haos del 17 de diciembre, cuadro 2283, `op1327`
+compone la escena, `op1328` mezcla la imagen anterior y `op1329` ya dibuja
+la interfaz. El rugido desenfoca la escena y la mira sigue nítida.
+La prueba de selección de texturas se ejecuta en la consola x64 de Visual
+Studio con `python tools/test_rsx_texture_source.py --compiler <ruta-a-clang-cl>`.
+Para la validación visual, comprobar el rugido al apuntar, la nitidez de la
+mira y el brillo de ambos modelos en «Use Ability Cards».
+
+## Efectos ambientales de las arenas
+
+El port de Windows añade efectos procedurales al componer la escena 3D antes
+del HUD, con o sin SMAA. Son interpretaciones de los efectos descritos para
+Xbox. El `CScreenBlur` original de Haos sigue funcionando por separado.
+Para comparar, iniciar el juego con `PS3_ARENA_FX=0` desactiva los seis añadidos.
+
+El turno compartido de jugadores y CPU (`0x000FDFC8`) mantiene el efecto al
+pasar de apuntar a lanzar y rodar, incluso sin actualizaciones del mando.
+Pyrus ondula el aire, Aquos salpica y deja regueros, Ventus dibuja ráfagas,
+Subterra levanta polvo y Haos añade destellos dorados. En Darkus la sombra
+se cierra en círculo y se retira sin despejar los bordes (240 cuadros).
+Para verificar la selección,
+buscar `[arena] battlefield=` al cargar el escenario y `[arena] scene effect=`
+al iniciar el turno. Los identificadores respectivos son 01, 02, 03, 04, 05 y 06.
+
 ## Presentación en pantalla completa desde la 1.5.2.5
 
 El estirado reportado por HDMI aparecía con DXGI exclusivo. En la 1.5.2.5,
