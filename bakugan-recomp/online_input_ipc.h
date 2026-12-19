@@ -77,7 +77,7 @@ class Server {
 public:
     ~Server();
     bool start(uint8_t slot, uint8_t port, uint32_t generation, uint32_t peer_pid, Ticket& ticket,
-               bool require_profile = false);
+               bool require_profile = false, uint64_t session = 0);
     void stop();
     bool connected() const { return live.load(); }
     InputFrame snapshot() const;
@@ -88,7 +88,7 @@ public:
 // Reservations are configured by the host before installing the guest callbacks.
 struct Room {
     std::array<Server, 4> servers;
-    unsigned reserved = 0;
+    std::atomic<unsigned> reserved{0}; // LAN may release a seat while polling is active.
     bool open(uint8_t slot, uint8_t port, uint32_t generation, uint32_t pid, Ticket &out,
               bool require_profile = false) {
         if (port == 0 || port >= servers.size() || owns(port) ||
@@ -123,6 +123,8 @@ public:
     bool update(const ps3_host_pad_report& report);
     bool configure(const player::InputSettings& settings);
     bool update(const player::ActionState& actions, const player::MotionSample& motion);
+    // Already serialized InputProfile from the authenticated GameStream connection.
+    bool forward_profile(std::span<const uint8_t> bytes, bool first);
     bool detach();
     // False means the transport is gone. Always stop the physical motors then.
     bool feedback(Motors& motors);
@@ -132,5 +134,6 @@ public:
 enum class Source { Keyboard, Probe, SwitchPro, SwitchCheck };
 bool start_simulator(Room& room, Family family, Source source = Source::Keyboard);
 bool read_ticket(uintptr_t handle, Ticket& ticket);
+bool write_ticket(uintptr_t handle, const Ticket& ticket);
 int run_simulator(uintptr_t handle, Family family, bool probe);
 } // namespace online

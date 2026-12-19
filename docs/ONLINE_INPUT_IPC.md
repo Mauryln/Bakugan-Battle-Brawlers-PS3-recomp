@@ -180,8 +180,9 @@ dinámica y la negociación de reconexión quedan pendientes.
 
 ## Bases externas y punto de integración
 
-Copias parciales en `C:\Users\Varelis\Proyects\bakugan-ipc-upstream`, rama
-local `codex/bakugan-ipc`. Los árboles externos permanecen sin modificaciones.
+Los forks privados se mantienen en el directorio hermano `bakugan-ipc-upstream`.
+La [guía de laboratorio LAN](ONLINE_LAN.md) explica los parches, el arranque y
+la prueba física prevista con dos mandos en el mismo PC.
 
 | Proyecto | Revisión |
 | --- | --- |
@@ -189,20 +190,10 @@ local `codex/bakugan-ipc`. Los árboles externos permanecen sin modificaciones.
 | moonlight-stream/moonlight-qt | `1217353479202acfb12f33d4021fa7beea32ac8a` |
 | moonlight-common-c según el gitlink de Qt | `bf0fe07b3df9b1250c9627bbebe18c30c7b5118b` |
 
-Contrato para el futuro adaptador de Sunshine en `src/input.cpp`
-
-1. Al recibir PSS_CONTROLLER_ARRIVAL_PACKET (1442), asociar controllerNumber
-   dentro de la sesión autorizada y emitir ControllerAttached antes de
-   alloc_gamepad. Nunca asignar el puerto a partir de controllerNumber.
-2. Combinar movimiento (1629) y PNV_MULTI_CONTROLLER_PACKET (1692) por
-   sesión y generación. Emitir estado al cambiar y heartbeat periódico.
-   Interceptar antes de la asignación implícita (1715) y gamepad_update.
-   Evitar doble remapeo de botones y rechazar entradas ajenas al mando.
-   Esta ruta debe omitir los dispositivos virtuales y la inyección al escritorio.
-3. Al liberar el mando o reiniciar la sesión emitir ControllerDetached.
-   Devolver Rumble al índice local correcto mediante la cola gamepad_feedback
-   (2520), con cero al perder el enlace. Mantener ejecutables y licencias
-   independientes. El adaptador y la captura audiovisual aún no están activos.
+En Fase D, Moonlight envía un paquete privado BKI1 por el canal de entrada
+cifrado. El adaptador de Sunshine solo acepta ese formato y utiliza el ticket
+del proceso para asociar la sesión con su plaza. La vibración vuelve por
+gamepad_feedback. El índice físico del cliente no determina el puerto PS3.
 
 ## Validación sin juego
 

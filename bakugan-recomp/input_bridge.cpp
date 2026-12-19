@@ -4,6 +4,10 @@
 #include <process.h>
 #include "input_bridge.h"
 #include "online_input_ipc.h"
+#ifdef BAKUGAN_LAN_BUILD
+#include "online_lan.h"
+#include <filesystem>
+#endif
 #include "input_profile_client.h"
 #include "gamepad_devices.h"
 #include "input_context.h"
@@ -104,6 +108,13 @@ std::array<online::PublishedPad, MAX_PORTS> published;
 online::Room room;
 bool keyboard_host = true;
 bool physical_pair = false;
+bool lan_host = false;
+bool live_port(unsigned port) {
+#ifdef BAKUGAN_LAN_BUILD
+    if (lan_host && port == 1 && room.owns(port)) return lobby::admitted();
+#endif
+    return true;
+}
 struct PortState {
     bool connected = false;
     bool is_gamepad = false;
@@ -201,6 +212,7 @@ struct WorkerInit {
 int actuator_sink(u32 port, u16 low_freq, u16 high_freq, void *) {
     if (port >= MAX_PORTS)
         return 0;
+    if (!live_port(port)) return 1;
     if (!room.actuator_sink(port, low_freq, high_freq))
         rumble_targets[port] = uint32_t(low_freq) | (uint32_t(high_freq) << 16);
     return 1;
@@ -217,6 +229,7 @@ ps3_host_pad_report neutral_report() {
 int provider(u32 port, ps3_host_pad_report *out, void *) {
     if (port >= MAX_PORTS)
         return 0;
+    if (!live_port(port)) return 0;
     const auto value = published[port].read();
     const bool reserved = room.owns(port);
     if (!value.attached && !reserved) return 0;
@@ -238,9 +251,14 @@ unsigned exit_buttons(const ps3_host_pad_report& report) {
 bool focused(HWND &hwnd) {
     hwnd = GetForegroundWindow();
     DWORD pid = 0;
-    if (!hwnd || IsIconic(hwnd) || !GetWindowThreadProcessId(hwnd, &pid) ||
-        pid != GetCurrentProcessId())
-        return false;
+    if (!hwnd || IsIconic(hwnd) || !GetWindowThreadProcessId(hwnd, &pid)) return false;
+#ifdef BAKUGAN_LAN_BUILD
+    if (lan_host && pid != GetCurrentProcessId()) {
+        hwnd = reinterpret_cast<HWND>(lobby::focused_game(pid));
+        return hwnd != nullptr;
+    }
+#endif
+    if (pid != GetCurrentProcessId()) return false;
     char cls[32]{};
     return GetClassNameA(hwnd, cls, sizeof cls) > 0 && std::strcmp(cls, "ps3recomp_d3d12") == 0;
 }
@@ -689,10 +707,10 @@ unsigned __stdcall run(void *arg) {
         HWND hwnd = nullptr;
         bool foreground = focused(hwnd);
         player::PortAssignment assignment;
-        if (room.reserved) {
+        if (const unsigned reserved = room.reserved.load()) {
             ids.clear();
             for (auto *d : ordered) ids.push_back(d->id);
-            assignment = seats.assign(ids, keyboard_host, room.reserved);
+            assignment = seats.assign(ids, keyboard_host, reserved);
         } else {
             assignment = player::assign_player_ports(config.input, static_cast<int>(ordered.size()),
                                                      config.pc_controls, vm.active);
@@ -785,7 +803,7 @@ unsigned __stdcall run(void *arg) {
         }
         player::PortPromptStyles remote_styles{}, guest_overrides{};
         for (int p = 1; p < player::kMaxPlayerPorts; ++p) {
-            if (!room.owns(p)) continue;
+            if (!room.owns(p) || !live_port(p)) continue;
             const auto remote = room.servers[p].sample();
             next_ports[p].connected = true; // claim even while neutral to prevent HLE fallback
             auto &model = guest_pads[p];
@@ -995,14 +1013,14 @@ bool bakugan_input_install() {
             return true;
         std::wstring cfg_path = player::config_path();
         if (!cfg_path.empty())
-            player::load(config, cfg_path, nullptr, !getenv("BAKUGAN_IPC_SIM"));
+            player::load(config, cfg_path, nullptr, !getenv("BAKUGAN_IPC_SIM") && !getenv("BAKUGAN_LAN_HOST"));
         else
             config = player::defaults();
     } else if (n >= 32768) {
         return false;
     } else {
         std::wstring error;
-        if (!player::load(config, path, &error, !getenv("BAKUGAN_IPC_SIM"))) {
+        if (!player::load(config, path, &error, !getenv("BAKUGAN_IPC_SIM") && !getenv("BAKUGAN_LAN_HOST"))) {
             fprintf(stderr, "[input] config failed\n");
             return false;
         }
@@ -1029,11 +1047,28 @@ bool bakugan_input_install() {
         config.input = keyboard_host ? player::InputMode::Auto : player::InputMode::Gamepad;
         config.pc_controls = keyboard_host;
     }
+    const char *lan = getenv("BAKUGAN_LAN_HOST");
+    lan_host = lan && *lan;
+    if (lan_host) {
+        if (simulation) return false;
+#ifdef BAKUGAN_LAN_BUILD
+        physical_pair = lobby::desktop_mode();
+        if (physical_pair && strcmp(lan, "127.0.0.1")) return false;
+#else
+        fprintf(stderr, "[LAN] Missing private fork SDK at build time\n");
+        return false;
+#endif
+        const auto *host = getenv("BAKUGAN_IPC_HOST");
+        keyboard_host = !physical_pair && host && !strcmp(host, "keyboard");
+        config.input = keyboard_host ? player::InputMode::Auto : player::InputMode::Gamepad;
+        config.pc_controls = keyboard_host;
+    }
     if (!config.pc_controls || config.input == player::InputMode::Gamepad)
         _putenv_s("PAD_NO_KEYBOARD", "1");
     config.button_prompts = player::resolve_button_prompts(config);
     player_one_prompt_override.reset();
-    if (config.button_prompts != L"auto") {
+    // Desktop dual-pad mode locks J1 to PlayStation and J2 to Nintendo, so ignore J1's saved prompt override.
+    if (!physical_pair && config.button_prompts != L"auto") {
         player_one_prompt_override =
             player::resolve_prompt_style(config.button_prompts, player::ButtonPromptStyle::PlayStation);
     }
@@ -1065,6 +1100,7 @@ bool bakugan_input_install() {
         stop_event = nullptr;
         return false;
     }
+    if (lan_host) room.reserved = 1u << 1;
     WorkerInit init{init_ready, false};
     worker = (HANDLE)_beginthreadex(nullptr, 0, run, &init, 0, nullptr);
     if (!worker) {
@@ -1084,6 +1120,13 @@ bool bakugan_input_install() {
         worker = stop_event = nullptr;
         return false;
     }
+#ifdef BAKUGAN_LAN_BUILD
+    if (lan_host && !lobby::start_host(room,
+            std::filesystem::path(player::config_path()).parent_path().wstring())) {
+        room.reserved = 0;
+        fprintf(stderr, "[LAN] Invalid private LAN address\n");
+    }
+#endif
     installed = true;
     ppu_register_function(0x002A74E0, observe_shake_sensor_read);
     ps3_pad_set_host_provider(provider, nullptr);
@@ -1113,6 +1156,9 @@ void bakugan_input_shutdown() {
     CloseHandle(worker);
     CloseHandle(stop_event);
     worker = stop_event = nullptr;
+#ifdef BAKUGAN_LAN_BUILD
+    if (lan_host) lobby::stop_host();
+#endif
     room.stop();
     installed = false;
 }

@@ -317,11 +317,11 @@ bool handshake_read(HANDLE h, wire::Frame& frame, const Route& route, Kind kind,
 Ticket::~Ticket() { SecureZeroMemory(key.data(), key.size()); }
 Server::~Server() { stop(); }
 bool Server::start(uint8_t slot, uint8_t port, uint32_t generation, uint32_t peer_pid, Ticket& out,
-                   bool require_profile) {
+                   bool require_profile, uint64_t session) {
     if (io.joinable() || !peer_pid) return false;
     uint8_t id[8];
     if (!random_bytes(id) || !random_bytes(out.key)) return false;
-    out.route = {get<uint64_t>(id), generation, slot, port};
+    out.route = {session ? session : get<uint64_t>(id), generation, slot, port};
     out.host_pid = GetCurrentProcessId();
     if (!valid(out.route)) return false;
     HANDLE pipe = private_pipe(out.route);
@@ -335,7 +335,7 @@ bool Server::start(uint8_t slot, uint8_t port, uint32_t generation, uint32_t pee
 
 void Server::serve(std::stop_token stop, void* pipe, const Ticket& t, uint32_t peer_pid,
                    bool require_profile) {
-    auto until = GetTickCount64() + 5000;
+    auto until = GetTickCount64() + (require_profile ? 90000 : 5000);
     for (;;) {
         if (stop.stop_requested() || GetTickCount64() >= until) return;
         // In NOWAIT mode a successful first call just starts listening.
@@ -480,6 +480,12 @@ bool Client::configure(const player::InputSettings& settings) {
 bool Client::update(const player::ActionState& actions, const player::MotionSample& motion) {
     return send(Kind::MotionSample, wire::pack(motion)) && send(Kind::ActionState, wire::pack(actions));
 }
+bool Client::forward_profile(Bytes data, bool first) {
+    if (data.size() != 165) return false;
+    if (first && (!send(Kind::ControllerAttached, data.first(2)) ||
+                  !send(Kind::InputSettings, data.subspan(2, 22)))) return false;
+    return send(Kind::MotionSample, data.subspan(24, 29)) && send(Kind::ActionState, data.subspan(53));
+}
 bool Client::detach() { return send(Kind::ControllerDetached, {}); }
 bool Client::feedback(Motors& levels) {
     wire::Frame frame;
@@ -541,6 +547,12 @@ bool start_simulator(Room& room, Family family, Source source) {
     Handle process(pi.hProcess), thread(pi.hThread);
     Ticket ticket;
     if (!room.open(1, 1, 1, pi.dwProcessId, ticket, physical)) return false;
+    if (write_ticket(uintptr_t(writer.h), ticket)) return true;
+    room.stop();
+    return false;
+}
+
+bool write_ticket(uintptr_t handle, const Ticket& ticket) {
     uint8_t data[50];
     put(data, ticket.route.session);
     put(data + 8, ticket.route.generation);
@@ -549,9 +561,8 @@ bool start_simulator(Room& room, Family family, Source source) {
     put(data + 14, ticket.host_pid);
     memcpy(data + 18, ticket.key.data(), 32);
     DWORD n = 0;
-    bool ok = WriteFile(writer.h, data, sizeof(data), &n, nullptr) && n == sizeof(data);
+    bool ok = WriteFile(reinterpret_cast<HANDLE>(handle), data, sizeof(data), &n, nullptr) && n == sizeof(data);
     SecureZeroMemory(data, sizeof(data));
-    if (!ok) room.stop();
     return ok;
 }
 
