@@ -1257,6 +1257,12 @@ void wait_for_input_release(void)
     }
 }
 
+void finish_choice()
+{
+    wait_for_input_release();
+    __atomic_store_n(&g.input_blocked, 0, __ATOMIC_RELAXED);
+}
+
 int pick_slot(int is_save, const CellSaveDataSlotInfo* slots, int count, int focus,
               const char* new_name, char* out_dir, size_t out_size)
 {
@@ -1288,14 +1294,21 @@ int pick_slot(int is_save, const CellSaveDataSlotInfo* slots, int count, int foc
     if (result == 1) snprintf(out_dir, out_size, "%s", g.out_dir);
     LeaveCriticalSection(&g.lock);
 
-    wait_for_input_release();
-    __atomic_store_n(&g.input_blocked, 0, __ATOMIC_RELAXED);
+    finish_choice();
     printf("[savedata-ui] %s -> '%s'\n", is_save ? "save" : "load",
            result == 1 ? out_dir : "(cancelled)");
     return result;
 }
 
 } // namespace
+
+// The private picker has no window, but the button that opened Manual must
+// still be released before the guest selector regains control.
+void bakugan_manual_release_input()
+{
+    __atomic_store_n(&g.input_blocked, 1, __ATOMIC_RELAXED);
+    finish_choice();
+}
 
 bool bakugan_exit_overlay_ready() {
     return exit_overlay_ready.load(std::memory_order_relaxed);

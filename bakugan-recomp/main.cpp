@@ -1505,6 +1505,11 @@ int main(int argc, char** argv)
                 fprintf(stderr, "[naga] store/stats patch skipped (ELF signature mismatch)\n");
         }
     }
+    extern bool bakugan_prepare_manual_lab();
+    if (!bakugan_prepare_manual_lab()) {
+        fprintf(stderr, "[boot] Invalid Manual lab session. Use tools/manual_lab.py.\n");
+        return 1;
+    }
     prepare_savedata_root();
 
     /* Real title id (BLES00758) and title name, from the game's own PARAM.SFO.

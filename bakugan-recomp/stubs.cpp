@@ -1632,6 +1632,8 @@ static void title_screen_update(ppu_context* ctx)
         bakugan_input_observe_title_screen(vm_read32(self + 0x14) == wait_for_continue);
 }
 
+#include "manual_lab.inc"
+
 void bakugan_install_pc_input()
 {
     ppu_register_function(0x0019CFF4, title_screen_update);
@@ -1664,6 +1666,7 @@ void bakugan_install_pc_input()
     ppu_register_function(0x0017A0B4, ctx_power);
     ppu_register_function(0x00186100, ctx_sync);
     ppu_register_function(bakugan::port_va(0x004439C8u), ctx_arena);
+    install_manual_lab();
 }
 
 static std::atomic<uint64_t> s_cutscene_tick{0};

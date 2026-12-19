@@ -268,6 +268,19 @@ else()
 endif()
 message(STATUS "Game region:     ${BAKUGAN_REGION}")
 
+# Direct calls bypass the PPU dispatch table. Generate private probe variants
+# in the build tree, never changing the original lifts or their offline calls.
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+set(manual_generator "${CMAKE_CURRENT_SOURCE_DIR}/../tools/generate_manual_probes.py")
+set(manual_probes "${CMAKE_CURRENT_BINARY_DIR}/manual_probes.cpp")
+add_custom_command(OUTPUT "${manual_probes}"
+    COMMAND "${Python3_EXECUTABLE}" "${manual_generator}" "${RECOMP_DIR}"
+            "${manual_probes}" "${BAKUGAN_REGION}"
+    DEPENDS "${manual_generator}" ${RECOMP_SOURCES}
+    VERBATIM)
+target_sources(${PROJECT_NAME} PRIVATE "${manual_probes}")
+set_property(SOURCE "${manual_probes}" APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}")
+
 # The lifted SPU sources use bare #include "spu_context.h". Scope that include
 # directory (and their flags) to those TUs alone: adding it to the whole target
 # changes the compile command of every lifted PPU TU, and those are large enough
@@ -474,6 +487,13 @@ if(WIN32)
     install(FILES "${BAKUGAN_SDL3_ROOT}/lib/x64/SDL3.dll" DESTINATION bin)
     install(FILES "${BAKUGAN_SDL3_ROOT}/LICENSE.txt" DESTINATION bin/licenses RENAME SDL3.txt)
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/shaders/present.hlsl" DESTINATION bin/shaders)
+    add_executable(ManualLabTest EXCLUDE_FROM_ALL ../tools/tests/manual_lab_test.cpp
+        "${PS3RECOMP_DIR}/libs/system/cellSaveData.c")
+    target_include_directories(ManualLabTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${PS3RECOMP_DIR}/libs/system" "${PS3RECOMP_DIR}/include")
+    if(BAKUGAN_REGION STREQUAL "US")
+        target_compile_definitions(ManualLabTest PRIVATE BAKUGAN_NTSCU=1)
+    endif()
     add_executable(PlayerInputTest EXCLUDE_FROM_ALL
         ../tools/tests/player_input_test.cpp input_context.cpp player_config.cpp gamepad_devices.cpp)
     target_include_directories(PlayerInputTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${BAKUGAN_SDL3_ROOT}/include")
@@ -536,10 +556,10 @@ endif()
 #   - /bigobj on MSVC. A single lifted file routinely passes the 65,536-section
 #     limit of the default object format.
 if(MSVC)
-    set_source_files_properties(${RECOMP_SOURCES} PROPERTIES
+    set_source_files_properties(${RECOMP_SOURCES} "${manual_probes}" PROPERTIES
         COMPILE_OPTIONS "/w;/bigobj")
 else()
-    set_source_files_properties(${RECOMP_SOURCES} PROPERTIES
+    set_source_files_properties(${RECOMP_SOURCES} "${manual_probes}" PROPERTIES
         COMPILE_OPTIONS "-w;-ffp-contract=off")
 endif()
 

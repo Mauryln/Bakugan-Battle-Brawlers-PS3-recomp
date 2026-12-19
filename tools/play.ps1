@@ -4,10 +4,32 @@ param(
 )
 # Keep separate logs for startup and runtime diagnostics.
 $exe = Join-Path $Root 'bakugan-recomp\build\BakuganRecomp.exe'
+$manual = $env:BAKUGAN_MANUAL_TRACE -eq '1'
+$title = 'BLES00758'
+if ($manual -and $env:BAKUGAN_MANUAL_REGION -eq 'US') {
+    $title = 'BLUS30356'
+    $exe = Join-Path $Root 'bakugan-recomp\build-us\BakuganRecomp-US.exe'
+}
 $elf = Join-Path $Root 'game\PS3_GAME\USRDIR\EBOOT.elf'
 $logDir = Join-Path $env:LOCALAPPDATA 'BakuganRecomp'
 if (-not (Test-Path $exe)) { Write-Host "Falta $exe"; exit 1 }
 if (-not (Test-Path $elf)) { Write-Host "Falta $elf"; exit 1 }
+if ($manual) {
+    $ErrorActionPreference = 'Stop'
+    if ($PauseFsr3) { throw 'Usa solo el laboratorio Manual.' }
+    $token = [guid]::NewGuid().ToString('N')
+    $helper = Join-Path $PSScriptRoot 'manual_lab.py'
+    $env:PS3_VERBOSE = '0'
+    python $helper prepare $token $title
+    if ($LASTEXITCODE -ne 0) { exit 1 }
+    $env:PS3_GAMEDATA_ROOT = "diagnostics/manual-$token"
+    $env:PS3_SAVEDATA_UI = '1'
+    $env:PS3_SAVEDATA_CHOICE = $null
+    $env:PAD_REPLAY = $null
+    $env:PAD_FILE = $null
+    $logDir = Join-Path $Root $env:PS3_GAMEDATA_ROOT
+    Write-Host "Traza Manual: $logDir/manual.log"
+}
 if ($PauseFsr3) {
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmssfff'
     $logDir = Join-Path $Root "diagnostics\pause-fsr3-$stamp"
@@ -34,4 +56,8 @@ $p = Start-Process $exe -ArgumentList "`"$elf`"" -WorkingDirectory $Root -PassTh
      -RedirectStandardOutput (Join-Path $logDir 'BakuganRecomp.out.log') `
      -RedirectStandardError (Join-Path $logDir 'BakuganRecomp.log')
 $p.WaitForExit()
+if ($manual) {
+    python $helper finish $token $title
+    if ($LASTEXITCODE -ne 0) { exit 1 }
+}
 exit $p.ExitCode
