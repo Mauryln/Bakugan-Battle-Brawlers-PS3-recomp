@@ -1719,6 +1719,25 @@ int main() {
         CHECK(single_human && (*single_human)[0] == Style::KeyboardMouse &&
               (*single_human)[1] == Style::KeyboardMouse);
 
+        RoomSeats room;
+        const unsigned j2 = 1u << 1;
+        auto seats = room.assign({}, true, j2);
+        CHECK(seats.keyboard_port == 0 && seats.count == 2);
+        seats = room.assign(std::array<uint32_t, 1>{42}, true, j2);
+        CHECK(seats.keyboard_port == 0 && seats.gamepad_index[1] == -1 && seats.gamepad_index[2] == 0);
+        seats = room.assign(std::array<uint32_t, 2>{7, 42}, true, j2);
+        CHECK(seats.keyboard_port == 0 && seats.gamepad_index[2] == 1 && seats.gamepad_index[3] == 0);
+        seats = room.assign(std::array<uint32_t, 1>{7}, true, j2);
+        CHECK(seats.gamepad_index[2] == -1 && seats.gamepad_index[3] == 0);
+        const auto online_styles = resolve_port_prompt_styles({Style::PlayStation}, std::nullopt,
+                                                               {Style::Xbox, Style::Nintendo, Style::Xbox});
+        CHECK(online_styles[0] == Style::PlayStation);
+        turn.update_battle_port(2, 57);
+        CHECK(turn.detected_style(57, online_styles, false) == Style::Xbox);
+        turn.update_duel_ports(1, 2, 58);
+        const auto online_duel = turn.duel_styles(58, online_styles, false);
+        CHECK(online_duel && (*online_duel)[0] == Style::Nintendo && (*online_duel)[1] == Style::Xbox);
+
         const PortPromptStyles detected{Style::Xbox, Style::Nintendo, Style::PlayStation, Style::Nintendo};
         CHECK(resolve_port_prompt_styles(detected, std::nullopt) == detected);
         for (const auto manual : {Style::Xbox, Style::PlayStation, Style::Nintendo}) {

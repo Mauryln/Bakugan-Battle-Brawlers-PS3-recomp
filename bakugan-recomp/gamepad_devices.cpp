@@ -18,7 +18,8 @@ std::wstring utf8_wide(const std::string &s) {
         MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), n);
     return w;
 }
-bool Gamepads::init(std::string &error) {
+bool Gamepads::init(std::string &error, GamepadProfile only) {
+    filter = only;
     SDL_SetMainReady();
     /* There is no SDL video window. The owner separately filters host focus. */
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
@@ -134,6 +135,13 @@ void Gamepads::refresh() {
     for (int i = 0; ids && i < count; ++i) {
         if (std::any_of(items.begin(), items.end(), [&](const Device &d) { return d.id == ids[i]; }))
             continue;
+        // Filter before opening HID handles so the IPC peer owns its motors exclusively.
+        if (filter != GamepadProfile::Count) {
+            auto type = SDL_GetGamepadTypeForID(ids[i]);
+            if (type == SDL_GAMEPAD_TYPE_UNKNOWN || type == SDL_GAMEPAD_TYPE_STANDARD)
+                type = SDL_GetRealGamepadTypeForID(ids[i]);
+            if (gamepad_profile_from_type(type) != filter) continue;
+        }
         SDL_Gamepad *handle = SDL_OpenGamepad(ids[i]);
         if (!handle)
             continue;

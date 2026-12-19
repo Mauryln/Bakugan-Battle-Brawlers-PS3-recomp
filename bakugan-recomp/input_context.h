@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <span>
 
 namespace player {
 
@@ -175,7 +176,10 @@ constexpr int kMaxPlayerPorts = 4;
 using PortPromptStyles = std::array<std::optional<ButtonPromptStyle>, kMaxPlayerPorts>;
 
 inline PortPromptStyles resolve_port_prompt_styles(PortPromptStyles detected,
-                                                   std::optional<ButtonPromptStyle> player_one_override) {
+                                                   std::optional<ButtonPromptStyle> player_one_override,
+                                                   const PortPromptStyles &remote = {}) {
+    for (int p = 1; p < kMaxPlayerPorts; ++p)
+        if (remote[p]) detected[p] = remote[p];
     if (player_one_override)
         detected[0] = player_one_override;
     return detected;
@@ -206,6 +210,12 @@ struct PortAssignment {
     int gamepad_count = 0;
     int keyboard_port = -1;
     std::array<int, kMaxPlayerPorts> gamepad_index{-1, -1, -1, -1};
+};
+
+// SDL instance IDs, not enumeration order, own local seats for the room lifetime.
+struct RoomSeats {
+    std::array<uint32_t, kMaxPlayerPorts> owners{};
+    PortAssignment assign(std::span<const uint32_t> ids, bool keyboard_host, unsigned reserved);
 };
 
 PortAssignment assign_player_ports(InputMode mode, int physical_gamepads, bool pc_controls,

@@ -460,6 +460,31 @@ std::optional<std::array<ButtonPromptStyle, 2>> ButtonPromptTurn::duel_styles(
     return std::array{left.value_or(human_style), right.value_or(human_style)};
 }
 
+PortAssignment RoomSeats::assign(std::span<const uint32_t> ids, bool keyboard_host, unsigned reserved) {
+    PortAssignment result;
+    if (keyboard_host) result.keyboard_port = 0;
+    for (int p = 0; p < kMaxPlayerPorts; ++p) {
+        if (p == result.keyboard_port || (reserved & (1u << p))) {
+            ++result.count;
+            continue;
+        }
+        for (size_t i = 0; i < ids.size(); ++i) {
+            if (!ids[i]) continue;
+            if (!owners[p]) {
+                if (std::find(owners.begin(), owners.end(), ids[i]) != owners.end()) continue;
+                owners[p] = ids[i];
+            }
+            if (owners[p] == ids[i]) {
+                result.gamepad_index[p] = static_cast<int>(i);
+                ++result.gamepad_count;
+                ++result.count;
+                break;
+            }
+        }
+    }
+    return result;
+}
+
 PortAssignment assign_player_ports(InputMode mode, int physical_gamepads, bool pc_controls,
                                    bool mouse_script_active) {
     PortAssignment out;
