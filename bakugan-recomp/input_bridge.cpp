@@ -4,6 +4,7 @@
 #include <process.h>
 #include "input_bridge.h"
 #include "online_input_ipc.h"
+#include "input_profile_client.h"
 #include "gamepad_devices.h"
 #include "input_context.h"
 #include "input_model.h"
@@ -445,7 +446,8 @@ ps3_host_pad_report to_host_report(const player::Report &r) {
         out.sensors[i] = r.sensors[i];
     return out;
 }
-ps3_host_pad_report sample_gamepad(player::Device *device, int port, bool foreground, ULONGLONG now,
+ps3_host_pad_report sample_gamepad(const player::Config &config, player::Device *device,
+                                   int port, bool foreground, ULONGLONG now,
                                    float dt_sec, PortState &state, bool shake_battle,
                                    bool rolling_active = false,
                                    player::HostMotion *out_motion = nullptr) {
@@ -633,6 +635,9 @@ unsigned __stdcall run(void *arg) {
     std::array<AppliedRumble, MAX_PORTS> applied_rumble{};
     player::ExitDialog exit_dialog;
     player::RoomSeats seats;
+    std::array<player::Config, player::kMaxPlayerPorts> local_configs;
+    local_configs.fill(config);
+    std::array<player::ProfilePad, player::kMaxPlayerPorts> guest_pads{};
     std::vector<uint32_t> ids;
     std::array<RumbleTarget, MAX_PORTS> targets{};
     bool test_motors = getenv("BAKUGAN_RUMBLE_TEST") != nullptr;
@@ -740,7 +745,7 @@ unsigned __stdcall run(void *arg) {
             const bool rolling_active = foreground && !rolling_overlay_open &&
                 player::is_rolling_port(p, current_flip);
             next_ports[p].report =
-                sample_gamepad(dev, p, foreground, now, dt_sec, next_ports[p], shake_battle,
+                sample_gamepad(local_configs[p], dev, p, foreground, now, dt_sec, next_ports[p], shake_battle,
                                rolling_active, &sampled_motion);
             dialog_buttons |= exit_buttons(next_ports[p].report);
             if (p == 0)
@@ -778,18 +783,33 @@ unsigned __stdcall run(void *arg) {
                 next_ports[i].report = neutral_report();
             }
         }
-        player::PortPromptStyles remote_styles{};
+        player::PortPromptStyles remote_styles{}, guest_overrides{};
         for (int p = 1; p < player::kMaxPlayerPorts; ++p) {
             if (!room.owns(p)) continue;
             const auto remote = room.servers[p].sample();
             next_ports[p].connected = true; // claim even while neutral to prevent HLE fallback
-            if (remote.attached) {
-                if (foreground && !rolling_overlay_open) next_ports[p].report = remote.report;
-                remote_styles[p] = player::prompt_style_for_gamepad_profile(
-                    static_cast<player::GamepadProfile>(remote.family));
+            auto &model = guest_pads[p];
+            if (!remote.attached) {
+                model.reset();
+                continue;
+            }
+            remote_styles[p] = player::prompt_style_for_gamepad_profile(
+                static_cast<player::GamepadProfile>(remote.family));
+            guest_overrides[p] = remote.profile.settings.prompts;
+            if (!foreground || rolling_overlay_open) {
+                model.reset();
+            } else if (remote.mode == online::InputFrame::Mode::Profile) {
+                const bool shake = motion_minigame ||
+                    now < shake_read_until[p].load(std::memory_order_relaxed);
+                next_ports[p].report = to_host_report(model.evaluate(
+                    remote.profile, remote.route.session, remote.route.generation, dt_sec, now,
+                    shake, player::is_rolling_port(p, current_flip)));
+            } else {
+                next_ports[p].report = remote.report;
             }
         }
-        next_prompt_styles = player::resolve_port_prompt_styles(next_prompt_styles, std::nullopt, remote_styles);
+        next_prompt_styles = player::resolve_port_prompt_styles(next_prompt_styles, std::nullopt,
+                                                                 remote_styles, guest_overrides);
         const bool exit_overlay_open = bakugan_savedata_overlay_active();
         const bool exit_video_active = rsx_d3d12_backend_video_active() != 0;
         const auto title_seen = title_screen_seen.load(std::memory_order_relaxed);
@@ -975,14 +995,14 @@ bool bakugan_input_install() {
             return true;
         std::wstring cfg_path = player::config_path();
         if (!cfg_path.empty())
-            player::load(config, cfg_path, nullptr);
+            player::load(config, cfg_path, nullptr, !getenv("BAKUGAN_IPC_SIM"));
         else
             config = player::defaults();
     } else if (n >= 32768) {
         return false;
     } else {
         std::wstring error;
-        if (!player::load(config, path, &error)) {
+        if (!player::load(config, path, &error, !getenv("BAKUGAN_IPC_SIM"))) {
             fprintf(stderr, "[input] config failed\n");
             return false;
         }
@@ -991,6 +1011,12 @@ bool bakugan_input_install() {
     std::optional<online::Family> simulation;
     if (const char *sim = getenv("BAKUGAN_IPC_SIM"); sim && *sim) {
         if (!strcmp(sim, "ps4-switch")) {
+            const auto guest = player::guest_config_path();
+            if (!player::separate_guest_config(guest, player::config_path()) ||
+                (n && !player::separate_guest_config(guest, path))) {
+                fprintf(stderr, "[input] J2 requires an isolated guest profile\n");
+                return false;
+            }
             physical_pair = true;
             simulation = online::Family::Nintendo;
         } else if (!strcmp(sim, "ps")) simulation = online::Family::PlayStation;
@@ -1007,7 +1033,7 @@ bool bakugan_input_install() {
         _putenv_s("PAD_NO_KEYBOARD", "1");
     config.button_prompts = player::resolve_button_prompts(config);
     player_one_prompt_override.reset();
-    if (!physical_pair && config.button_prompts != L"auto") {
+    if (config.button_prompts != L"auto") {
         player_one_prompt_override =
             player::resolve_prompt_style(config.button_prompts, player::ButtonPromptStyle::PlayStation);
     }

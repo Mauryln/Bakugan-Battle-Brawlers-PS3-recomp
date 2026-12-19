@@ -4,6 +4,7 @@
 #include "../../bakugan-recomp/gamepad_devices.h"
 #include "../../bakugan-recomp/input_context.h"
 #include "../../bakugan-recomp/input_model.h"
+#include "../../bakugan-recomp/input_profile_client.h"
 #include <array>
 #include <chrono>
 #include <cstdio>
@@ -69,6 +70,7 @@ static bool test_sdl_profiles() {
         SDL_INIT_INTERFACE(&desc);
         desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
         desc.nbuttons = 4;
+        desc.naxes = 2;
         desc.name = name;
         desc.vendor_id = vendor;
         desc.product_id = product;
@@ -246,6 +248,84 @@ static bool test_sdl_profiles() {
         }
         return true;
     }();
+    for (int port = 0; port < static_cast<int>(ids.size()); ++port)
+        detach(port);
+
+    auto check_pair = [&](bool identical) {
+        const char *sw = "a:b1,b:b0,x:b3,y:b2,leftx:a0,lefty:a1";
+        const char *ps = "a:b0,b:b1,x:b2,y:b3,leftx:a0,lefty:a1";
+        if (!attach(0, "Profile local", identical ? SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO : SDL_GAMEPAD_TYPE_PS4,
+                    identical ? sw : ps) ||
+            !attach(1, "Profile guest", SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO, sw)) return false;
+        Config host = defaults(), guest = defaults();
+        host.deadzone = .45f;
+        guest.deadzone = .06f;
+        guest.gyro_invert_x = true;
+        guest.gyro_sensitivity = 1.8f;
+        guest.toggle_steer_rolling = true;
+        auto alternative = default_gamepad_bindings();
+        std::swap(alternative[CROSS], alternative[SQUARE]);
+        guest.gamepad_profiles[int(GamepadProfile::Nintendo)] = alternative;
+        online::Server server;
+        online::Ticket ticket;
+        online::Client peer;
+        if (!server.start(1, 1, 1, _getpid(), ticket) || !peer.connect(ticket) ||
+            !peer.attach(online::Family::Nintendo, online::Sensors) ||
+            !peer.configure(input_settings(guest))) return false;
+        ProfilePad model;
+        for (int step = 0; step < 2; ++step) {
+            for (int p = 0; p < 2; ++p) {
+                auto *joystick = SDL_GetGamepadJoystick(pads.handle_by_id(ids[p]));
+                // South then west on both devices. SDL raw indices differ by family.
+                const int raw = p || identical ? (step ? 3 : 1) : (step ? 2 : 0);
+                for (int i = 0; i < 4; ++i)
+                    if (!SDL_SetJoystickVirtualButton(joystick, i, i == raw)) return false;
+                if (!SDL_SetJoystickVirtualAxis(joystick, 0, 10000)) return false;
+            }
+            SDL_UpdateGamepads();
+            ActionState local, remote;
+            for (const auto &d : pads.devices()) {
+                if (d.id == ids[0]) read_gamepad_actions(host, d, 0, local.values);
+                if (d.id == ids[1]) sample_actions(guest, d, remote);
+            }
+            if (local.values[L_RIGHT] != 0 || remote.values[L_RIGHT] <= .06f) return false;
+            MotionSample m;
+            m.elapsed_ms = step + 1;
+            if (!peer.update(remote, m)) return false;
+            for (int i = 0; i < 100 && server.snapshot().profile.motion.elapsed_ms != m.elapsed_ms; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            const auto received = server.sample();
+            if (!received.ready || received.profile.actions.values != remote.values ||
+                !received.profile.settings.toggle_r2 || !received.profile.settings.invert_x ||
+                received.profile.settings.sensitivity != 1.8f) return false;
+            const auto j2 = model.evaluate(received.profile, ticket.route.session, 1, .008f,
+                                           10 + step * 20, false, false);
+            const auto j1 = step ? CELL_PAD_CTRL_SQUARE : CELL_PAD_CTRL_CROSS;
+            const auto expected = step ? CELL_PAD_CTRL_CROSS : CELL_PAD_CTRL_SQUARE;
+            if (local.digital() != unsigned(j1) || j2.buttons != expected ||
+                j2.lx != stick(0, remote.values[L_RIGHT])) return false;
+            snapshots[0].buttons = uint16_t(j1);
+            snapshots[1].buttons = j2.buttons;
+            snapshots[1].lx = j2.lx;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            for (int p = 0; p < 2; ++p) {
+                if (cellPadGetData(p, (CellPadData *)0x100) != CELL_OK) return false;
+                const auto *data = (const CellPadData *)(::guest.data() + 0x100);
+                const auto bits = ps3_bswap16(data->button[CELL_PAD_BTN_OFFSET_DIGITAL2]) << 8;
+                if (bits != (p ? expected : j1)) return false;
+            }
+        }
+        return true;
+    };
+    bool pairs_ok = initialized;
+    for (bool identical : {true, false}) {
+        const bool passed = initialized && check_pair(identical);
+        std::printf("Semantic IPC %s: %s\n", identical ? "Switch + Switch" : "PS4 + Switch",
+                    passed ? "PASS" : "FAIL");
+        pairs_ok &= passed;
+        detach(0);
+        detach(1);
+    }
     if (initialized)
         cellPadEnd();
     for (int port = 0; port < static_cast<int>(ids.size()); ++port)
@@ -254,7 +334,7 @@ static bool test_sdl_profiles() {
     std::printf("SDL Xbox / Switch A B X Y / Generic USB to cellPad: %s\n", ok ? "PASS" : "FAIL");
     std::printf("SDL Switch Pro / Generic USB and GameCube profiles and four distinct face bits: %s\n",
                 switch_and_usb_ok ? "PASS" : "FAIL");
-    return ok && switch_and_usb_ok;
+    return ok && switch_and_usb_ok && pairs_ok;
 }
 
 // Opt-in hardware check. No title, keyboard injection or nonzero motor commands.
@@ -268,11 +348,12 @@ static int check_physical_pair() {
     std::printf("Host SDL pads=%zu PS4=%d rumble=%d\n", local.devices().size(),
                 ps && ps->type == SDL_GAMEPAD_TYPE_PS4, ps && ps->rumble);
     bool remote_ok = false;
-    if (online::start_simulator(room, online::Family::Nintendo, online::Source::SwitchCheck)) {
+    if (player::separate_guest_config(player::guest_config_path(), player::config_path()) &&
+        online::start_simulator(room, online::Family::Nintendo, online::Source::SwitchCheck)) {
         for (int i = 0; i < 250; ++i) {
             SDL_UpdateGamepads();
             const auto remote = room.servers[1].snapshot();
-            if (remote.attached) {
+            if (remote.ready && remote.mode == online::InputFrame::Mode::Profile) {
                 std::printf("J2 Nintendo=%d rumble=%d sensors=%d\n",
                             remote.family == online::Family::Nintendo,
                             !!(remote.capabilities & online::Vibration),

@@ -1,5 +1,7 @@
 #pragma once
 #include "ps3emu/host_input.h"
+#include "input_profile.h"
+#include <mutex>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -11,7 +13,7 @@ constexpr unsigned TIMEOUT_MS = 300;
 enum class Family : uint8_t { PlayStation, Xbox, Nintendo, Generic };
 enum Capability : uint8_t { Sensors = 1, Vibration = 2 };
 enum class Kind : uint8_t { Challenge = 1, Proof, Ready, ControllerAttached,
-                            ControllerState, ControllerDetached, Rumble };
+                            ControllerState, ControllerDetached, Rumble, InputSettings, ActionState, MotionSample };
 
 struct Route {
     uint64_t session;
@@ -30,6 +32,13 @@ struct Snapshot {
     uint8_t capabilities = 0;
     bool attached = false;
 };
+struct InputFrame : Snapshot {
+    enum class Mode { New, Legacy, Profile };
+    Mode mode = Mode::New;
+    Route route{};
+    player::InputProfile profile;
+    bool motion_pending = false, ready = false;
+};
 struct Motors {
     uint16_t low{}, high{};
     bool operator==(const Motors&) const = default;
@@ -44,28 +53,35 @@ public:
 };
 
 namespace wire {
-constexpr size_t HEADER = 32, MAX_PAYLOAD = 32;
+constexpr size_t HEADER = 32, MAX_PAYLOAD = 112;
 using Frame = std::array<uint8_t, HEADER + MAX_PAYLOAD>;
 size_t encode(Frame& frame, const Route& route, Kind kind, uint64_t sequence,
               std::span<const uint8_t> payload);
 bool receive_input(std::span<const uint8_t> bytes, const Route& expected,
-                   uint64_t& last, Snapshot& state);
+                   uint64_t& last, InputFrame& state);
+std::array<uint8_t, 22> pack(const player::InputSettings& settings);
+std::array<uint8_t, 112> pack(const player::ActionState& actions);
+std::array<uint8_t, 29> pack(const player::MotionSample& motion);
 }
 
 class Server {
     std::atomic<uint32_t> motors{};
     std::atomic<bool> live{};
-    std::atomic<uint16_t> pressed{};
-    PublishedPad pad;
+    // Only the pipe thread and the SDL worker use this mutex, never a guest callback.
+    mutable std::mutex guard;
+    InputFrame pad;
+    uint32_t pressed = 0;
     std::jthread io;
-    void serve(std::stop_token stop, void* pipe, const Ticket& ticket, uint32_t peer_pid);
+    void serve(std::stop_token stop, void* pipe, const Ticket& ticket, uint32_t peer_pid,
+               bool require_profile);
 public:
     ~Server();
-    bool start(uint8_t slot, uint8_t port, uint32_t generation, uint32_t peer_pid, Ticket& ticket);
+    bool start(uint8_t slot, uint8_t port, uint32_t generation, uint32_t peer_pid, Ticket& ticket,
+               bool require_profile = false);
     void stop();
     bool connected() const { return live.load(); }
-    Snapshot snapshot() const;
-    Snapshot sample();
+    InputFrame snapshot() const;
+    InputFrame sample();
     void rumble(uint16_t low, uint16_t high);
 };
 
@@ -73,9 +89,10 @@ public:
 struct Room {
     std::array<Server, 4> servers;
     unsigned reserved = 0;
-    bool open(uint8_t slot, uint8_t port, uint32_t generation, uint32_t pid, Ticket &out) {
+    bool open(uint8_t slot, uint8_t port, uint32_t generation, uint32_t pid, Ticket &out,
+              bool require_profile = false) {
         if (port == 0 || port >= servers.size() || owns(port) ||
-            !servers[port].start(slot, port, generation, pid, out)) return false;
+            !servers[port].start(slot, port, generation, pid, out, require_profile)) return false;
         reserved |= 1u << port;
         return true;
     }
@@ -104,6 +121,8 @@ public:
     bool connect(const Ticket& ticket);
     bool attach(Family family, uint8_t capabilities);
     bool update(const ps3_host_pad_report& report);
+    bool configure(const player::InputSettings& settings);
+    bool update(const player::ActionState& actions, const player::MotionSample& motion);
     bool detach();
     // False means the transport is gone. Always stop the physical motors then.
     bool feedback(Motors& motors);

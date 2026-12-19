@@ -420,9 +420,11 @@ if(WIN32)
     add_library(OnlineInputIPC STATIC online_input_ipc.cpp)
     target_include_directories(OnlineInputIPC PRIVATE "${PS3RECOMP_DIR}/include")
     target_link_libraries(OnlineInputIPC PRIVATE bcrypt advapi32 user32)
-    add_executable(OnlinePadSim online_pad_sim.cpp player_config.cpp gamepad_devices.cpp)
-    target_include_directories(OnlinePadSim PRIVATE "${BAKUGAN_SDL3_ROOT}/include")
-    target_link_libraries(OnlinePadSim PRIVATE "${BAKUGAN_SDL3_LIBRARY}")
+    add_library(InputProfileClient STATIC input_profile_client.cpp gamepad_devices.cpp player_config.cpp)
+    target_include_directories(InputProfileClient PUBLIC "${BAKUGAN_SDL3_ROOT}/include")
+    target_link_libraries(InputProfileClient PUBLIC "${BAKUGAN_SDL3_LIBRARY}" user32)
+    add_executable(OnlinePadSim online_pad_sim.cpp)
+    target_link_libraries(OnlinePadSim PRIVATE InputProfileClient)
     bakugan_copy_sdl3(OnlinePadSim)
     add_executable(OnlineInputTest EXCLUDE_FROM_ALL ../tools/tests/online_input_test.cpp)
     foreach(target OnlinePadSim OnlineInputTest)
@@ -432,10 +434,10 @@ if(WIN32)
     add_dependencies(OnlineInputTest OnlinePadSim)
     add_dependencies(${PROJECT_NAME} OnlinePadSim)
     target_link_libraries(${PROJECT_NAME} PRIVATE OnlineInputIPC)
-    target_sources(${PROJECT_NAME} PRIVATE input_bridge.cpp input_context.cpp player_config.cpp gamepad_devices.cpp)
+    target_sources(${PROJECT_NAME} PRIVATE input_bridge.cpp input_context.cpp input_profile_client.cpp player_config.cpp gamepad_devices.cpp)
     # Keep SDL headers scoped: changing every lifted PPU compile command would
     # trigger a large rebuild even though the lifts do not use host input.
-    set_source_files_properties(input_bridge.cpp input_context.cpp player_config.cpp gamepad_devices.cpp
+    set_source_files_properties(input_bridge.cpp input_context.cpp input_profile_client.cpp player_config.cpp gamepad_devices.cpp
         PROPERTIES INCLUDE_DIRECTORIES "${BAKUGAN_SDL3_ROOT}/include")
     target_link_libraries(${PROJECT_NAME} PRIVATE "${BAKUGAN_SDL3_LIBRARY}")
     target_link_options(${PROJECT_NAME} PRIVATE
@@ -510,16 +512,16 @@ if(WIN32)
         target_compile_definitions(ManualLabTest PRIVATE BAKUGAN_NTSCU=1)
     endif()
     add_executable(PlayerInputTest EXCLUDE_FROM_ALL
-        ../tools/tests/player_input_test.cpp input_context.cpp player_config.cpp gamepad_devices.cpp)
+        ../tools/tests/player_input_test.cpp input_context.cpp)
     target_include_directories(PlayerInputTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${BAKUGAN_SDL3_ROOT}/include")
-    target_link_libraries(PlayerInputTest PRIVATE user32 gdiplus "${BAKUGAN_SDL3_LIBRARY}")
+    target_link_libraries(PlayerInputTest PRIVATE InputProfileClient user32 gdiplus "${BAKUGAN_SDL3_LIBRARY}")
     bakugan_copy_sdl3(PlayerInputTest)
     add_executable(PlayerPadProviderTest EXCLUDE_FROM_ALL
-        ../tools/tests/player_pad_provider_test.cpp player_config.cpp gamepad_devices.cpp
+        ../tools/tests/player_pad_provider_test.cpp input_context.cpp
         "${PS3RECOMP_DIR}/libs/input/cellPad.c")
     target_include_directories(PlayerPadProviderTest PRIVATE
         "${PS3RECOMP_DIR}" "${PS3RECOMP_DIR}/include" "${BAKUGAN_SDL3_ROOT}/include")
-    target_link_libraries(PlayerPadProviderTest PRIVATE OnlineInputIPC user32 Xinput9_1_0 "${BAKUGAN_SDL3_LIBRARY}")
+    target_link_libraries(PlayerPadProviderTest PRIVATE InputProfileClient OnlineInputIPC user32 Xinput9_1_0 "${BAKUGAN_SDL3_LIBRARY}")
     add_dependencies(PlayerPadProviderTest OnlinePadSim)
     bakugan_copy_sdl3(PlayerPadProviderTest)
     add_executable(MoviePlaybackTest EXCLUDE_FROM_ALL

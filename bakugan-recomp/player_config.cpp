@@ -299,11 +299,11 @@ static bool upgrade_ini(const Config &clean, const std::wstring &path) {
     return ok;
 }
 
-bool load(Config &c, const std::wstring &path, std::wstring *error) {
+bool load(Config &c, const std::wstring &path, std::wstring *error, bool migrate) {
     c = defaults();
     if (path.empty() || !std::filesystem::exists(path))
         return true;
-    if (read_keymap_version(path) < KEYMAP_VERSION && !upgrade_ini(c, path)) {
+    if (migrate && read_keymap_version(path) < KEYMAP_VERSION && !upgrade_ini(c, path)) {
         if (error)
             *error = L"No se pudo actualizar player.ini";
         return false;

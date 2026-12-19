@@ -3,7 +3,7 @@
 #include <windows.h>
 #include "online_input_ipc.h"
 #include "gamepad_devices.h"
-#include "input_model.h"
+#include "input_profile_client.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -20,9 +20,10 @@ static int run_switch(uintptr_t handle) {
         ~Cleanup() { pads.close(true); }
     } cleanup{pads};
     auto cfg = player::defaults();
-    const auto override_path = _wgetenv(L"PS3_PLAYER_CONFIG");
-    const auto path = override_path && *override_path ? std::wstring(override_path) : player::config_path();
-    if (!path.empty() && !player::load(cfg, path)) return 4;
+    if (!player::load_guest_config(cfg)) {
+        std::fprintf(stderr, "J2: no se pudo leer la configuracion del invitado\n");
+        return 4;
+    }
     auto *pad = pads.at(0);
     if (!pad || player::gamepad_profile_for_device(*pad) != player::GamepadProfile::Nintendo) {
         std::fprintf(stderr, "J2 Nintendo no disponible\n");
@@ -31,13 +32,14 @@ static int run_switch(uintptr_t handle) {
     const uint8_t caps = (pad->rumble ? online::Vibration : 0) |
                          (pad->gyro || pad->accel ? online::Sensors : 0);
     online::Client client;
-    if (!client.connect(ticket) || !client.attach(online::Family::Nintendo, caps)) return 6;
+    if (!client.connect(ticket) || !client.attach(online::Family::Nintendo, caps) ||
+        !client.configure(player::input_settings(cfg))) return 6;
     SecureZeroMemory(ticket.key.data(), ticket.key.size());
     std::printf("J2 Nintendo IPC - rumble=%d gyro=%d accel=%d\n", pad->rumble, pad->gyro, pad->accel);
-    player::SixaxisState sixaxis{};
-    player::MotionPulse pulse{};
+    std::printf("InputProfile v1 - deadzone %.2f gyro %.2f invertX=%d toggleR2=%d\n",
+                cfg.deadzone, cfg.gyro_sensitivity, cfg.gyro_invert_x, cfg.toggle_steer_rolling);
     online::Motors received{}, applied{};
-    auto previous = SDL_GetTicks();
+    const auto start = SDL_GetTicks();
     Uint64 renewed = 0;
     while (true) {
         SDL_UpdateGamepads();
@@ -46,26 +48,14 @@ static int run_switch(uintptr_t handle) {
         GetWindowThreadProcessId(GetForegroundWindow(), &active);
         const bool focused = active == ticket.host_pid;
         const auto now = SDL_GetTicks();
-        auto report = online::Snapshot{}.report;
+        player::ActionState actions;
+        player::MotionSample motion;
+        motion.elapsed_ms = uint32_t(now - start);
         if (focused) {
-            std::array<float, player::ACTION_COUNT> actions{};
-            std::array<float, 3> accel{}, gyro{};
-            player::read_gamepad_actions(cfg, *pad, 1, actions);
-            const bool motion = pads.motion(pad, accel, gyro);
-            const auto dt = std::clamp(float(now - previous) / 1000.f, 0.001f, 0.05f);
-            const auto r = player::make_gamepad_report(actions, cfg, motion, accel, gyro,
-                                                       dt, now, sixaxis, pulse);
-            report.buttons = r.buttons;
-            report.lx = r.lx; report.ly = r.ly;
-            report.rx = r.rx; report.ry = r.ry;
-            report.l2 = r.l2; report.r2 = r.r2;
-            for (int i = 0; i < 4; ++i) report.sensors[i] = r.sensors[i];
-        } else {
-            pulse = {};
-            sixaxis = {};
+            player::sample_actions(cfg, *pad, actions);
+            player::sample_motion(pads, *pad, motion.elapsed_ms, motion);
         }
-        previous = now;
-        if (!client.update(report) || !client.feedback(received)) break;
+        if (!client.update(actions, motion) || !client.feedback(received)) break;
         const auto next = focused ? received : online::Motors{};
         const bool running = next.low || next.high;
         if (next != applied || (running && now - renewed >= 100)) {

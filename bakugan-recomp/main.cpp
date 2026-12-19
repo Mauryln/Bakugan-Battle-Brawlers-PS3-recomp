@@ -1321,7 +1321,7 @@ int main(int argc, char** argv)
     {
         player::Config cfg;
         std::wstring cfg_error;
-        if (player::load(cfg, player::config_path(), &cfg_error)) {
+        if (player::load(cfg, player::config_path(), &cfg_error, !getenv("BAKUGAN_IPC_SIM"))) {
             auto set_default = [](const char* key, const std::wstring& value) {
                 if (!getenv(key)) {
                     std::string text(value.begin(), value.end());

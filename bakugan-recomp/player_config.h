@@ -84,7 +84,7 @@ const BindingMap &default_gamepad_bindings();
 const BindingMap &gamepad_bindings(const Config &config, GamepadProfile profile, bool use_legacy = false);
 bool has_input_overrides(const Config& config);
 std::wstring config_path();
-bool load(Config &config, const std::wstring &path, std::wstring *error = nullptr);
+bool load(Config &config, const std::wstring &path, std::wstring *error = nullptr, bool migrate = true);
 bool save(const Config &config, const std::wstring &path, std::wstring *error = nullptr);
 std::wstring binding_name(Binding binding, bool english = false);
 std::wstring binding_text(Binding binding);

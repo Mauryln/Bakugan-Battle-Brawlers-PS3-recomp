@@ -9,6 +9,7 @@
 #include "portrait_patch.h"
 #include "gamepad_devices.h"
 #include "input_model.h"
+#include "input_profile_client.h"
 #include "input_context.h"
 #include <filesystem>
 #include <fstream>
@@ -28,6 +29,65 @@ static int failures = 0;
     } while (0)
 int main() {
     using namespace player;
+    {
+        namespace fs = std::filesystem;
+        const auto dir = fs::temp_directory_path() / ("bakugan-profiles-" + std::to_string(GetCurrentProcessId()));
+        CHECK(fs::create_directories(dir / "guest"));
+        const auto host = dir / "player.ini", guest = dir / "guest" / "player.ini";
+        // Old/missing keymap version would trigger a write through the offline loader.
+        std::ofstream(host) << "[Input]\nGyroSensitivity=0.8\nDeadzone=0.35\n";
+        std::ofstream(guest) << "[Input]\nGyroSensitivity=1.8\nGyroInvertX=1\nToggleSteerRolling=1\n"
+                              "Deadzone=0.05\nbutton_prompts=xbox\n[Gamepad.Nintendo]\n14=button:2\n15=button:0\n";
+        auto bytes = [](const auto &file) {
+            std::ifstream in(file, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(in), {});
+        };
+        const auto h = bytes(host), g = bytes(guest);
+        CHECK(!h.empty() && !g.empty() && separate_guest_config(guest, host));
+        CHECK(!separate_guest_config(host, host));
+        const auto saved = [](const wchar_t *name) {
+            const auto p = _wgetenv(name);
+            return std::wstring(p ? p : L"");
+        };
+        auto prev_guest = saved(L"BAKUGAN_GUEST_DATA"), prev_host = saved(L"PS3_PLAYER_CONFIG");
+        _wputenv_s(L"PS3_PLAYER_CONFIG", host.c_str());
+        _wputenv_s(L"BAKUGAN_GUEST_DATA", guest.parent_path().c_str());
+        Config a, b;
+        CHECK(load(a, host, nullptr, false) && load_guest_config(b));
+        _wputenv_s(L"BAKUGAN_GUEST_DATA", prev_guest.c_str());
+        _wputenv_s(L"PS3_PLAYER_CONFIG", prev_host.c_str());
+        CHECK(a.deadzone == .35f && b.deadzone == .05f);
+        CHECK(gamepad_bindings(b, GamepadProfile::Nintendo)[CROSS].code == 2);
+        CHECK(a.gyro_sensitivity == .8f && b.gyro_sensitivity == 1.8f);
+        InputProfile left, right;
+        left.settings = input_settings(a);
+        right.settings = input_settings(b);
+        using Style = ButtonPromptStyle;
+        const auto styles = resolve_port_prompt_styles({Style::PlayStation}, std::nullopt,
+            {std::nullopt, Style::Nintendo, Style::Nintendo}, {Style::Xbox, right.settings.prompts});
+        CHECK(styles[0] == Style::PlayStation && styles[1] == Style::Xbox && styles[2] == Style::Nintendo);
+        ProfilePad ps, sw;
+        left.motion = right.motion = MotionSample{1, true, {2.f, 9.f, 0.f}, {0.f, .7f, 0.f}};
+        left.actions.values[R2] = right.actions.values[R2] = 1.f;
+        for (int i = 0; i < 60; ++i) {
+            ps.evaluate(left, 10, 1, .008f, 100 + 8*i, false, true);
+            sw.evaluate(right, 20, 1, .008f, 100 + 8*i, false, true);
+        }
+        CHECK(ps.sixaxis.gyro[1] * sw.sixaxis.gyro[1] < 0);
+        CHECK(std::abs(ps.sixaxis.gyro[1]) < std::abs(sw.sixaxis.gyro[1]));
+        left.actions.values[R2] = right.actions.values[R2] = 0.f;
+        CHECK(ps.evaluate(left, 10, 1, .008f, 600, false, true).r2 == 0);
+        CHECK(sw.evaluate(right, 20, 1, .008f, 600, false, true).r2 == 255);
+        CHECK(sw.evaluate(right, 20, 2, .008f, 610, false, true).r2 == 0);
+        right.actions.values[MOTION_THROW] = 1.f;
+        sw.evaluate(right, 20, 2, .008f, 620, false, false);
+        CHECK(sw.pulse.held && !ps.pulse.held);
+        CHECK(bytes(host) == h && bytes(guest) == g);
+        fs::remove(host);
+        fs::remove(guest);
+        fs::remove(dir / "guest");
+        fs::remove(dir);
+    }
     auto c = defaults();
     CHECK(c.frame_gen == L"off");
     CHECK(c.motion == MotionMode::Auto);

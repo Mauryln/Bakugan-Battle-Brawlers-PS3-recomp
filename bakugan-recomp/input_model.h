@@ -1,5 +1,6 @@
 #pragma once
 #include "player_config.h"
+#include "input_profile.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -706,6 +707,38 @@ inline Report make_gamepad_report(const std::array<float, ACTION_COUNT> &values,
         sixaxis.shake = {};
     return report;
 }
+// One instance per authorized source. Inputs are already bound and shaped by the client.
+struct ProfilePad {
+    Config effective{};
+    SixaxisState sixaxis{};
+    MotionPulse pulse{};
+    RollingAssistState rolling{};
+    uint64_t session = 0;
+    uint32_t generation = 0;
+
+    Report evaluate(const InputProfile &profile, uint64_t id, uint32_t epoch,
+                    float dt, uint64_t now, bool shake_battle, bool rolling_active) {
+        if (session != id || generation != epoch) {
+            reset();
+            session = id;
+            generation = epoch;
+        }
+        apply_input_settings(effective, profile.settings);
+        const auto &a = profile.actions;
+        const auto &m = profile.motion;
+        return make_gamepad_report(a.values, effective, m.valid, m.accel, m.gyro, dt, now,
+                                   sixaxis, pulse, shake_battle, a.shake_x, a.shake_y,
+                                   rolling_active, &rolling);
+    }
+    void reset() {
+        session = 0;
+        generation = 0;
+        sixaxis = {};
+        pulse = {};
+        rolling = {};
+    }
+};
+
 inline Report make_keyboard_mouse_report(const std::array<float, ACTION_COUNT> &values,
                                          float mouse_virt_x, float mouse_virt_y,
                                          const Config &config, float dt_sec, uint64_t now,

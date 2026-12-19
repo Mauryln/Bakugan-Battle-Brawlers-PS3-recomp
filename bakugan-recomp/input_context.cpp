@@ -460,6 +460,18 @@ std::optional<std::array<ButtonPromptStyle, 2>> ButtonPromptTurn::duel_styles(
     return std::array{left.value_or(human_style), right.value_or(human_style)};
 }
 
+PortPromptStyles resolve_port_prompt_styles(PortPromptStyles detected,
+                                            std::optional<ButtonPromptStyle> player_one_override,
+                                            const PortPromptStyles &remote,
+                                            const PortPromptStyles &overrides) {
+    // Only an attached guest can override its own physical family. J1 owns global UI.
+    for (int p = 1; p < kMaxPlayerPorts; ++p) {
+        if (remote[p]) detected[p] = overrides[p].value_or(*remote[p]);
+    }
+    if (player_one_override) detected[0] = player_one_override;
+    return detected;
+}
+
 PortAssignment RoomSeats::assign(std::span<const uint32_t> ids, bool keyboard_host, unsigned reserved) {
     PortAssignment result;
     if (keyboard_host) result.keyboard_port = 0;
