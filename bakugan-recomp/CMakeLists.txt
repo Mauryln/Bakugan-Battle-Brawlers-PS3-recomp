@@ -439,8 +439,16 @@ if(WIN32)
             "${BAKUGAN_LAN_SDK}/lib/x64/libssl.lib" "${BAKUGAN_LAN_SDK}/lib/x64/libcrypto.lib")
         add_executable(BakuganLan lan_join.cpp)
         target_link_libraries(BakuganLan PRIVATE InputProfileClient)
-        set_property(SOURCE input_bridge.cpp APPEND PROPERTY COMPILE_DEFINITIONS BAKUGAN_LAN_BUILD)
+        target_sources(${PROJECT_NAME} PRIVATE bakugan_ui_assets.cpp online_overlay.cpp)
+        set_property(SOURCE input_bridge.cpp savedata_overlay.cpp stubs.cpp bakugan_ui_assets.cpp online_overlay.cpp
+            APPEND PROPERTY COMPILE_DEFINITIONS BAKUGAN_LAN_BUILD)
         target_compile_definitions(OnlineLobbyTest PRIVATE BAKUGAN_LAN_BUILD)
+        add_executable(OnlineOverlayTest EXCLUDE_FROM_ALL
+            ../tools/tests/online_overlay_test.cpp online_overlay.cpp bakugan_ui_assets.cpp)
+        target_include_directories(OnlineOverlayTest PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}" "${PS3RECOMP_DIR}/include" "${PS3RECOMP_DIR}/libs/codec")
+        target_link_libraries(OnlineOverlayTest PRIVATE OnlineLobby InputProfileClient gdiplus user32)
+        target_compile_definitions(OnlineOverlayTest PRIVATE BAKUGAN_LAN_BUILD)
         foreach(target ${PROJECT_NAME} BakuganLan OnlineLobbyTest)
             target_link_libraries(${target} PRIVATE OnlineLan delayimp)
             target_link_options(${target} PRIVATE /DELAYLOAD:libcrypto-3-x64.dll /DELAYLOAD:libssl-3-x64.dll)

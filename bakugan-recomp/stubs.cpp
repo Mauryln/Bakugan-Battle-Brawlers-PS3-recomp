@@ -27,6 +27,11 @@
 #include "cutscene_pacing.h"
 #include "arena_effects.h"
 #include "port_region.h"
+#ifdef BAKUGAN_LAN_BUILD
+#include "bakugan_ui_assets.h"
+#include "online_overlay.h"
+#include "rsx_d3d12_backend.h"
+#endif
 #include "cellPad.h"
 #include "input_bridge.h"
 #include "input_context.h"
@@ -1632,11 +1637,140 @@ static void title_screen_update(ppu_context* ctx)
         bakugan_input_observe_title_screen(vm_read32(self + 0x14) == wait_for_continue);
 }
 
+#ifdef BAKUGAN_LAN_BUILD
+static void main_menu_task_update(ppu_context* ctx)
+{
+    constexpr uint32_t main_menu_vtable = bakugan::port_va(0x00688DC0u);
+    const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+    const bool is_menu = ctx->gpr[2] == kModuleToc && valid_guest_ptr(self) &&
+                         vm_read32(self) == main_menu_vtable;
+    if (!is_menu) {
+        func_00194D6C(ctx);
+        return;
+    }
+
+    const uint32_t state = vm_read32(self + 0x14u);
+    // Always unlock native Row 3 (MY ROOM -> MULTIPLAYER) and hide its lock icon
+    // (CMenuGroupWork at self+0x38, locked[5] at +0x19 -> Row 3 at self+0x54).
+    if (state >= 1u) {
+        vm_write8(self + 0x54u, 0);
+    }
+
+    const uint32_t cursor_mgr = self + 0x58u;
+    const uint32_t cursor = vm_read32(cursor_mgr + 0x20u);
+    const bool cursor_ok = valid_guest_ptr(cursor) && vm_read32(cursor + 0x0Cu) == 5u;
+
+    if (state == 4u && cursor_ok) {
+        if (bakugan::online_ui::consume_arena_dispatch_request()) {
+            // Trigger original Battle Arena transition (MenuDispatch row 1).
+            vm_write8(cursor + 0x18u, 1);
+            vm_write32(cursor + 0x04u, 1u);
+            vm_write32(self + 0x1Cu, 1u);
+            func_00192830(ctx);
+            return;
+        }
+
+        const int restore = bakugan::online_ui::consume_main_menu_restore_row();
+        if (restore >= 0 && restore <= 4) {
+            vm_write8(cursor + 0x18u, 1);
+            vm_write32(cursor + 0x04u, static_cast<uint32_t>(restore));
+            vm_write32(cursor_mgr + 0x2Cu, restore == 3 ? 0u : 3u);
+            vm_write32(cursor_mgr + 0x30u, static_cast<uint32_t>(restore));
+            vm_write8(cursor_mgr + 0x34u, 0);
+        }
+
+        const uint32_t help_slot = vm_read32(kModuleToc - 0x1CF0u);
+        const uint32_t help_mgr = valid_guest_ptr(help_slot) ? vm_read32(help_slot) : 0u;
+        const uint32_t ptr_slot = vm_read32(kModuleToc - 0x1CF8u);
+        const uint32_t ptr_mgr = valid_guest_ptr(ptr_slot) ? vm_read32(ptr_slot) : 0u;
+        const uint8_t saved_ptr_en = valid_guest_ptr(ptr_mgr) ? vm_read8(ptr_mgr + 0x12u) : 0u;
+        const uint8_t saved_help_st = valid_guest_ptr(help_mgr) ? vm_read8(help_mgr + 0x68u) : 0u;
+
+        if (bakugan::online_ui::overlay_is_modal()) {
+            vm_write8(cursor_mgr + 0x34u, 0);
+        }
+
+        // func_00194D6C dispatches state 4 via tail-call trampoline to func_001932A8;
+        // call func_001932A8 directly so Row 3 confirm is intercepted synchronously.
+        func_001932A8(ctx);
+        vm_write8(self + 0x54u, 0);
+
+        // Intercept native Confirm on Row 3 (pad, keyboard, or mouse): cancel
+        // the My Room transition cleanly and open the Multiplayer modal instead.
+        if (vm_read32(self + 0x14u) == 5u && vm_read32(self + 0x1Cu) == 3u) {
+            vm_write32(self + 0x14u, 4u);
+            vm_write32(self + 0x1Cu, 0xFFFFFFFFu);
+            vm_write8(self + 0x40u, 2);
+            vm_write8(cursor_mgr + 0x34u, 0);
+            if (valid_guest_ptr(ptr_mgr)) vm_write8(ptr_mgr + 0x12u, saved_ptr_en);
+            if (valid_guest_ptr(help_mgr)) vm_write8(help_mgr + 0x68u, saved_help_st);
+            bakugan::online_ui::open_mode_select_from_main_menu();
+        }
+
+        int cur_row = static_cast<int>(vm_read32(cursor + 0x04u));
+        if (cur_row < 0) cur_row = 0;
+        if (cur_row > 4) cur_row = 4;
+
+        // Hide guest "My Room" bottom help text on Row 3 so our localized
+        // Multiplayer description draws cleanly over the native bottom bar.
+        if (cur_row == bakugan::online_ui::Controller::kMultiplayerMenuRow &&
+            valid_guest_ptr(help_mgr)) {
+            const uint8_t hst = vm_read8(help_mgr + 0x81u);
+            if (hst != 0 && hst != 4) {
+                vm_write8(help_mgr + 0x81u, 4);
+                vm_write8(help_mgr + 0x82u, 0);
+                vm_write8(help_mgr + 0x83u, 0);
+            }
+        }
+
+        bakugan::online_ui::notify_main_menu(cellGcm_flip_request_count(), cur_row);
+        return;
+    }
+
+    func_00194D6C(ctx);
+    if (vm_read32(self + 0x14u) >= 1u) {
+        vm_write8(self + 0x54u, 0);
+    }
+}
+
+static void main_menu_dispatch_guard(ppu_context* ctx)
+{
+    constexpr uint32_t main_menu_vtable = bakugan::port_va(0x00688DC0u);
+    const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+    if (ctx->gpr[2] == kModuleToc && valid_guest_ptr(self) &&
+        vm_read32(self) == main_menu_vtable && vm_read32(self + 0x1Cu) == 3u) {
+        vm_write32(self + 0x14u, 4u);
+        vm_write32(self + 0x1Cu, 0xFFFFFFFFu);
+        vm_write8(self + 0x40u, 2);
+        bakugan::online_ui::open_mode_select_from_main_menu();
+        return;
+    }
+    func_00192830(ctx);
+}
+
+static void chara_select_task_update(ppu_context* ctx)
+{
+    constexpr uint32_t selector_vtable = bakugan::port_va(0x00689D08u);
+    const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+    if (ctx->gpr[2] == kModuleToc && valid_guest_ptr(self) &&
+        vm_read32(self) == selector_vtable && vm_read32(self + 0x14) <= 14u) {
+        bakugan::online_ui::notify_chara_select(cellGcm_flip_request_count());
+    }
+    func_001B6674(ctx);
+}
+#endif
+
 #include "manual_lab.inc"
 
 void bakugan_install_pc_input()
 {
     ppu_register_function(0x0019CFF4, title_screen_update);
+#ifdef BAKUGAN_LAN_BUILD
+    rsx_d3d12_backend_set_ui_tex_override(bakugan::ui::patch_main_16_gtf_override);
+    ppu_register_function(bakugan::port_va(0x00194D6Cu), main_menu_task_update);
+    ppu_register_function(bakugan::port_va(0x00192830u), main_menu_dispatch_guard);
+    ppu_register_function(bakugan::port_va(0x001B6674u), chara_select_task_update);
+#endif
     ppu_register_function(0x00094768, trace_vibrate_call);
     ppu_register_function(0x002A6AA0, pointer_hid_update);
     ppu_register_function(0x002B4100, pointer_manager_frame);

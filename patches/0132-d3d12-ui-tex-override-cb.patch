@@ -1,0 +1,71 @@
+--- a/libs/video/rsx_d3d12_backend.h
++++ b/libs/video/rsx_d3d12_backend.h
+@@ -208,7 +208,11 @@
+ void rsx_d3d12_backend_set_duel_button_prompts(int left, int right);
+ int  rsx_d3d12_backend_get_button_prompts(void);
+ 
++/* Optional runtime RGBA8 override callback for 1024x1024 UI textures (returns
++ * a persistent RGBA8 buffer matching w*h*4 bytes, or NULL to keep original). */
++typedef const u8* (*rsx_ui_tex_override_fn)(u64 content_hash, u32 w, u32 h, u32 base_format,
+                                             const u8* src, u32 row_bytes, u32 rows);
++void rsx_d3d12_backend_set_ui_tex_override(rsx_ui_tex_override_fn fn);
+ 
+ #ifdef __cplusplus
+ }
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -4993,6 +4993,7 @@
+ 
+ static volatile LONG     s_button_prompt_style = RSX_BUTTON_PROMPTS_PLAYSTATION;
+ static volatile LONG     s_duel_button_prompts = 0;
++static rsx_ui_tex_override_fn s_ui_tex_override_cb = NULL;
+ static int               s_frame_prompt_style  = RSX_BUTTON_PROMPTS_PLAYSTATION;
+ static UIPromptWhitelist s_ui_prompts[UI_PROMPT_ALL_STYLES];
+ static u64               s_ui_dump_seen[UI_DUMP_SEEN_MAX];
+@@ -5017,6 +5018,10 @@
+     InterlockedExchange(&s_duel_button_prompts, valid ? 1 + left * UI_PROMPT_STYLES + right : 0);
+ }
+ 
++void rsx_d3d12_backend_set_ui_tex_override(rsx_ui_tex_override_fn fn)
++{
++    s_ui_tex_override_cb = fn;
++}
+ 
+ static int vpchk_on(void);
+ 
+@@ -6618,8 +6623,9 @@
+             w <= ((ui_dump_mode() >= 2) ? 1024u : 512u) &&
+             h <= ((ui_dump_mode() >= 2) ? 1024u : 512u);
+         const int want_replace = prompt_eligible && ui_prompt_style_has_size(prompt_style, w, h);
++        const int want_override_cb = (s_ui_tex_override_cb != NULL) && !cube && w == 1024u && h == 1024u;
+         const int want_hd = hd_mode > 0 && !cube;
+-        if (!vpchk_on() && (want_dump || want_replace || want_hd || hd_dump)) {
++        if (!vpchk_on() && (want_dump || want_replace || want_override_cb || want_hd || hd_dump)) {
+             content_hash = ui_tex_content_hash(vm_base + off, w, h, &tl);
+             if (want_dump)
+                 ui_dump_texture_once(content_hash, vm_base + off, w, h, fmt, mips, source_pitch, &tl);
+@@ -6639,7 +6645,23 @@
+                     dxfmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+                 }
+             }
+-            if (want_hd &&
++            int override_cb_hit = 0;
++            if (!replaced_rgba && want_override_cb) {
++                replaced_rgba = s_ui_tex_override_cb(content_hash, w, h, tl.base_format,
++                                                     vm_base + off, tl.row_bytes, tl.rows);
++                if (replaced_rgba) {
++                    dxfmt = DXGI_FORMAT_R8G8B8A8_UNORM;
++                    override_cb_hit = 1;
++                }
++                { static int ui_trace = -1;
++                  if (ui_trace < 0) { const char* e = getenv("BAKUGAN_UI_TEX_TRACE"); ui_trace = e && atoi(e) ? 1 : 0; }
++                  if (ui_trace && tl.base_format == 0x88u) {
++                      fprintf(stderr, "[ui_tex] %016llx %ux%u fmt=0x%02X row_bytes=%u rows=%u override=%d\n",
++                              (unsigned long long)content_hash, w, h, tl.base_format,
++                              tl.row_bytes, tl.rows, override_cb_hit);
++                  } }
++            }
++            if (want_hd && !override_cb_hit &&
+                 hd_tex_apply(content_hash, w, h, (int)hd_mode,
+                              t->res ? t->hd_bytes : 0, &hd_tex)) {
+                 if (replaced_rgba && hd_tex.dds) {

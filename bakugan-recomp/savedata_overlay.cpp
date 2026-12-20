@@ -27,6 +27,11 @@
 #include <gdiplus.h>
 #include <wrl/client.h>
 #include "savedata_gdi_cache.h"
+#ifdef BAKUGAN_LAN_BUILD
+#include "bakugan_ui_assets.h"
+#include "online_overlay.h"
+extern "C" unsigned cellGcm_flip_request_count();
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -67,6 +72,7 @@ constexpr int   kHitNone       = -3;
 
 constexpr UINT PICKER_SRV = 0;
 constexpr UINT DIAGNOSTICS_SRV = 1;
+constexpr UINT ONLINE_SRV = 2;
 constexpr UINT HUD_WIDTH = 352;
 constexpr UINT HUD_HEIGHT = 116;
 std::atomic<bool> exit_overlay_ready{false};
@@ -117,7 +123,7 @@ struct OverlayState {
     ID3D12PipelineState* pso;
     ID3D12DescriptorHeap* srv_heap;
     ID3D12DescriptorHeap* rtv_heap;
-    OverlayCanvas picker, diagnostics;
+    OverlayCanvas picker, diagnostics, online;
     ULONGLONG next_hud_update;
 
     /* GDI+ */
@@ -126,6 +132,10 @@ struct OverlayState {
     Image* disc_icon;
     Image* icons[kMaxSlots];
     bakugan::SavedataGdiCache gdi_cache;
+#ifdef BAKUGAN_LAN_BUILD
+    bakugan::ui::GdiAtlasSet online_atlases;
+#endif
+    std::string vfs_root_utf8;
 
     rsx_d3d12_output_rect picker_bounds;
     UINT output_width, output_height;
@@ -729,7 +739,7 @@ bool build_resources(void* device_ptr)
     }
 
     D3D12_DESCRIPTOR_HEAP_DESC heap{};
-    heap.NumDescriptors = 2;
+    heap.NumDescriptors = 3;
     heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&g.srv_heap)))) {
@@ -832,8 +842,18 @@ int overlay_initialize(void*, void* device, void*, u32, u32, u32, u32)
     if (!build_resources(device)) return -1;
 
     GdiplusStartupInput input;
-    if (GdiplusStartup(&g.gdiplus_token, &input, nullptr) == Ok)
+    if (GdiplusStartup(&g.gdiplus_token, &input, nullptr) == Ok) {
         g.gdiplus_ready = 1;
+#ifdef BAKUGAN_LAN_BUILD
+        const char* vfs_env = getenv("PS3_VFS_ROOT");
+        const char* root_c = !g.vfs_root_utf8.empty() ? g.vfs_root_utf8.c_str() : vfs_env;
+        if (root_c && *root_c) {
+            const auto raw = bakugan::ui::load_disc_ui_atlases(root_c);
+            g.online_atlases = bakugan::ui::build_gdi_atlases(raw);
+            printf("[online-ui] disc UI atlases %s\n", g.online_atlases.loaded ? "loaded from D00" : "using fallback");
+        }
+#endif
+    }
 
     const char* vfs = getenv("PS3_VFS_ROOT");
     std::wstring base = g.vfs_root;
@@ -981,6 +1001,13 @@ int overlay_input(void*, unsigned msg, unsigned long long wp, long long lp)
                         (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) ||
                         msg == WM_INPUT))
             return 1;
+#ifdef BAKUGAN_LAN_BUILD
+        if (bakugan::online_ui::overlay_handle_window_msg(
+                msg, wp, lp, int(g.picker_bounds.x), int(g.picker_bounds.y),
+                int(g.picker_bounds.width), int(g.picker_bounds.height))) {
+            return 1;
+        }
+#endif
         return 0;
     }
 
@@ -1143,12 +1170,18 @@ int overlay_record(void*, void* command_list, void* target, u32, const rsx_d3d12
     }
     was_active = active;
     if (!frame->diagnostics) g.next_hud_update = 0;
-    if ((!active && exit == player::ExitDialog::Closed && !frame->diagnostics) || !g.gdiplus_ready) {
+#ifdef BAKUGAN_LAN_BUILD
+    const bool online_want = !active && exit == player::ExitDialog::Closed;
+#else
+    const bool online_want = false;
+#endif
+    if ((!active && exit == player::ExitDialog::Closed && !frame->diagnostics && !online_want) || !g.gdiplus_ready) {
         last_exit = player::ExitDialog::Closed;
         return 0;
     }
     const auto& content = frame->content;
     if (!content.width || !content.height) return 0;
+    g.picker_bounds = content;
 
     auto* list = static_cast<ID3D12GraphicsCommandList*>(command_list);
     auto* res = static_cast<ID3D12Resource*>(target);
@@ -1192,6 +1225,19 @@ int overlay_record(void*, void* command_list, void* target, u32, const rsx_d3d12
     if (exit == player::ExitDialog::Closed)
         last_exit = exit;
 
+#ifdef BAKUGAN_LAN_BUILD
+    if (online_want && create_canvas_upload(g.online, content.width, content.height, ONLINE_SRV)) {
+        Graphics ogr(g.online.bitmap.get());
+        ogr.Clear(Color(0, 0, 0, 0));
+        bakugan::online_ui::overlay_tick_and_render(
+            ogr, int(content.width), int(content.height), g.online_atlases,
+            cellGcm_flip_request_count(), true);
+        if (bakugan::online_ui::overlay_is_visible() && upload_canvas(g.online)) {
+            draw_canvas(list, g.online, ONLINE_SRV, content, rtv);
+        }
+    }
+#endif
+
     if (frame->diagnostics && create_canvas_upload(g.diagnostics, HUD_WIDTH, HUD_HEIGHT, DIAGNOSTICS_SRV)) {
         const ULONGLONG now = GetTickCount64();
         if (now >= g.next_hud_update) {
@@ -1210,6 +1256,10 @@ int overlay_record(void*, void* command_list, void* target, u32, const rsx_d3d12
 
 void overlay_shutdown(void*)
 {
+#ifdef BAKUGAN_LAN_BUILD
+    bakugan::online_ui::overlay_shutdown();
+    g.online_atlases = {};
+#endif
     exit_overlay_ready.store(false, std::memory_order_relaxed);
     g.ready = 0;
     if (g.done) SetEvent(g.done);
@@ -1220,6 +1270,7 @@ void overlay_shutdown(void*)
     if (g.disc_icon) { delete g.disc_icon; g.disc_icon = nullptr; }
     g.picker = {};
     g.diagnostics = {};
+    g.online = {};
     if (g.srv_heap) { g.srv_heap->Release(); g.srv_heap = nullptr; }
     if (g.rtv_heap) { g.rtv_heap->Release(); g.rtv_heap = nullptr; }
     if (g.pso) { g.pso->Release(); g.pso = nullptr; }
@@ -1314,7 +1365,14 @@ bool bakugan_exit_overlay_ready() {
     return exit_overlay_ready.load(std::memory_order_relaxed);
 }
 
+HWND bakugan_overlay_hwnd() {
+    return overlay_window();
+}
+
 extern "C" bool bakugan_savedata_overlay_active() {
+#ifdef BAKUGAN_LAN_BUILD
+    if (bakugan::online_ui::overlay_blocks_guest_input()) return true;
+#endif
     return __atomic_load_n(&g.active, __ATOMIC_RELAXED) != 0 ||
            __atomic_load_n(&g.input_blocked, __ATOMIC_RELAXED) != 0;
 }
@@ -1323,6 +1381,7 @@ void bakugan_savedata_overlay_install(const char* vfs_root)
 {
     const char* off = getenv("PS3_SAVEDATA_UI");
     g.picker_enabled = !(off && *off == '0');
+    if (vfs_root && *vfs_root) g.vfs_root_utf8 = vfs_root;
     if (g.picker_enabled) {
         if (vfs_root && *vfs_root) g.vfs_root = utf8(vfs_root);
         InitializeCriticalSection(&g.lock);

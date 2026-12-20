@@ -6,6 +6,7 @@
 #include "online_input_ipc.h"
 #ifdef BAKUGAN_LAN_BUILD
 #include "online_lan.h"
+#include "online_overlay.h"
 #include <filesystem>
 #endif
 #include "input_profile_client.h"
@@ -111,7 +112,7 @@ bool physical_pair = false;
 bool lan_host = false;
 bool live_port(unsigned port) {
 #ifdef BAKUGAN_LAN_BUILD
-    if (lan_host && port == 1 && room.owns(port)) return lobby::admitted();
+    if ((lan_host || lobby::hosting()) && port == 1 && room.owns(port)) return lobby::admitted();
 #endif
     return true;
 }
@@ -1157,10 +1158,27 @@ void bakugan_input_shutdown() {
     CloseHandle(stop_event);
     worker = stop_event = nullptr;
 #ifdef BAKUGAN_LAN_BUILD
+    lobby::ui_close_all();
     if (lan_host) lobby::stop_host();
 #endif
     room.stop();
     installed = false;
+}
+
+bool bakugan_online_start_host() {
+#ifdef BAKUGAN_LAN_BUILD
+    const auto data_dir = std::filesystem::path(player::config_path()).parent_path().wstring();
+    return lobby::ui_start_host(room, data_dir);
+#else
+    return false;
+#endif
+}
+
+void bakugan_online_stop_all() {
+#ifdef BAKUGAN_LAN_BUILD
+    lobby::ui_close_all();
+    room.reserved &= ~(1u << 1);
+#endif
 }
 bool bakugan_input_gamepad_snapshot(ps3_host_pad_report *out) {
     if (!installed)
@@ -1169,6 +1187,16 @@ bool bakugan_input_gamepad_snapshot(ps3_host_pad_report *out) {
     *out = (ports[0].connected && ports[0].is_gamepad) ? ports[0].report : ps3_host_pad_report{};
     ReleaseSRWLockShared(&lock);
     return true;
+}
+
+bool bakugan_input_j1_pad_snapshot(ps3_host_pad_report *out) {
+    if (!installed || !out)
+        return false;
+    AcquireSRWLockShared(&lock);
+    const bool ok = ports[0].connected;
+    if (ok) *out = ports[0].report;
+    ReleaseSRWLockShared(&lock);
+    return ok;
 }
 
 bool bakugan_input_pc_controls_enabled() {
