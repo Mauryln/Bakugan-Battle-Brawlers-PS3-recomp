@@ -86,11 +86,12 @@ La misma recompilación de PS3 se ejecuta ahora de forma nativa en **iOS** (ARM6
 
 ### SHA-256 · VirusTotal (v1.5.3)
 
-Los seis archivos de la versión de Windows registraron **0 detecciones**. Cada resultado enlaza a su informe en VirusTotal.
+Los siete archivos de la versión de Windows y Linux registraron **0 detecciones**. Cada resultado enlaza a su informe en VirusTotal.
 
 | Archivo | Bytes | SHA-256 | VirusTotal |
 | --- | ---: | --- | ---: |
 | `Bakugan-Battle-Brawlers-Recomp-1.5.3-win64.zip` | 114 674 583 | `f52b18f9f15b0d0caedb8b8dd50e3b7ea35ab5a510fd9d48b1c7f79ce568b396` | [0/67](https://www.virustotal.com/gui/file/f52b18f9f15b0d0caedb8b8dd50e3b7ea35ab5a510fd9d48b1c7f79ce568b396) |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.3-x86_64.AppImage` | 104 864 248 | `5ff9c9fc886d542be78cad7e961e196d2cc32b301ecea10350a872c041af3ae9` | [0/64](https://www.virustotal.com/gui/file/5ff9c9fc886d542be78cad7e961e196d2cc32b301ecea10350a872c041af3ae9) |
 | `BakuganRecomp.exe` | 58 994 176 | `c424f7b26a40daf22270f37b07ae9fba3375f793f23a1d4c9af85ea3dd95c6b2` | [0/70](https://www.virustotal.com/gui/file/c424f7b26a40daf22270f37b07ae9fba3375f793f23a1d4c9af85ea3dd95c6b2) |
 | `BakuganRecomp-US.exe` | 58 992 640 | `4fab52df6b18bb1dee067c945da8a70686036bb53a9d8028eacfb4f712751684` | [0/70](https://www.virustotal.com/gui/file/4fab52df6b18bb1dee067c945da8a70686036bb53a9d8028eacfb4f712751684) |
 | `BakuganLauncher.exe` | 690 688 | `1b36dbe7022aa5d811a541a78ee2de9837bcbfaf5f7fcf5f9843b2d41987f661` | [0/65](https://www.virustotal.com/gui/file/1b36dbe7022aa5d811a541a78ee2de9837bcbfaf5f7fcf5f9843b2d41987f661) |
@@ -360,7 +361,7 @@ Debes proporcionar tu propia copia legal del disco en formato **archivo ISO (`.i
   ```
 - El Set Up descifra `EBOOT.BIN` con el mismo material de claves que el instalador de Windows; no hace falta un dump previamente descifrado.
 - En el primer arranque pide tu archivo `.iso` o carpeta `PS3_GAME` (`BLES00758` PAL o `BLUS30356` NTSC-U), permite elegir la versión de Proton (`GE-Proton` mediante `umu-run` por defecto, `UMU-Proton` o cualquier Proton local de Steam/personalizado guardado en `~/.local/share/BakuganRecomp/linux_proton.conf`), guarda los datos, prefijo y partidas en `~/.local/share/BakuganRecomp/` y crea los accesos directos en el escritorio y en el menú de aplicaciones (se omiten automáticamente si usas Gear Lever o AppImageLauncher para evitar duplicados). Flags opcionales: `--play` (iniciar directo), `--proton` / acción **"Select Proton Version"** (cambiar Proton; `PROTONPATH=...` tiene prioridad), `--setup` (reabrir el asistente) y `--check` (mostrar rutas y estado de la instalación). Ejecútalo con `--help` para ver la lista completa.
-- **SHA-256 (`Bakugan-Battle-Brawlers-Recomp-1.5.2.9-x86_64.AppImage`)**: `a5233346bf52b9acf4e838ccb4ad386bf322dc875132bc1b91aef1675b0dc77e`
+- **SHA-256 (`Bakugan-Battle-Brawlers-Recomp-1.5.3-x86_64.AppImage`)**: `5ff9c9fc886d542be78cad7e961e196d2cc32b301ecea10350a872c041af3ae9`
 
 ---
 

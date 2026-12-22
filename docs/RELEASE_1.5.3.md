@@ -48,13 +48,14 @@ Usa una copia de tu disco de PS3 PAL (`BLES00758`) o NTSC-U (`BLUS30356`). En **
 
 ## SHA-256 · VirusTotal
 
-All six Windows release files recorded **0 detections**. Each result links to its report.
+All seven Windows and Linux release files recorded **0 detections**. Each result links to its report.
 
-Los seis archivos de la versión de Windows registraron **0 detecciones**. Cada resultado enlaza a su informe.
+Los siete archivos de la versión de Windows y Linux registraron **0 detecciones**. Cada resultado enlaza a su informe.
 
 | File / Archivo | Bytes | SHA-256 | VirusTotal |
 | --- | ---: | --- | ---: |
 | `Bakugan-Battle-Brawlers-Recomp-1.5.3-win64.zip` | 114 674 583 | `f52b18f9f15b0d0caedb8b8dd50e3b7ea35ab5a510fd9d48b1c7f79ce568b396` | [0/67](https://www.virustotal.com/gui/file/f52b18f9f15b0d0caedb8b8dd50e3b7ea35ab5a510fd9d48b1c7f79ce568b396) |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.3-x86_64.AppImage` | 104 864 248 | `5ff9c9fc886d542be78cad7e961e196d2cc32b301ecea10350a872c041af3ae9` | [0/64](https://www.virustotal.com/gui/file/5ff9c9fc886d542be78cad7e961e196d2cc32b301ecea10350a872c041af3ae9) |
 | `BakuganRecomp.exe` | 58 994 176 | `c424f7b26a40daf22270f37b07ae9fba3375f793f23a1d4c9af85ea3dd95c6b2` | [0/70](https://www.virustotal.com/gui/file/c424f7b26a40daf22270f37b07ae9fba3375f793f23a1d4c9af85ea3dd95c6b2) |
 | `BakuganRecomp-US.exe` | 58 992 640 | `4fab52df6b18bb1dee067c945da8a70686036bb53a9d8028eacfb4f712751684` | [0/70](https://www.virustotal.com/gui/file/4fab52df6b18bb1dee067c945da8a70686036bb53a9d8028eacfb4f712751684) |
 | `BakuganLauncher.exe` | 690 688 | `1b36dbe7022aa5d811a541a78ee2de9837bcbfaf5f7fcf5f9843b2d41987f661` | [0/65](https://www.virustotal.com/gui/file/1b36dbe7022aa5d811a541a78ee2de9837bcbfaf5f7fcf5f9843b2d41987f661) |
