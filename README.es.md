@@ -17,9 +17,6 @@ Usa una copia de tu propio disco de PS3. La v1.5.3 admite **PAL (`BLES00758`)** 
 > [!TIP]
 > **¡Ya disponible en iOS!** Bakugan: Battle Brawlers se ejecuta de forma nativa en iOS y iPadOS 17+ con ARM64 y Metal. Descarga el [IPA de iOS v1.0.18](https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/releases/tag/v1.0.18) y crea tu propio `romfs.img` con el [ROMFS Builder](https://mauryln.github.io/Bakugan-Battle-Brawlers-iOS-recomp/). Consulta [iOS](#ios-17-metal).
 
-> [!NOTE]
-> **Versión de Linux (v1.5.3):** El AppImage de Linux para la v1.5.3 está actualmente bajo revisión y saldrá más tarde.
-
 [![Desarrollador verificado en RecompStore](https://recompstore.com/assets/press/verified-dark.svg)](https://recompstore.com/dev/mauryln)
 
 [![Disponible en RecompLauncher](https://recomplauncher.com/assets/press/launcher/badge-dark.svg)](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp?lang=es)
