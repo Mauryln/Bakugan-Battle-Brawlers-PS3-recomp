@@ -1156,6 +1156,7 @@ if [[ "$CHECK_ONLY" -eq 1 ]]; then
     echo "PROTON_SAVED=$(read_saved_proton || echo none)"
     echo "PROTONPATH=$PROTONPATH"
     echo "PROTON_LOCAL_FALLBACK=$(find_local_proton || echo none)"
+    echo "VKD3D_CONFIG=${VKD3D_CONFIG:-no_descriptor_heap}"
     echo "UMU_RUN=$(command -v umu-run || echo missing)"
     echo "WINE=$(command -v wine || echo missing)"
     echo "7Z=$(command -v 7z || echo missing)"
@@ -1195,6 +1196,17 @@ export PROTONPATH
 export GAMEID="${GAMEID:-umu-bakugan-recomp}"
 export STORE="${STORE:-none}"
 export VKD3D_SHADER_CACHE_PATH="$SHADERCACHE_DIR"
+export VKD3D_CONFIG="${VKD3D_CONFIG:-no_descriptor_heap}"
+# Issue #27: vkd3d-proton 3.2 enables VK_EXT_descriptor_heap by default, which
+# breaks 2D UI and stretches 3D geometry on RADV (RDNA 4 / Mesa 26.3). Clear
+# pre-fix vkd3d pipeline caches once so Recomp Store upgrades don't reuse them.
+if [[ ",${VKD3D_CONFIG}," == *",no_descriptor_heap,"* ]]; then
+    _vkd3d_marker="$SHADERCACHE_DIR/.no_descriptor_heap_v1"
+    if [[ ! -f "$_vkd3d_marker" ]]; then
+        rm -f "$SHADERCACHE_DIR"/vkd3d-proton.* 2>/dev/null || true
+        printf '1\n' > "$_vkd3d_marker" 2>/dev/null || true
+    fi
+fi
 export PROTON_USE_WINED3D=0
 export PROTON_ENABLE_HIDRAW="${PROTON_ENABLE_HIDRAW:-1}"
 export SDL_JOYSTICK_HIDAPI="${SDL_JOYSTICK_HIDAPI:-1}"

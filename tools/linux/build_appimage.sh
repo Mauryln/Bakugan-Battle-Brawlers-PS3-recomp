@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-VERSION="1.5.2.9"
+VERSION="1.5.3"
 PAYLOAD_ARG=""
 ZIP_ARG=""
 OUTPUT_ARG=""
@@ -21,7 +21,7 @@ Uso:
 Opciones:
   --payload <dir>        Carpeta payload ya armada
   --zip <ruta.zip>       ZIP de release Windows v1.4.0 con payload/
-  --version <ver>        Versión del paquete (por defecto: 1.5.2.9)
+  --version <ver>        Versión del paquete (por defecto: 1.5.3)
   --output <ruta>        Ruta final del .AppImage
   --appimagetool <ruta>  Ruta a appimagetool
   --no-local-keys        No incluir keys/key_vault.json aunque exista keys/key_vault.cs
@@ -226,6 +226,10 @@ if [[ -z "$APPIMAGETOOL" ]]; then
     echo "ERROR: No se encontró appimagetool. Instálalo en ~/.local/bin/appimagetool o usa --appimagetool." >&2
     exit 1
 fi
+
+# Ensure all directories and files in the AppDir are world-readable/traversable
+# when mounted via FUSE by non-root users (even if built as root or with strict umask).
+chmod -R a+rX "$APPDIR"
 
 rm -f "$OUTPUT_APPIMAGE" "$OUTPUT_APPIMAGE.sha256"
 if ! ARCH=x86_64 "$APPIMAGETOOL" --no-appstream "$APPDIR" "$OUTPUT_APPIMAGE"; then

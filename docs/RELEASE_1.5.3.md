@@ -17,7 +17,7 @@ v1.5.3 brings playable **White Naga**, playable **Alice & Hal-G** (PAL & NTSC-U)
 
 ### Installation
 
-Use your own PAL (`BLES00758`) or NTSC-U (`BLUS30356`) PS3 disc dump. On **Windows**, extract the entire ZIP and run `BakuganSetup.exe` beside the `payload` folder (or update directly from `BakuganLauncher.exe`). The **Linux** build for v1.5.3 is under review and will be published later.
+Use your own PAL (`BLES00758`) or NTSC-U (`BLUS30356`) PS3 disc dump. On **Windows**, extract the entire ZIP and run `BakuganSetup.exe` beside the `payload` folder (or update directly from `BakuganLauncher.exe`). On **Linux**, download the `AppImage` (includes the `VKD3D_CONFIG=no_descriptor_heap` fix for vkd3d-proton 3.2 / RADV from Issue #27).
 
 > **Note:** v1.5.3 is the final release until next year (critical bug fixes will still be addressed). Focus now shifts to finishing **Online Multiplayer** and bringing all these improvements to **iOS**. For faster contact during the holidays: [Discord (`@maurylm`)](https://discord.com/users/291732408657510400) · [X @Maurylmn](https://x.com/Maurylmn).
 
@@ -40,7 +40,7 @@ La v1.5.3 incorpora a **White Naga jugable**, **Alice y Hal-G jugables** (PAL y 
 
 ### Instalación
 
-Usa una copia de tu disco de PS3 PAL (`BLES00758`) o NTSC-U (`BLUS30356`). En **Windows**, extrae el ZIP completo y ejecuta `BakuganSetup.exe` junto a la carpeta `payload` (o actualiza directamente desde `BakuganLauncher.exe`). La versión de **Linux** para la v1.5.3 está bajo revisión y saldrá más tarde.
+Usa una copia de tu disco de PS3 PAL (`BLES00758`) o NTSC-U (`BLUS30356`). En **Windows**, extrae el ZIP completo y ejecuta `BakuganSetup.exe` junto a la carpeta `payload` (o actualiza directamente desde `BakuganLauncher.exe`). En **Linux**, descarga el `AppImage` (incluye la corrección `VKD3D_CONFIG=no_descriptor_heap` para vkd3d-proton 3.2 / RADV del Issue #27).
 
 > **Aviso:** la v1.5.3 será la versión final hasta el próximo año (salvo errores graves que sí se solucionarán). El enfoque ahora será terminar el **Multijugador Online** y llevar todas estas mejoras a **iOS**. Para contacto más rápido durante las fiestas: [Discord (`@maurylm`)](https://discord.com/users/291732408657510400) · [X @Maurylmn](https://x.com/Maurylmn).
 
