@@ -211,6 +211,12 @@ inline std::string resolve_naga_mod_dir(const char *vfs_root) {
     }
 
     std::vector<std::filesystem::path> candidates;
+    if (const std::string rl = d00_detail::get_env_string("RECOMPLAUNCHER_DATA"); !rl.empty()) {
+        candidates.emplace_back(std::filesystem::path(rl) / "mods" / "white_naga");
+    }
+    if (const std::string la = d00_detail::get_env_string("LOCALAPPDATA"); !la.empty()) {
+        candidates.emplace_back(std::filesystem::path(la) / "BakuganRecomp" / "mods" / "white_naga");
+    }
     candidates.emplace_back(std::filesystem::path("mods") / "naga");
     if (vfs_root && *vfs_root) {
         const std::filesystem::path vr(vfs_root);

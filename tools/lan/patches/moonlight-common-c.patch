@@ -1,0 +1,34 @@
+diff --git a/src/InputStream.c b/src/InputStream.c
+index 9be61a1..f720098 100644
+--- a/src/InputStream.c
++++ b/src/InputStream.c
+@@ -54,6 +54,7 @@ typedef struct _PACKET_HOLDER {
+     // sent to the host.
+     union {
+         NV_INPUT_HEADER header;
++        unsigned char bakugan[173];
+         NV_KEYBOARD_PACKET keyboard;
+         NV_REL_MOUSE_MOVE_PACKET mouseMoveRel;
+         NV_ABS_MOUSE_MOVE_PACKET mouseMoveAbs;
+@@ -1357,6 +1358,21 @@ int LiSendPenEvent(uint8_t eventType, uint8_t toolType, uint8_t penButtons,
+     return err;
+ }
+ 
++// Private extension on the encrypted, ordered GameStream controller channel.
++int LiSendBakugan(const unsigned char* data, int length) {
++    if (!atomic_load_explicit(&initialized, memory_order_acquire) || length != 165) return -1;
++    PPACKET_HOLDER holder = allocatePacketHolder(0);
++    if (!holder) return -1;
++    holder->channelId = CTRL_CHANNEL_GAMEPAD_BASE;
++    holder->enetPacketFlags = ENET_PACKET_FLAG_RELIABLE;
++    holder->packet.header.size = BE32(169);
++    memcpy(holder->packet.bakugan + 4, "BKI1", 4);
++    memcpy(holder->packet.bakugan + 8, data, 165);
++    int err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
++    if (err != LBQ_SUCCESS) freePacketHolder(holder);
++    return err == LBQ_SUCCESS ? 0 : -1;
++}
++
+ int LiSendControllerArrivalEvent(uint8_t controllerNumber, uint16_t activeGamepadMask, uint8_t type,
+                                  uint32_t supportedButtonFlags, uint16_t capabilities) {
+     PPACKET_HOLDER holder;

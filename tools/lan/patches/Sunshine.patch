@@ -1,0 +1,704 @@
+diff --git a/cmake/packaging/windows.cmake b/cmake/packaging/windows.cmake
+index 27a33d4..9f19523 100644
+--- a/cmake/packaging/windows.cmake
++++ b/cmake/packaging/windows.cmake
+@@ -1,3 +1,11 @@
++# The private build runs directly from the Ninja output tree without install.
++add_custom_target(bakugan_directx_shaders
++    COMMAND ${CMAKE_COMMAND} -E copy_directory
++            "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/assets/shaders/directx"
++            "${CMAKE_CURRENT_BINARY_DIR}/assets/shaders/directx"
++    VERBATIM)
++add_dependencies(sunshine bakugan_directx_shaders)
++
+ # windows specific packaging
+ install(TARGETS sunshine RUNTIME DESTINATION "." COMPONENT application)
+ 
+@@ -99,5 +107,4 @@ set(CPACK_COMPONENT_FIREWALL_DESCRIPTION "Scripts to enable or disable firewall
+ set(CPACK_COMPONENT_FIREWALL_GROUP "Scripts")
+ 
+ # include specific packaging
+-include(${CMAKE_MODULE_PATH}/packaging/windows_nsis.cmake)
+-include(${CMAKE_MODULE_PATH}/packaging/windows_wix.cmake)
++# Private lab build has no installer targets.
+diff --git a/src/bakugan.h b/src/bakugan.h
+new file mode 100644
+index 0000000..bf89ead
+--- /dev/null
++++ b/src/bakugan.h
+@@ -0,0 +1,20 @@
++#pragma once
++#include <windows.h>
++#include <cstdlib>
++
++namespace bakugan {
++  inline HMODULE bridge = nullptr;
++  template<typename T>
++  T resolve(const char *symbol) {
++    auto ptr = GetProcAddress(bridge, symbol);
++    if (!ptr) {
++      std::abort();
++    }
++    return reinterpret_cast<T>(ptr);
++  }
++
++  inline HWND window() {
++    auto arg = std::getenv("BK_HWND");
++    return arg ? reinterpret_cast<HWND>(std::strtoull(arg, nullptr, 10)) : nullptr;
++  }
++}
+diff --git a/src/input.cpp b/src/input.cpp
+index c24f2f1..d60b827 100644
+--- a/src/input.cpp
++++ b/src/input.cpp
+@@ -45,6 +45,8 @@ constexpr int WHEEL_DELTA = 120;  ///< Standard Windows wheel delta used to norm
+ 
+ using namespace std::literals;
+ 
++#include "bakugan.h"
++
+ namespace input {
+ 
+   constexpr auto MAX_GAMEPADS = std::min((std::size_t) platf::MAX_GAMEPADS, sizeof(std::int16_t) * 8);  ///< Maximum gamepads representable by the active gamepad mask.
+@@ -323,7 +325,7 @@ namespace input {
+     modifier_state_t alt_keys;  ///< Client Alt keys contributing to the aggregate Alt flag.
+ 
+     std::vector<gamepad_t> gamepads {MAX_GAMEPADS};  ///< Virtual gamepad slots tracked for the stream.
+-    std::unique_ptr<platf::client_input_t> client_context {platf::allocate_client_input_context(platf_input)};  ///< Client context.
++    std::unique_ptr<platf::client_input_t> client_context {};  ///< Client context.
+ 
+     safe::mail_raw_t::event_t<input::touch_port_t> touch_port_event;  ///< Touch port event.
+     platf::feedback_queue_t feedback_queue;  ///< Queue used to deliver controller feedback to the platform backend.
+@@ -457,8 +459,7 @@ namespace input {
+    * @return 0 if no shortcut applied, > 0 if shortcut applied.
+    */
+   inline int apply_shortcut(short keyCode) {
+-    constexpr auto VK_F1 = 0x70;
+-    constexpr auto VK_F13 = 0x7C;
++
+ 
+     BOOST_LOG(debug) << "Apply Shortcut: 0x"sv << util::hex((std::uint8_t) keyCode).to_string_view();
+ 
+@@ -2311,31 +2312,25 @@ namespace input {
+    * @param input_data The input message.
+    */
+   void passthrough(std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data) {
+-    NV_INPUT_HEADER header {};
+-    if (!validate_input_packet(input_data, &header)) {
+-      if (input_data.size() >= sizeof(header)) {
+-        BOOST_LOG(warning)
+-          << "Dropping malformed input packet type ["sv
+-          << util::hex(util::endian::little(header.magic)).to_string_view()
+-          << "] with declared payload size ["sv << util::endian::big(header.size)
+-          << "] and actual size ["sv << input_data.size() << ']';
+-      } else {
+-        BOOST_LOG(warning) << "Dropping malformed input packet with actual size ["sv << input_data.size() << ']';
+-      }
++    // Only the private, encrypted Bakugan extension reaches the game.
++    // Never dispatch keyboard, mouse, touch or virtual gamepad packets.
++    if (input_data.size() != 173 || std::memcmp(input_data.data(), "\x00\x00\x00\xa9" "BKI1", 8) != 0) {
+       return;
+     }
+-
+-    bool schedule_task = false;
+-    {
+-      std::lock_guard lock {input->input_queue_lock};
+-      input->input_queue.push_back(std::move(input_data));
+-      if (!input->input_task_scheduled) {
+-        input->input_task_scheduled = true;
+-        schedule_task = true;
+-      }
++    if (!input || !input->feedback_queue) {
++      BOOST_LOG(error) << "Bakugan: no active input session or feedback queue";
++      mail::man->event<bool>(mail::shutdown)->raise(true);
++      return;
+     }
+-    if (schedule_task) {
+-      schedule_input_packet_task(input);
++    using receive_fn = int (*)(const std::uint8_t *, unsigned, std::uint16_t *, std::uint16_t *);
++    static auto receive = bakugan::resolve<receive_fn>("bk_receive");
++    std::uint16_t low {}, high {};
++    auto result = receive(input_data.data() + 8, 165, &low, &high);
++    if (result > 0) {
++      auto msg = platf::gamepad_feedback_msg_t::make_rumble(0, low, high);
++      input->feedback_queue->raise(msg);
++    } else if (result < 0) {
++      mail::man->event<bool>(mail::shutdown)->raise(true);
+     }
+   }
+ 
+@@ -2407,11 +2402,8 @@ namespace input {
+    * @brief Reset the object to its initial empty state.
+    */
+   void reset(std::shared_ptr<input_t> &input) {
+-    task_pool.cancel(key_press_repeat_id);
+-    task_pool.cancel(input->mouse_left_button_timeout);
+-
+-    // Ensure input is synchronous, by using the task_pool
+-    task_pool.push(reset_input_state, input);
++    bakugan::resolve<void (*)()>("bk_detach")();
++    mail::man->event<bool>(mail::shutdown)->raise(true);
+   }
+ 
+   void terminate_gamepads() {
+@@ -2472,7 +2464,7 @@ namespace input {
+    * @brief Initialize the platform input backend.
+    */
+   [[nodiscard]] std::unique_ptr<platf::deinit_t> init() {
+-    platf_input = platf::input();
++    // Bakugan has no OS input backend.
+ 
+     return std::make_unique<deinit_t>();
+   }
+@@ -2481,10 +2473,7 @@ namespace input {
+    * @brief Probe connected gamepads and update input capability state.
+    */
+   bool probe_gamepads() {
+-    const auto &gamepads = platf::supported_gamepads(std::addressof(platf_input));
+-    return std::ranges::none_of(gamepads, [](const auto &gamepad) {
+-      return gamepad.is_enabled && gamepad.name != "auto";
+-    });
++    return false;
+   }
+ 
+   void refresh_virtual_input() {
+@@ -2529,13 +2518,6 @@ namespace input {
+       });
+     }
+ 
+-    // Workaround to ensure new frames will be captured when a client connects
+-    task_pool.pushDelayed([]() {
+-      platf::move_mouse(platf_input, 1, 1);
+-      platf::move_mouse(platf_input, -1, -1);
+-    },
+-                          100ms);
+-
+     return input;
+   }
+ 
+diff --git a/src/main.cpp b/src/main.cpp
+index 841e5c8..3541ef9 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -33,9 +33,11 @@
+ 
+ // local includes
+ #include "confighttp.h"
++#include "bakugan.h"
+ #include "display_device.h"
+ #include "entry_handler.h"
+ #include "globals.h"
++#include "input.h"
+ #include "httpcommon.h"
+ #include "logging.h"
+ #include "main.h"
+@@ -246,16 +248,80 @@ int main(int argc, char *argv[]) {
+ 
+   mail::man = std::make_shared<safe::mail_raw_t>();
+ 
++  const auto dll = _wgetenv(L"BK_DLL");
++  const auto stop = std::getenv("BK_STOP");
++  const auto verify_only = std::getenv("BK_VERIFY") != nullptr;
++  if (!dll || !stop || (!verify_only && !IsWindow(bakugan::window()))) {
++    return 2;
++  }
++  bakugan::bridge = LoadLibraryExW(dll, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
++  if (!bakugan::bridge || !bakugan::resolve<int (*)()>("bk_boot")()) {
++    return 3;
++  }
++
+   // parse config file
+   if (config::parse(argc, argv)) {
+     return 0;
+   }
+ 
++  if (config::stream.lan_encryption_mode != 2 || config::stream.wan_encryption_mode != 2 ||
++      config::video.capture != "wgc") {
++    return 4;
++  }
+   auto log_deinit_guard = logging::init(config::sunshine.min_log_level, config::sunshine.log_file);
+   if (!log_deinit_guard) {
+     BOOST_LOG(error) << "Logging failed to initialize"sv;
+   }
+ 
++  // This private host has no recovery UI. A failed shader load must stop
++  // before encoder probing, creating worker threads, or opening any ports.
++  auto platf_deinit_guard = platf::init();
++  if (!platf_deinit_guard) {
++    BOOST_LOG(fatal) << "DXGI / platform initialization failed";
++    return 20;
++  }
++
++  // Console-only integration test. No capture, renderer, virtual devices or RTSP.
++  if (verify_only) {
++    if (config::sunshine.bind_address != "127.0.0.1" || http::init()) {
++      return 5;
++    }
++    // Drive the same private input handler as the encrypted GameStream channel.
++    auto bus = std::make_shared<safe::mail_raw_t>();
++    auto queue = bus->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback);
++    auto source = input::alloc(bus, "local-test");
++    std::vector<std::uint8_t> sample(173);
++    std::memcpy(sample.data(), "\x00\x00\x00\xa9" "BKI1", 8);
++    sample[8] = 2;
++    sample[9] = 2;
++    sample[10] = 1;
++    sample[11] = 3;
++    const float one = 1.0f;
++    std::memcpy(sample.data() + 16, &one, sizeof(one));
++    sample[62] = 0x40;
++    std::memcpy(sample.data() + 65 + 14 * 4, &one, sizeof(one));
++    bool received = false;
++    for (int i = 1; i < 220; ++i) {
++      std::memcpy(sample.data() + 32, &i, sizeof(i));
++      input::passthrough(source, std::vector<std::uint8_t>(sample));
++      if (queue->peek()) {
++        auto msg = queue->pop();
++        received = msg && msg->data.rumble.lowfreq == 123 && msg->data.rumble.highfreq == 456;
++        break;
++      }
++      Sleep(10);
++    }
++    if (!received) {
++      return 6;
++    }
++    proc::refresh(config::stream.file_apps);
++    auto done = mail::man->event<bool>(mail::shutdown);
++    std::jthread service {nvhttp::start};
++    WaitForSingleObject(reinterpret_cast<HANDLE>(std::strtoull(stop, nullptr, 10)), 30000);
++    done->raise(true);
++    return 0;
++  }
++
+   // logging can begin at this point
+   // if anything is logged prior to this point, it will appear in stdout, but not in the log viewer in the UI
+   // the version should be printed to the log before anything else
+@@ -297,18 +363,7 @@ int main(int argc, char *argv[]) {
+   }
+ 
+ #ifdef _WIN32
+-  // Modify relevant NVIDIA control panel settings if the system has corresponding gpu
+-  if (nvprefs_instance.load()) {
+-    // Restore global settings to the undo file left by improper termination of sunshine.exe
+-    nvprefs_instance.restore_from_and_delete_undo_file_if_exists();
+-    // Modify application settings for sunshine.exe
+-    nvprefs_instance.modify_application_profile();
+-    // Modify global settings, undo file is produced in the process to restore after improper termination
+-    nvprefs_instance.modify_global_profile();
+-    // Unload dynamic library to survive driver re-installation
+-    nvprefs_instance.unload();
+-  }
+-
++  // Never change NVIDIA global or application profiles for a private session.
+   // Wait as long as possible to terminate Sunshine.exe during logoff/shutdown
+   SetProcessShutdownParameters(0x100, SHUTDOWN_NORETRY);
+ 
+@@ -435,14 +490,6 @@ int main(int argc, char *argv[]) {
+ 
+   proc::refresh(config::stream.file_apps);
+ 
+-  // If any of the following fail, we log an error and continue event though sunshine will not function correctly.
+-  // This allows access to the UI to fix configuration problems or view the logs.
+-
+-  auto platf_deinit_guard = platf::init();
+-  if (!platf_deinit_guard) {
+-    BOOST_LOG(error) << "Platform failed to initialize"sv;
+-  }
+-
+   // Capture the pre-request state so access granted during this launch causes
+   // one clean restart after every verifiable required permission is available.
+   const bool permission_restart_needed = !platf::required_permissions_granted(platf::get_permission_statuses());
+@@ -462,8 +509,12 @@ int main(int argc, char *argv[]) {
+     BOOST_LOG(warning) << "No gamepad input is available"sv;
+   }
+ 
++  BOOST_LOG(info) << "Bakugan: probing encoders";
+   if (video::probe_encoders()) {
+     BOOST_LOG(error) << "Video failed to find working encoder"sv;
++    task_pool.stop();
++    task_pool.join();
++    return 21;
+   }
+ 
+   if (http::init()) {
+@@ -477,15 +528,16 @@ int main(int argc, char *argv[]) {
+     return -1;
+   }
+ 
+-  std::unique_ptr<platf::deinit_t> mDNS;
+-  auto sync_mDNS = std::async(std::launch::async, [&mDNS]() {
+-    mDNS = platf::publish::start();
+-  });
+-
+-  std::unique_ptr<platf::deinit_t> upnp_unmap;
+-  auto sync_upnp = std::async(std::launch::async, [&upnp_unmap]() {
+-    upnp_unmap = upnp::start();
+-  });
++  // No discovery, UPnP or administrative listener in a private room.
++  std::jthread watchdog {[shutdown_event, stop](std::stop_token token) {
++    auto handle = reinterpret_cast<HANDLE>(std::strtoull(stop, nullptr, 10));
++    while (!token.stop_requested()) {
++      if (WaitForSingleObject(handle, 100) != WAIT_TIMEOUT) {
++        lifetime::exit_sunshine(0, true);
++        return;
++      }
++    }
++  }};
+ 
+   // FIXME: Temporary workaround: Simple-Web_server needs to be updated or replaced
+   if (shutdown_event->peek()) {
+@@ -493,7 +545,6 @@ int main(int argc, char *argv[]) {
+   }
+ 
+   std::jthread httpThread {nvhttp::start};
+-  std::jthread configThread {confighttp::start};
+   std::jthread rtspThread {rtsp_stream::start};
+ 
+ #ifdef _WIN32
+@@ -558,7 +609,6 @@ int main(int argc, char *argv[]) {
+ #endif
+ 
+   httpThread.join();
+-  configThread.join();
+   rtspThread.join();
+ 
+   task_pool.stop();
+diff --git a/src/nvhttp.cpp b/src/nvhttp.cpp
+index 6847e70..8391e6c 100644
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -1378,6 +1378,7 @@ namespace nvhttp {
+    * @param request HTTP request data from the client.
+    */
+   void launch(bool &host_audio, resp_https_t response, req_https_t request) {
++    BOOST_LOG(info) << "Bakugan: launch";
+     print_req<SunshineHTTPS>(request);
+ 
+     pt::ptree tree;
+@@ -1496,6 +1497,7 @@ namespace nvhttp {
+    * @param request HTTP request data from the client.
+    */
+   void resume(bool &host_audio, resp_https_t response, req_https_t request) {
++    BOOST_LOG(info) << "Bakugan: resume";
+     print_req<SunshineHTTPS>(request);
+ 
+     pt::ptree tree;
+@@ -1767,7 +1769,7 @@ namespace nvhttp {
+     https_server.default_resource["GET"] = not_found<SunshineHTTPS>;
+     https_server.resource["^/serverinfo$"]["GET"] = serverinfo<SunshineHTTPS>;
+     https_server.resource["^/pair$"]["GET"] = [](auto resp, auto req) {
+-      pair<SunshineHTTPS>(resp, req);
++      not_found<SunshineHTTPS>(resp, req);
+     };
+     https_server.resource["^/applist$"]["GET"] = applist;
+     https_server.resource["^/appasset$"]["GET"] = appasset;
+@@ -1786,7 +1788,7 @@ namespace nvhttp {
+     http_server.default_resource["GET"] = not_found<SimpleWeb::HTTP>;
+     http_server.resource["^/serverinfo$"]["GET"] = serverinfo<SimpleWeb::HTTP>;
+     http_server.resource["^/pair$"]["GET"] = [](auto resp, auto req) {
+-      pair<SimpleWeb::HTTP>(resp, req);
++      not_found<SimpleWeb::HTTP>(resp, req);
+     };
+ 
+     http_server.config.reuse_address = true;
+diff --git a/src/platform/windows/audio.cpp b/src/platform/windows/audio.cpp
+index d12d015..4c940e6 100644
+--- a/src/platform/windows/audio.cpp
++++ b/src/platform/windows/audio.cpp
+@@ -53,6 +53,7 @@ DEFINE_PROPERTYKEY(PKEY_DeviceInterface_FriendlyName, 0x026e516e, 0xb814, 0x414b
+   #define STEAM_DRIVER_SUBDIR L"x64"
+ #endif
+ 
++#include "../../bakugan.h"
+ namespace {
+ 
+   constexpr auto SAMPLE_RATE = 48000;
+@@ -357,12 +358,10 @@ namespace platf::audio {
+    */
+   audio_client_t make_audio_client(device_t &device, const format_t &format) {
+     audio_client_t audio_client;
+-    auto status = device->Activate(
+-      IID_IAudioClient,
+-      CLSCTX_ALL,
+-      nullptr,
+-      (void **) &audio_client
+-    );
++    DWORD pid {};
++    GetWindowThreadProcessId(bakugan::window(), &pid);
++    using activate_fn = HRESULT (*)(DWORD, IAudioClient **);
++    auto status = bakugan::resolve<activate_fn>("bk_audio")(pid, (IAudioClient **) &audio_client);
+ 
+     if (FAILED(status)) {
+       BOOST_LOG(error) << "Couldn't activate Device: [0x"sv << util::hex(status).to_string_view() << ']';
+@@ -373,25 +372,6 @@ namespace platf::audio {
+     WAVEFORMATEXTENSIBLE capture_waveformat =
+       create_waveformat(sample_format_e::f32, format.channel_count, format.capture_waveformat_channel_mask);
+ 
+-    {
+-      wave_format_t mixer_waveformat;
+-      status = audio_client->GetMixFormat(&mixer_waveformat);
+-      if (FAILED(status)) {
+-        BOOST_LOG(error) << "Couldn't get mix format for audio device: [0x"sv << util::hex(status).to_string_view() << ']';
+-        return nullptr;
+-      }
+-
+-      // Prefer the native channel layout of captured audio device when channel counts match
+-      if (mixer_waveformat->nChannels == format.channel_count && mixer_waveformat->wFormatTag == WAVE_FORMAT_EXTENSIBLE && mixer_waveformat->cbSize >= 22) {
+-        auto waveformatext_pointer = reinterpret_cast<const WAVEFORMATEXTENSIBLE *>(mixer_waveformat.get());
+-        capture_waveformat.dwChannelMask = waveformatext_pointer->dwChannelMask;
+-      }
+-
+-      BOOST_LOG(info) << "Audio mixer format is "sv << mixer_waveformat->wBitsPerSample << "-bit, "sv
+-                      << mixer_waveformat->nSamplesPerSec << " Hz, "sv
+-                      << ((mixer_waveformat->nSamplesPerSec != 48000) ? "will be resampled to 48000 by Windows"sv : "no resampling needed"sv);
+-    }
+-
+     status = audio_client->Initialize(
+       AUDCLNT_SHAREMODE_SHARED,
+       AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK |
+@@ -1639,13 +1619,7 @@ namespace platf {
+     // Initialize COM
+     auto co_init = std::make_unique<platf::audio::co_init_t>();
+ 
+-    // If Steam Streaming Speakers are currently the default audio device,
+-    // change the default to something else (if another device is available).
+-    audio::audio_control_t audio_ctrl;
+-    if (audio_ctrl.init() == 0) {
+-      audio_ctrl.reset_default_device();
+-    }
+-
++    // Process loopback never changes the system default audio device.
+     return co_init;
+   }
+ }  // namespace platf
+diff --git a/src/platform/windows/display_vram.cpp b/src/platform/windows/display_vram.cpp
+index 917c5c3..30a6e95 100644
+--- a/src/platform/windows/display_vram.cpp
++++ b/src/platform/windows/display_vram.cpp
+@@ -6,6 +6,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <cmath>
++#include <filesystem>
+ #include <span>
+ 
+ // platform includes
+@@ -436,7 +437,7 @@ namespace platf::dxgi {
+    */
+   blob_t compile_shader(LPCSTR file, LPCSTR entrypoint, LPCSTR shader_model) {
+     blob_t::pointer msg_p = nullptr;
+-    blob_t::pointer compiled_p;
++    blob_t::pointer compiled_p = nullptr;
+ 
+     DWORD flags = D3DCOMPILE_ENABLE_STRICTNESS;
+ 
+@@ -444,7 +445,14 @@ namespace platf::dxgi {
+     flags |= D3DCOMPILE_DEBUG | D3DCOMPILE_SKIP_OPTIMIZATION;
+ #endif
+ 
+-    auto wFile = utf_utils::from_utf8(file);
++    // The working directory is a per-session cache. Never search it for shader code.
++    std::array<wchar_t, 32768> module {};
++    const auto count = GetModuleFileNameW(nullptr, module.data(), static_cast<DWORD>(module.size()));
++    if (!count || count >= module.size()) {
++      BOOST_LOG(error) << "Cannot locate the private Sunshine executable";
++      return nullptr;
++    }
++    const auto wFile = std::filesystem::path(module.data()).parent_path() / utf_utils::from_utf8(file);
+     auto status = D3DCompileFromFile(wFile.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, entrypoint, shader_model, flags, 0, &compiled_p, &msg_p);
+ 
+     if (msg_p) {
+@@ -452,7 +460,7 @@ namespace platf::dxgi {
+       msg_p->Release();
+     }
+ 
+-    if (status) {
++    if (FAILED(status) || !compiled_p) {
+       BOOST_LOG(error) << "Couldn't compile ["sv << file << "] [0x"sv << util::hex(status).to_string_view() << ']';
+       return nullptr;
+     }
+@@ -599,6 +607,10 @@ namespace platf::dxgi {
+      * @return 0 when output resources are initialized; nonzero on D3D failure.
+      */
+     int init_output(ID3D11Texture2D *frame_texture, int width, int height) {
++      if (!device || !frame_texture || width <= 0 || height <= 0) {
++        BOOST_LOG(error) << "Invalid D3D11 encoder output";
++        return -1;
++      }
+       // The underlying frame pool owns the texture, so we must reference it for ourselves
+       frame_texture->AddRef();
+       output_texture.reset(frame_texture);
+@@ -607,6 +619,10 @@ namespace platf::dxgi {
+ 
+ #ifndef DOXYGEN
+   #define create_vertex_shader_helper(x, y) \
++    if (!(x)) { \
++      BOOST_LOG(error) << "Missing compiled shader " << #x; \
++      return -1; \
++    } \
+     if (FAILED(status = device->CreateVertexShader(x->GetBufferPointer(), x->GetBufferSize(), nullptr, &y))) { \
+       BOOST_LOG(error) << "Failed to create vertex shader " << #x << ": " << util::log_hex(status); \
+       return -1; \
+@@ -614,6 +630,10 @@ namespace platf::dxgi {
+ #endif
+ #ifndef DOXYGEN
+   #define create_pixel_shader_helper(x, y) \
++    if (!(x)) { \
++      BOOST_LOG(error) << "Missing compiled shader " << #x; \
++      return -1; \
++    } \
+     if (FAILED(status = device->CreatePixelShader(x->GetBufferPointer(), x->GetBufferSize(), nullptr, &y))) { \
+       BOOST_LOG(error) << "Failed to create pixel shader " << #x << ": " << util::log_hex(status); \
+       return -1; \
+@@ -1795,6 +1815,10 @@ namespace platf::dxgi {
+       return -1;
+     }
+ 
++    if (!cursor_vs_hlsl || !cursor_ps_hlsl || !cursor_ps_normalize_white_hlsl) {
++      BOOST_LOG(error) << "Missing compiled cursor shader";
++      return -1;
++    }
+     status = device->CreateVertexShader(cursor_vs_hlsl->GetBufferPointer(), cursor_vs_hlsl->GetBufferSize(), nullptr, &cursor_vs);
+     if (status) {
+       BOOST_LOG(error) << "Failed to create scene vertex shader [0x"sv << util::hex(status).to_string_view() << ']';
+diff --git a/src/platform/windows/display_wgc.cpp b/src/platform/windows/display_wgc.cpp
+index ef16b39..1987701 100644
+--- a/src/platform/windows/display_wgc.cpp
++++ b/src/platform/windows/display_wgc.cpp
+@@ -79,6 +79,7 @@ constexpr auto __mingw_uuidof<winrt::IDirect3DDxgiInterfaceAccess>() -> GUID con
+ }
+ #endif
+ 
++#include "../../bakugan.h"
+ namespace platf::dxgi {
+   wgc_capture_t::wgc_capture_t() {
+     InitializeConditionVariable(&frame_present_cv);
+@@ -127,11 +128,15 @@ namespace platf::dxgi {
+     display->output->GetDesc(&output_desc);
+ 
+     auto monitor_factory = winrt::get_activation_factory<winrt::GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
+-    if (monitor_factory == nullptr || FAILED(status = monitor_factory->CreateForMonitor(output_desc.Monitor, winrt::guid_of<winrt::IGraphicsCaptureItem>(), winrt::put_abi(item)))) {
++    if (monitor_factory == nullptr || FAILED(status = monitor_factory->CreateForWindow(bakugan::window(), winrt::guid_of<winrt::IGraphicsCaptureItem>(), winrt::put_abi(item)))) {
+       BOOST_LOG(error) << "Screen capture is not supported on this device for this release of Windows: failed to acquire display: [0x"sv << util::hex(status).to_string_view() << ']';
+       return -1;
+     }
+ 
++    // Both RAM and VRAM capture must use window dimensions, including on rotated desktops.
++    display->display_rotation = DXGI_MODE_ROTATION_IDENTITY;
++    display->width = display->width_before_rotation = item.Size().Width;
++    display->height = display->height_before_rotation = item.Size().Height;
+     if (config.dynamicRange) {
+       display->capture_format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+     } else {
+diff --git a/src/platform/windows/input.cpp b/src/platform/windows/input.cpp
+index 73f2acf..e7a71f1 100644
+--- a/src/platform/windows/input.cpp
++++ b/src/platform/windows/input.cpp
+@@ -665,6 +665,9 @@ namespace platf {
+ 
+   int alloc_gamepad(input_t &input, const gamepad_id_t &id, const gamepad_arrival_t &metadata, feedback_queue_t feedback_queue) {
+     auto raw = (input_raw_t *) input.get();
++    if (!raw) {
++      return -1;
++    }
+     const auto use_virtualhid = should_use_virtualhid_gamepads(*raw);
+ 
+     if (use_virtualhid && virtualhid::alloc_gamepad(raw->virtualhid, id, metadata, feedback_queue) == 0) {
+@@ -728,6 +731,9 @@ namespace platf {
+ 
+   int rebind_gamepad(input_t &input, const gamepad_id_t &id, feedback_queue_t feedback_queue) {
+     auto raw = (input_raw_t *) input.get();
++    if (!raw) {
++      return -1;
++    }
+ 
+     if (virtualhid::has_gamepad(raw->virtualhid, id.globalIndex)) {
+       return virtualhid::rebind_gamepad(raw->virtualhid, id, std::move(feedback_queue));
+@@ -742,6 +748,9 @@ namespace platf {
+ 
+   void free_gamepad(input_t &input, int nr) {
+     auto raw = (input_raw_t *) input.get();
++    if (!raw) {
++      return;
++    }
+ 
+     if (virtualhid::has_gamepad(raw->virtualhid, nr)) {
+       virtualhid::free_gamepad(raw->virtualhid, nr);
+@@ -1006,6 +1015,9 @@ namespace platf {
+    */
+   void gamepad_update(input_t &input, int nr, const gamepad_state_t &gamepad_state) {
+     auto raw = (input_raw_t *) input.get();
++    if (!raw) {
++      return;
++    }
+     if (virtualhid::has_gamepad(raw->virtualhid, nr)) {
+       virtualhid::gamepad_update(raw->virtualhid, nr, gamepad_state);
+       return;
+@@ -1184,6 +1196,9 @@ namespace platf {
+    */
+   void gamepad_touch(input_t &input, const gamepad_touch_t &touch) {
+     auto raw = (input_raw_t *) input.get();
++    if (!raw) {
++      return;
++    }
+     if (virtualhid::has_gamepad(raw->virtualhid, touch.id.globalIndex)) {
+       virtualhid::gamepad_touch(raw->virtualhid, touch);
+       return;
+@@ -1218,6 +1233,9 @@ namespace platf {
+    */
+   void gamepad_motion(input_t &input, const gamepad_motion_t &motion) {
+     auto raw = (input_raw_t *) input.get();
++    if (!raw) {
++      return;
++    }
+     if (virtualhid::has_gamepad(raw->virtualhid, motion.id.globalIndex)) {
+       virtualhid::gamepad_motion(raw->virtualhid, motion);
+       return;
+@@ -1251,6 +1269,9 @@ namespace platf {
+    */
+   void gamepad_battery(input_t &input, const gamepad_battery_t &battery) {
+     auto raw = (input_raw_t *) input.get();
++    if (!raw) {
++      return;
++    }
+     if (virtualhid::has_gamepad(raw->virtualhid, battery.id.globalIndex)) {
+       virtualhid::gamepad_battery(raw->virtualhid, battery);
+       return;
+diff --git a/src/platform/windows/misc.cpp b/src/platform/windows/misc.cpp
+index 5d387ef..da94c59 100644
+--- a/src/platform/windows/misc.cpp
++++ b/src/platform/windows/misc.cpp
+@@ -166,9 +166,11 @@ namespace platf {
+   decltype(WlanSetInterface) *fn_WlanSetInterface = nullptr;  ///< Fn wlan set interface.
+ 
+   std::filesystem::path appdata() {
+-    std::array<WCHAR, MAX_PATH> sunshine_path;
+-    GetModuleFileNameW(nullptr, sunshine_path.data(), sunshine_path.size());
+-    return std::filesystem::path {sunshine_path.data()}.remove_filename() / L"config"sv;
++    const auto root = _wgetenv(L"BK_PRIVATE");
++    if (!root) {
++      std::abort();
++    }
++    return std::filesystem::path(root);
+   }
+ 
+   /**
+diff --git a/src/stream.cpp b/src/stream.cpp
+index 0065d5f..069d130 100644
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -2414,7 +2414,14 @@ namespace stream {
+      * @brief Start the audio, video, and control workers for a streaming session.
+      */
+     int start(session_t &session, const std::string &addr_string) {
++      if (!session.mail) {
++        return -1;
++      }
+       session.input = input::alloc(session.mail, session.input_session_id);
++      if (!session.input) {
++        BOOST_LOG(error) << "Bakugan: session input allocation failed";
++        return -1;
++      }
+ 
+       session.broadcast_ref = broadcast.ref();
+       if (!session.broadcast_ref) {

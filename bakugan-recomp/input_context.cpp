@@ -460,6 +460,43 @@ std::optional<std::array<ButtonPromptStyle, 2>> ButtonPromptTurn::duel_styles(
     return std::array{left.value_or(human_style), right.value_or(human_style)};
 }
 
+PortPromptStyles resolve_port_prompt_styles(PortPromptStyles detected,
+                                            std::optional<ButtonPromptStyle> player_one_override,
+                                            const PortPromptStyles &remote,
+                                            const PortPromptStyles &overrides) {
+    // Only an attached guest can override its own physical family. J1 owns global UI.
+    for (int p = 1; p < kMaxPlayerPorts; ++p) {
+        if (remote[p]) detected[p] = overrides[p].value_or(*remote[p]);
+    }
+    if (player_one_override) detected[0] = player_one_override;
+    return detected;
+}
+
+PortAssignment RoomSeats::assign(std::span<const uint32_t> ids, bool keyboard_host, unsigned reserved) {
+    PortAssignment result;
+    if (keyboard_host) result.keyboard_port = 0;
+    for (int p = 0; p < kMaxPlayerPorts; ++p) {
+        if (p == result.keyboard_port || (reserved & (1u << p))) {
+            ++result.count;
+            continue;
+        }
+        for (size_t i = 0; i < ids.size(); ++i) {
+            if (!ids[i]) continue;
+            if (!owners[p]) {
+                if (std::find(owners.begin(), owners.end(), ids[i]) != owners.end()) continue;
+                owners[p] = ids[i];
+            }
+            if (owners[p] == ids[i]) {
+                result.gamepad_index[p] = static_cast<int>(i);
+                ++result.gamepad_count;
+                ++result.count;
+                break;
+            }
+        }
+    }
+    return result;
+}
+
 PortAssignment assign_player_ports(InputMode mode, int physical_gamepads, bool pc_controls,
                                    bool mouse_script_active) {
     PortAssignment out;

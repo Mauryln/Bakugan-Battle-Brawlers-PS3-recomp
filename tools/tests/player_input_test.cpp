@@ -9,6 +9,7 @@
 #include "portrait_patch.h"
 #include "gamepad_devices.h"
 #include "input_model.h"
+#include "input_profile_client.h"
 #include "input_context.h"
 #include <filesystem>
 #include <fstream>
@@ -28,6 +29,65 @@ static int failures = 0;
     } while (0)
 int main() {
     using namespace player;
+    {
+        namespace fs = std::filesystem;
+        const auto dir = fs::temp_directory_path() / ("bakugan-profiles-" + std::to_string(GetCurrentProcessId()));
+        CHECK(fs::create_directories(dir / "guest"));
+        const auto host = dir / "player.ini", guest = dir / "guest" / "player.ini";
+        // Old/missing keymap version would trigger a write through the offline loader.
+        std::ofstream(host) << "[Input]\nGyroSensitivity=0.8\nDeadzone=0.35\n";
+        std::ofstream(guest) << "[Input]\nGyroSensitivity=1.8\nGyroInvertX=1\nToggleSteerRolling=1\n"
+                              "Deadzone=0.05\nbutton_prompts=xbox\n[Gamepad.Nintendo]\n14=button:2\n15=button:0\n";
+        auto bytes = [](const auto &file) {
+            std::ifstream in(file, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(in), {});
+        };
+        const auto h = bytes(host), g = bytes(guest);
+        CHECK(!h.empty() && !g.empty() && separate_guest_config(guest, host));
+        CHECK(!separate_guest_config(host, host));
+        const auto saved = [](const wchar_t *name) {
+            const auto p = _wgetenv(name);
+            return std::wstring(p ? p : L"");
+        };
+        auto prev_guest = saved(L"BAKUGAN_GUEST_DATA"), prev_host = saved(L"PS3_PLAYER_CONFIG");
+        _wputenv_s(L"PS3_PLAYER_CONFIG", host.c_str());
+        _wputenv_s(L"BAKUGAN_GUEST_DATA", guest.parent_path().c_str());
+        Config a, b;
+        CHECK(load(a, host, nullptr, false) && load_guest_config(b));
+        _wputenv_s(L"BAKUGAN_GUEST_DATA", prev_guest.c_str());
+        _wputenv_s(L"PS3_PLAYER_CONFIG", prev_host.c_str());
+        CHECK(a.deadzone == .35f && b.deadzone == .05f);
+        CHECK(gamepad_bindings(b, GamepadProfile::Nintendo)[CROSS].code == 2);
+        CHECK(a.gyro_sensitivity == .8f && b.gyro_sensitivity == 1.8f);
+        InputProfile left, right;
+        left.settings = input_settings(a);
+        right.settings = input_settings(b);
+        using Style = ButtonPromptStyle;
+        const auto styles = resolve_port_prompt_styles({Style::PlayStation}, std::nullopt,
+            {std::nullopt, Style::Nintendo, Style::Nintendo}, {Style::Xbox, right.settings.prompts});
+        CHECK(styles[0] == Style::PlayStation && styles[1] == Style::Xbox && styles[2] == Style::Nintendo);
+        ProfilePad ps, sw;
+        left.motion = right.motion = MotionSample{1, true, {2.f, 9.f, 0.f}, {0.f, .7f, 0.f}};
+        left.actions.values[R2] = right.actions.values[R2] = 1.f;
+        for (int i = 0; i < 60; ++i) {
+            ps.evaluate(left, 10, 1, .008f, 100 + 8*i, false, true);
+            sw.evaluate(right, 20, 1, .008f, 100 + 8*i, false, true);
+        }
+        CHECK(ps.sixaxis.gyro[1] * sw.sixaxis.gyro[1] < 0);
+        CHECK(std::abs(ps.sixaxis.gyro[1]) < std::abs(sw.sixaxis.gyro[1]));
+        left.actions.values[R2] = right.actions.values[R2] = 0.f;
+        CHECK(ps.evaluate(left, 10, 1, .008f, 600, false, true).r2 == 0);
+        CHECK(sw.evaluate(right, 20, 1, .008f, 600, false, true).r2 == 255);
+        CHECK(sw.evaluate(right, 20, 2, .008f, 610, false, true).r2 == 0);
+        right.actions.values[MOTION_THROW] = 1.f;
+        sw.evaluate(right, 20, 2, .008f, 620, false, false);
+        CHECK(sw.pulse.held && !ps.pulse.held);
+        CHECK(bytes(host) == h && bytes(guest) == g);
+        fs::remove(host);
+        fs::remove(guest);
+        fs::remove(dir / "guest");
+        fs::remove(dir);
+    }
     auto c = defaults();
     CHECK(c.frame_gen == L"off");
     CHECK(c.motion == MotionMode::Auto);
@@ -163,7 +223,16 @@ int main() {
     CHECK(WritePrivateProfileStringW(L"Graphics", L"anisotropic", L"off", alias_path.c_str()));
     Config alias_cfg;
     CHECK(load(alias_cfg, alias_path.wstring(), &error));
-    CHECK(alias_cfg.aa_mode == L"off" && alias_cfg.aniso == 1);
+    CHECK(alias_cfg.aa_mode == L"off" && alias_cfg.aniso == 1 && !alias_cfg.skip_intro && alias_cfg.game_path.empty());
+    CHECK(WritePrivateProfileStringW(L"Player", L"SkipIntro", L"1", alias_path.c_str()));
+    CHECK(WritePrivateProfileStringW(L"Game", L"Path", L"C:\\Games\\PS3_GAME\\USRDIR\\EBOOT.elf", alias_path.c_str()));
+    CHECK(load(alias_cfg, alias_path.wstring(), &error));
+    CHECK(alias_cfg.skip_intro && alias_cfg.game_path == L"C:\\Games\\PS3_GAME\\USRDIR\\EBOOT.elf");
+    apply_environment(alias_cfg, alias_path.wstring());
+    {
+        wchar_t skip_env[16]{};
+        CHECK(GetEnvironmentVariableW(L"PS3_SKIP_INTRO", skip_env, 16) && std::wstring(skip_env) == L"1");
+    }
     std::filesystem::remove(alias_path);
     CHECK(WritePrivateProfileStringW(L"Player", L"Version", L"999", path.c_str()));
     CHECK(!load(loaded, path.wstring(), &error));
@@ -185,10 +254,34 @@ int main() {
     CHECK(GetEnvironmentVariableW(L"PS3_ANISO", env, 128) && std::wstring(env) == L"4");
     CHECK(GetEnvironmentVariableW(L"PS3_FRAME_GEN", env, 128) && std::wstring(env) == L"fsr3");
     CHECK(GetEnvironmentVariableW(L"PS3_FPS_CAP", env, 128) && std::wstring(env) == L"30");
+    CHECK(bakugan::preyas_roulette_initial_idx(1u) == 0u);
+    CHECK(bakugan::preyas_roulette_initial_idx(2u) == 1u);
+    CHECK(bakugan::preyas_roulette_initial_idx(4u) == 2u);
+    CHECK(bakugan::preyas_roulette_initial_idx(0u) == 3u);
+    CHECK(bakugan::preyas_roulette_initial_idx(5u) == 4u);
+    CHECK(bakugan::preyas_roulette_initial_idx(3u) == 5u);
+    CHECK(bakugan::preyas_roulette_initial_idx(99u) == 0u);
+    CHECK(bakugan::preyas_roulette_step(0u, -1, 0) == 2u);
+    CHECK(bakugan::preyas_roulette_step(2u, 1, 0) == 0u);
+    CHECK(bakugan::preyas_roulette_step(0u, 0, 1) == 3u);
+    CHECK(bakugan::preyas_roulette_step(3u, 0, -1) == 0u);
+    CHECK(bakugan::preyas_roulette_step(5u, 1, 1) == 0u);
     c.frame_gen = L"invalid";
     apply_environment(c, path.wstring());
     CHECK(!GetEnvironmentVariableW(L"PS3_FRAME_GEN", env, 128));
     CHECK(GetEnvironmentVariableW(L"PS3_FPS_CAP", env, 128) && std::wstring(env) == L"30");
+    CHECK(bakugan::preyas_roulette_initial_idx(1u) == 0u);
+    CHECK(bakugan::preyas_roulette_initial_idx(2u) == 1u);
+    CHECK(bakugan::preyas_roulette_initial_idx(4u) == 2u);
+    CHECK(bakugan::preyas_roulette_initial_idx(0u) == 3u);
+    CHECK(bakugan::preyas_roulette_initial_idx(5u) == 4u);
+    CHECK(bakugan::preyas_roulette_initial_idx(3u) == 5u);
+    CHECK(bakugan::preyas_roulette_initial_idx(99u) == 0u);
+    CHECK(bakugan::preyas_roulette_step(0u, -1, 0) == 2u);
+    CHECK(bakugan::preyas_roulette_step(2u, 1, 0) == 0u);
+    CHECK(bakugan::preyas_roulette_step(0u, 0, 1) == 3u);
+    CHECK(bakugan::preyas_roulette_step(3u, 0, -1) == 0u);
+    CHECK(bakugan::preyas_roulette_step(5u, 1, 1) == 0u);
     c.frame_gen = L"fsr3";
     SetEnvironmentVariableW(L"PS3_DEBUG", L"1");
     SetEnvironmentVariableW(L"PAD_REPLAY", L"test.padrec");
@@ -1719,6 +1812,25 @@ int main() {
         CHECK(single_human && (*single_human)[0] == Style::KeyboardMouse &&
               (*single_human)[1] == Style::KeyboardMouse);
 
+        RoomSeats room;
+        const unsigned j2 = 1u << 1;
+        auto seats = room.assign({}, true, j2);
+        CHECK(seats.keyboard_port == 0 && seats.count == 2);
+        seats = room.assign(std::array<uint32_t, 1>{42}, true, j2);
+        CHECK(seats.keyboard_port == 0 && seats.gamepad_index[1] == -1 && seats.gamepad_index[2] == 0);
+        seats = room.assign(std::array<uint32_t, 2>{7, 42}, true, j2);
+        CHECK(seats.keyboard_port == 0 && seats.gamepad_index[2] == 1 && seats.gamepad_index[3] == 0);
+        seats = room.assign(std::array<uint32_t, 1>{7}, true, j2);
+        CHECK(seats.gamepad_index[2] == -1 && seats.gamepad_index[3] == 0);
+        const auto online_styles = resolve_port_prompt_styles({Style::PlayStation}, std::nullopt,
+                                                               {Style::Xbox, Style::Nintendo, Style::Xbox});
+        CHECK(online_styles[0] == Style::PlayStation);
+        turn.update_battle_port(2, 57);
+        CHECK(turn.detected_style(57, online_styles, false) == Style::Xbox);
+        turn.update_duel_ports(1, 2, 58);
+        const auto online_duel = turn.duel_styles(58, online_styles, false);
+        CHECK(online_duel && (*online_duel)[0] == Style::Nintendo && (*online_duel)[1] == Style::Xbox);
+
         const PortPromptStyles detected{Style::Xbox, Style::Nintendo, Style::PlayStation, Style::Nintendo};
         CHECK(resolve_port_prompt_styles(detected, std::nullopt) == detected);
         for (const auto manual : {Style::Xbox, Style::PlayStation, Style::Nintendo}) {
@@ -2083,6 +2195,13 @@ int main() {
             bakugan::detail::write_be32(vm.data() + bakugan::kNagaModelRowVa + i * 4u, kNagaModels[i]);
         vm[bakugan::kNagaAudioPasVa] = 0x15u;
         vm[bakugan::kNagaAudioPasVa + 1u] = 0x73u;
+        static constexpr std::array<uint8_t, 46> kVanillaNagaCameraPen = {
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xE7, 0x00, 0x03, 0xFF, 0xE8,
+            0xFF, 0xE5, 0xFF, 0xEA, 0x00, 0x04, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+            0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00};
+        std::memcpy(vm.data() + bakugan::kNagaCameraPenRowVa, kVanillaNagaCameraPen.data(),
+                    kVanillaNagaCameraPen.size());
         static constexpr std::array<uint8_t, 20> kWariusDup = {
             0x00, 0x00, 0x00, 0x3C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x00, 0xFA, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11};
@@ -2681,6 +2800,41 @@ int main() {
                 CHECK(r_down.sensors[2] > 512);
             }
         }
+    }
+
+    {
+        // Dynamic catalog mod toggles and seen IDs round-trip.
+        Config mc = defaults();
+        CHECK(mc.white_naga && mc.extra_players && mc.seen_mod_ids.empty());
+        const auto tmp = std::filesystem::temp_directory_path() / ("bakugan-mods-cfg-" + std::to_string(GetCurrentProcessId()) + ".ini");
+        mc.white_naga = false;
+        mc.extra_players = false;
+        mc.seen_mod_ids = L"anime_cards,hd_bonus";
+        CHECK(save(mc, tmp.wstring()));
+        Config loaded;
+        CHECK(load(loaded, tmp.wstring(), nullptr, false));
+        CHECK(!loaded.white_naga && !loaded.extra_players && loaded.seen_mod_ids == L"anime_cards,hd_bonus");
+        // Run this fixture beside the unpacked release to exercise both offline packs.
+        const auto profile = tmp.parent_path() / tmp.stem();
+        const auto ini = (profile / "player.ini").wstring();
+        if (!pal_pack(profile.wstring(), true).empty() || !pal_pack(profile.wstring(), false).empty()) {
+            for (unsigned mask = 0; mask < 4; ++mask) {
+                loaded.white_naga = (mask & 1) != 0;
+                loaded.extra_players = (mask & 2) != 0;
+                apply_environment(loaded, ini, true);
+                wchar_t flag[2]{};
+                CHECK(GetEnvironmentVariableW(L"PS3_MOD_NAGA", flag, 2) == 1);
+                CHECK(flag[0] == (loaded.white_naga ? L'1' : L'0'));
+                CHECK((GetEnvironmentVariableW(L"PS3_MOD_NAGA_DIR", nullptr, 0) > 0) == loaded.white_naga);
+                CHECK((GetEnvironmentVariableW(L"PS3_EXTRA_PLAYERS", nullptr, 0) > 0) == loaded.extra_players);
+            }
+            apply_environment(loaded, ini, false);
+            CHECK(!GetEnvironmentVariableW(L"PS3_MOD_NAGA_DIR", nullptr, 0));
+            CHECK(!GetEnvironmentVariableW(L"PS3_EXTRA_PLAYERS", nullptr, 0));
+            std::puts("Bundled mods: four PAL combinations and NTSC-U exclusion checked");
+        }
+        std::error_code ec;
+        std::filesystem::remove(tmp, ec);
     }
 
     std::printf("Player config / input model: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);

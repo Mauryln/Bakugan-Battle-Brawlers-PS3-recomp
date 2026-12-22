@@ -27,6 +27,12 @@
 #include <gdiplus.h>
 #include <wrl/client.h>
 #include "savedata_gdi_cache.h"
+#ifdef BAKUGAN_LAN_BUILD
+#include "bakugan_ui_assets.h"
+#include "online_mod.h"
+#include "online_overlay.h"
+extern "C" unsigned cellGcm_flip_request_count();
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -42,7 +48,11 @@
 #include <string_view>
 
 #include "cellSaveData.h"
+#include "challenge_mode.h"
 #include "rsx_d3d12_backend.h"
+#ifdef BAKUGAN_LAN_BUILD
+#include "extra_players_ui.inc"
+#endif
 
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "d3dcompiler.lib")
@@ -67,6 +77,7 @@ constexpr int   kHitNone       = -3;
 
 constexpr UINT PICKER_SRV = 0;
 constexpr UINT DIAGNOSTICS_SRV = 1;
+constexpr UINT ONLINE_SRV = 2;
 constexpr UINT HUD_WIDTH = 352;
 constexpr UINT HUD_HEIGHT = 116;
 std::atomic<bool> exit_overlay_ready{false};
@@ -89,6 +100,7 @@ struct SlotLocale {
 struct SlotSummary {
     std::wstring name, play_time, label, date;
     const SlotLocale* locale = nullptr;
+    bakugan::ChallengeMode mode = bakugan::ChallengeMode::Normal;
 };
 
 struct OverlayState {
@@ -100,6 +112,7 @@ struct OverlayState {
     int is_save;
     int count;
     int sel;
+    int chosen_sel = -1;
     int hovered_button = kHitNone;
     int dirty;              /* canvas must be redrawn */
     int previews_dirty;     /* reload slot art and metadata for this session */
@@ -117,7 +130,7 @@ struct OverlayState {
     ID3D12PipelineState* pso;
     ID3D12DescriptorHeap* srv_heap;
     ID3D12DescriptorHeap* rtv_heap;
-    OverlayCanvas picker, diagnostics;
+    OverlayCanvas picker, diagnostics, online;
     ULONGLONG next_hud_update;
 
     /* GDI+ */
@@ -126,6 +139,10 @@ struct OverlayState {
     Image* disc_icon;
     Image* icons[kMaxSlots];
     bakugan::SavedataGdiCache gdi_cache;
+#ifdef BAKUGAN_LAN_BUILD
+    bakugan::ui::GdiAtlasSet online_atlases;
+#endif
+    std::string vfs_root_utf8;
 
     rsx_d3d12_output_rect picker_bounds;
     UINT output_width, output_height;
@@ -222,6 +239,7 @@ SlotSummary summarize_slot(const CellSaveDataSlotInfo& slot, int index)
     if (number.size() < 2) number.insert(0, 1, L'0');
     summary.label = L"Save Slot " + number;
     summary.date = format_date(slot.mtime);
+    summary.mode = bakugan::read_slot_challenge_mode(utf8(slot.path));
 
     const std::wstring detail = utf8(slot.detail);
     std::wstring_view rest(detail);
@@ -250,6 +268,32 @@ SlotSummary summarize_slot(const CellSaveDataSlotInfo& slot, int index)
 }
 
 Color rgba(int a, int r, int gr, int b) { return Color(a, r, gr, b); }
+
+struct ModeBadgeStyle {
+    const wchar_t* badge;
+    const wchar_t* name;
+    float width_px;
+    Color fill, edge, text;
+};
+
+ModeBadgeStyle mode_badge_style(bakugan::ChallengeMode mode)
+{
+    switch (mode) {
+    case bakugan::ChallengeMode::Hard:
+        return {L"HARD", L"Hard", 62.0f,
+                rgba(255, 92, 46, 20), rgba(220, 232, 146, 56), rgba(255, 255, 214, 148)};
+    case bakugan::ChallengeMode::Nuzlocke:
+        return {L"NUZLOCKE", L"Nuzlocke", 94.0f,
+                rgba(255, 96, 24, 34), rgba(230, 224, 78, 92), rgba(255, 255, 206, 210)};
+    case bakugan::ChallengeMode::Randomlock:
+        return {L"RANDOMLOCK", L"Randomlock", 114.0f,
+                rgba(255, 72, 32, 98), rgba(225, 186, 114, 240), rgba(255, 236, 208, 255)};
+    case bakugan::ChallengeMode::Normal:
+    default:
+        return {L"NORMAL", L"Normal", 76.0f,
+                rgba(255, 38, 43, 56), rgba(160, 120, 134, 158), rgba(255, 206, 214, 226)};
+    }
+}
 
 struct Layout {
     float scale;
@@ -417,19 +461,33 @@ void draw_slot_preview(Graphics& gr, const Layout& l, const CellSaveDataSlotInfo
     draw_heading(gr, summary.name.empty() ? summary.label : summary.name,
                  RectF(left, panel.Y + 220 * s, width, 48 * s), 30 * s);
 
-    const auto field = [&](const wchar_t* name, const std::wstring& text, float row) {
+    const auto active_mode = bakugan::challenge_active_mode();
+    const auto active_style = mode_badge_style(active_mode);
+    const auto mode_style = mode_badge_style(summary.mode);
+
+    const auto field = [&](const wchar_t* name, const std::wstring& text, float row, Color col) {
         const float y = panel.Y + row * s;
-        draw_text(gr, name, RectF(left, y, 100 * s, 24 * s), 16 * s, false, muted);
-        draw_text(gr, text, RectF(left + 110 * s, y, width - 110 * s, 24 * s), 17 * s, true, value);
+        draw_text(gr, name, RectF(left, y, 100 * s, 22 * s), 15 * s, false, muted);
+        draw_text(gr, text, RectF(left + 110 * s, y, width - 110 * s, 22 * s), 16 * s, true, col);
     };
-    field(L"Play Time", summary.play_time.empty() ? L"\u2014" : summary.play_time, 276);
-    if (summary.locale) field(L"Language", summary.locale->name, 305);
+    field(L"Play Time", summary.play_time.empty() ? L"\u2014" : summary.play_time, 266, value);
+    if (summary.locale) field(L"Language", summary.locale->name, 288, value);
+    field(L"Mode", mode_style.name, 310,
+          summary.mode == bakugan::ChallengeMode::Normal ? value : mode_style.text);
 
     Pen divider(rgba(155, 101, 86, 76), s);
-    gr.DrawLine(&divider, left, panel.Y + 347 * s, left + width, panel.Y + 347 * s);
-    draw_text(gr, utf8(slot.dirName), RectF(left, panel.Y + 357 * s, width, 21 * s), 14 * s, false, muted);
+    gr.DrawLine(&divider, left, panel.Y + 336 * s, left + width, panel.Y + 336 * s);
+    draw_text(gr, utf8(slot.dirName), RectF(left, panel.Y + 343 * s, width, 19 * s), 13 * s, false, muted);
     draw_text(gr, summary.date + L"  \u00B7  " + format_size(slot.sizeKB),
-              RectF(left, panel.Y + 379 * s, width, 21 * s), 14 * s, false, muted);
+              RectF(left, panel.Y + 361 * s, width, 19 * s), 13 * s, false, muted);
+    if (summary.mode != active_mode) {
+        const std::wstring notice =
+            (g.is_save ? L"Mode differs \u2014 saves to new slot ("
+                       : L"Mode differs \u2014 copies to new slot (") +
+            std::wstring(active_style.name) + L")";
+        draw_text(gr, notice, RectF(left, panel.Y + 381 * s, width, 28 * s),
+                  13 * s, true, rgba(255, 255, 206, 122), StringAlignmentNear, true);
+    }
 }
 
 void render_picker(OverlayCanvas& canvas)
@@ -467,6 +525,15 @@ void render_picker(OverlayCanvas& canvas)
               RectF(l.lx, l.py + 21 * s, 650 * s, 55 * s), 38 * s, true, title);
     draw_text(gr, L"Bakugan: Battle Brawlers",
               RectF(l.lx, l.py + 71 * s, 630 * s, 28 * s), 19 * s, false, muted);
+    StringFormat badge_format(g.gdi_cache.get_format(StringAlignmentCenter, false));
+    badge_format.SetLineAlignment(StringAlignmentCenter);
+
+    const auto active_style = mode_badge_style(bakugan::challenge_active_mode());
+    const std::wstring active_label = std::wstring(L"MODE: ") + active_style.badge;
+    draw_capsule(gr, RectF(l.preview_x, l.py + 46 * s, 210 * s, 28 * s),
+                 active_label.c_str(), active_style.fill, active_style.edge,
+                 active_style.text, 14 * s, 1.2f * s, badge_format);
+
     wchar_t counter[24]{};
     swprintf(counter, std::size(counter), L"%02d / %02d", g.count ? selected_slot + 1 : 0, g.count);
     StringFormat right(g.gdi_cache.get_format(StringAlignmentNear, false));
@@ -483,8 +550,6 @@ void render_picker(OverlayCanvas& canvas)
                   RectF(l.lx, l.ly + 120 * s, l.lw, 60 * s), 26 * s, true, title);
     }
 
-    StringFormat badge_format(g.gdi_cache.get_format(StringAlignmentCenter, false));
-    badge_format.SetLineAlignment(StringAlignmentCenter);
     for (int row = 0; row < kRowsVisible && l.start + row < g.count; ++row) {
         const int idx = l.start + row;
         const SlotSummary& summary = g.summaries[idx];
@@ -500,15 +565,21 @@ void render_picker(OverlayCanvas& canvas)
         }
 
         const bool has_locale = summary.locale != nullptr;
+        const auto mstyle = mode_badge_style(summary.mode);
         const float left = box.X + 19 * s;
         draw_text(gr, summary.name.empty() ? summary.label : summary.name,
-                  RectF(left, box.Y + 13 * s, box.Width - (has_locale ? 100 : 38) * s, 35 * s),
+                  RectF(left, box.Y + 13 * s,
+                        box.Width - (mstyle.width_px + (has_locale ? 114.0f : 48.0f)) * s, 35 * s),
                   25 * s, true, title);
         std::wstring meta;
         if (!summary.name.empty()) meta = summary.label + L"  \u00B7  ";
         if (!summary.play_time.empty()) meta += summary.play_time + L"  \u00B7  ";
         meta += summary.date;
         draw_text(gr, meta, RectF(left, box.Y + 52 * s, box.Width - 38 * s, 24 * s), 16 * s, false, muted);
+        const float mode_right = has_locale ? (box.GetRight() - 69 * s) : (box.GetRight() - 19 * s);
+        draw_capsule(gr, RectF(mode_right - mstyle.width_px * s, box.Y + 15 * s,
+                               mstyle.width_px * s, 25 * s),
+                     mstyle.badge, mstyle.fill, mstyle.edge, mstyle.text, 12.5f * s, s, badge_format);
         if (has_locale) {
             draw_capsule(gr, RectF(box.GetRight() - 61 * s, box.Y + 15 * s, 42 * s, 25 * s),
                          summary.locale->code, rgba(255, 43, 39, 45), rgba(145, 158, 131, 89),
@@ -729,7 +800,7 @@ bool build_resources(void* device_ptr)
     }
 
     D3D12_DESCRIPTOR_HEAP_DESC heap{};
-    heap.NumDescriptors = 2;
+    heap.NumDescriptors = 3;
     heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&g.srv_heap)))) {
@@ -832,8 +903,18 @@ int overlay_initialize(void*, void* device, void*, u32, u32, u32, u32)
     if (!build_resources(device)) return -1;
 
     GdiplusStartupInput input;
-    if (GdiplusStartup(&g.gdiplus_token, &input, nullptr) == Ok)
+    if (GdiplusStartup(&g.gdiplus_token, &input, nullptr) == Ok) {
         g.gdiplus_ready = 1;
+#ifdef BAKUGAN_LAN_BUILD
+        const char* vfs_env = getenv("PS3_VFS_ROOT");
+        const char* root_c = !g.vfs_root_utf8.empty() ? g.vfs_root_utf8.c_str() : vfs_env;
+        if (bakugan::online_mod::is_active() && root_c && *root_c) {
+            const auto raw = bakugan::ui::load_disc_ui_atlases(root_c);
+            g.online_atlases = bakugan::ui::build_gdi_atlases(raw);
+            printf("[online-ui] disc UI atlases %s\n", g.online_atlases.loaded ? "loaded from D00" : "using fallback");
+        }
+#endif
+    }
 
     const char* vfs = getenv("PS3_VFS_ROOT");
     std::wstring base = g.vfs_root;
@@ -876,6 +957,7 @@ void accept_choice(void)
     EnterCriticalSection(&g.lock);
     const int sel = __atomic_load_n(&g.sel, __ATOMIC_RELAXED);
     if (g.result == 0 && sel >= 0 && sel < g.count) {
+        g.chosen_sel = sel;
         snprintf(g.out_dir, sizeof g.out_dir, "%s", g.slots[sel].dirName);
         g.result = 1;
         SetEvent(g.done);
@@ -981,6 +1063,15 @@ int overlay_input(void*, unsigned msg, unsigned long long wp, long long lp)
                         (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) ||
                         msg == WM_INPUT))
             return 1;
+#ifdef BAKUGAN_LAN_BUILD
+        if (bakugan::extras::input(msg, wp, lp, g.picker_bounds)) return 1;
+        if (bakugan::online_mod::is_active() &&
+            bakugan::online_ui::overlay_handle_window_msg(
+                msg, wp, lp, int(g.picker_bounds.x), int(g.picker_bounds.y),
+                int(g.picker_bounds.width), int(g.picker_bounds.height))) {
+            return 1;
+        }
+#endif
         return 0;
     }
 
@@ -1143,12 +1234,19 @@ int overlay_record(void*, void* command_list, void* target, u32, const rsx_d3d12
     }
     was_active = active;
     if (!frame->diagnostics) g.next_hud_update = 0;
-    if ((!active && exit == player::ExitDialog::Closed && !frame->diagnostics) || !g.gdiplus_ready) {
+#ifdef BAKUGAN_LAN_BUILD
+    const bool online_want = !active && exit == player::ExitDialog::Closed &&
+                             bakugan::online_mod::is_active();
+#else
+    const bool online_want = false;
+#endif
+    if ((!active && exit == player::ExitDialog::Closed && !frame->diagnostics && !online_want) || !g.gdiplus_ready) {
         last_exit = player::ExitDialog::Closed;
         return 0;
     }
     const auto& content = frame->content;
     if (!content.width || !content.height) return 0;
+    g.picker_bounds = content;
 
     auto* list = static_cast<ID3D12GraphicsCommandList*>(command_list);
     auto* res = static_cast<ID3D12Resource*>(target);
@@ -1192,6 +1290,19 @@ int overlay_record(void*, void* command_list, void* target, u32, const rsx_d3d12
     if (exit == player::ExitDialog::Closed)
         last_exit = exit;
 
+#ifdef BAKUGAN_LAN_BUILD
+    if (online_want && create_canvas_upload(g.online, content.width, content.height, ONLINE_SRV)) {
+        Graphics ogr(g.online.bitmap.get());
+        ogr.Clear(Color(0, 0, 0, 0));
+        bakugan::online_ui::overlay_tick_and_render(
+            ogr, int(content.width), int(content.height), g.online_atlases,
+            cellGcm_flip_request_count(), true);
+        if (bakugan::online_ui::overlay_is_visible() && upload_canvas(g.online)) {
+            draw_canvas(list, g.online, ONLINE_SRV, content, rtv);
+        }
+    }
+#endif
+
     if (frame->diagnostics && create_canvas_upload(g.diagnostics, HUD_WIDTH, HUD_HEIGHT, DIAGNOSTICS_SRV)) {
         const ULONGLONG now = GetTickCount64();
         if (now >= g.next_hud_update) {
@@ -1210,6 +1321,10 @@ int overlay_record(void*, void* command_list, void* target, u32, const rsx_d3d12
 
 void overlay_shutdown(void*)
 {
+#ifdef BAKUGAN_LAN_BUILD
+    bakugan::online_ui::overlay_shutdown();
+    g.online_atlases = {};
+#endif
     exit_overlay_ready.store(false, std::memory_order_relaxed);
     g.ready = 0;
     if (g.done) SetEvent(g.done);
@@ -1220,6 +1335,7 @@ void overlay_shutdown(void*)
     if (g.disc_icon) { delete g.disc_icon; g.disc_icon = nullptr; }
     g.picker = {};
     g.diagnostics = {};
+    g.online = {};
     if (g.srv_heap) { g.srv_heap->Release(); g.srv_heap = nullptr; }
     if (g.rtv_heap) { g.rtv_heap->Release(); g.rtv_heap = nullptr; }
     if (g.pso) { g.pso->Release(); g.pso = nullptr; }
@@ -1257,6 +1373,12 @@ void wait_for_input_release(void)
     }
 }
 
+void finish_choice()
+{
+    wait_for_input_release();
+    __atomic_store_n(&g.input_blocked, 0, __ATOMIC_RELAXED);
+}
+
 int pick_slot(int is_save, const CellSaveDataSlotInfo* slots, int count, int focus,
               const char* new_name, char* out_dir, size_t out_size)
 {
@@ -1271,6 +1393,7 @@ int pick_slot(int is_save, const CellSaveDataSlotInfo* slots, int count, int foc
     for (int i = 0; i < g.count; i++) g.slots[i] = slots[i];
     __atomic_store_n(&g.sel, (focus >= 0 && focus < g.count) ? focus : 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g.hovered_button, kHitNone, __ATOMIC_RELAXED);
+    g.chosen_sel = -1;
     g.result = 0;
     g.prompt_style = rsx_d3d12_backend_get_button_prompts();
     __atomic_store_n(&g.dirty, 1, __ATOMIC_RELAXED);
@@ -1284,12 +1407,49 @@ int pick_slot(int is_save, const CellSaveDataSlotInfo* slots, int count, int foc
 
     EnterCriticalSection(&g.lock);
     const int result = g.result;
+    const int chosen_sel = g.chosen_sel;
+    CellSaveDataSlotInfo picked{};
+    const bool have_picked = (result == 1 && chosen_sel >= 0 && chosen_sel < g.count);
+    if (have_picked)
+        picked = g.slots[chosen_sel];
     __atomic_store_n(&g.active, 0, __ATOMIC_RELAXED);
     if (result == 1) snprintf(out_dir, out_size, "%s", g.out_dir);
     LeaveCriticalSection(&g.lock);
 
-    wait_for_input_release();
-    __atomic_store_n(&g.input_blocked, 0, __ATOMIC_RELAXED);
+    if (have_picked) {
+        const std::wstring picked_path = utf8(picked.path);
+        const auto slot_mode = bakugan::read_slot_challenge_mode(picked_path);
+        const auto active_mode = bakugan::challenge_active_mode();
+        if (slot_mode != active_mode) {
+            std::string new_dir;
+            std::wstring new_path;
+            const bool ok = is_save
+                                ? bakugan::allocate_fresh_slot_for_mode(
+                                      picked_path, picked.dirName, active_mode,
+                                      bakugan::challenge_active_seed(), new_dir, new_path)
+                                : bakugan::clone_save_slot_for_mode(
+                                      picked_path, picked.dirName, active_mode,
+                                      bakugan::challenge_active_seed(), new_dir, new_path);
+            if (ok) {
+                snprintf(out_dir, out_size, "%s", new_dir.c_str());
+                bakugan::challenge_bind_slot(new_path);
+                printf("[savedata-ui] mode mismatch (slot=%s active=%s): %s '%s' -> '%s'\n",
+                       bakugan::challenge_mode_name(slot_mode),
+                       bakugan::challenge_mode_name(active_mode),
+                       is_save ? "allocated" : "cloned",
+                       picked.dirName, out_dir);
+            } else {
+                fprintf(stderr,
+                        "[savedata-ui] warning: failed to separate slot '%s' for mode=%s; using original\n",
+                        picked.dirName, bakugan::challenge_mode_name(active_mode));
+                bakugan::challenge_bind_slot(picked_path);
+            }
+        } else {
+            bakugan::challenge_bind_slot(picked_path);
+        }
+    }
+
+    finish_choice();
     printf("[savedata-ui] %s -> '%s'\n", is_save ? "save" : "load",
            result == 1 ? out_dir : "(cancelled)");
     return result;
@@ -1297,11 +1457,26 @@ int pick_slot(int is_save, const CellSaveDataSlotInfo* slots, int count, int foc
 
 } // namespace
 
+// The private picker has no window, but the button that opened Manual must
+// still be released before the guest selector regains control.
+void bakugan_manual_release_input()
+{
+    __atomic_store_n(&g.input_blocked, 1, __ATOMIC_RELAXED);
+    finish_choice();
+}
+
 bool bakugan_exit_overlay_ready() {
     return exit_overlay_ready.load(std::memory_order_relaxed);
 }
 
+HWND bakugan_overlay_hwnd() {
+    return overlay_window();
+}
+
 extern "C" bool bakugan_savedata_overlay_active() {
+#ifdef BAKUGAN_LAN_BUILD
+    if (bakugan::online_ui::overlay_blocks_guest_input()) return true;
+#endif
     return __atomic_load_n(&g.active, __ATOMIC_RELAXED) != 0 ||
            __atomic_load_n(&g.input_blocked, __ATOMIC_RELAXED) != 0;
 }
@@ -1310,6 +1485,7 @@ void bakugan_savedata_overlay_install(const char* vfs_root)
 {
     const char* off = getenv("PS3_SAVEDATA_UI");
     g.picker_enabled = !(off && *off == '0');
+    if (vfs_root && *vfs_root) g.vfs_root_utf8 = vfs_root;
     if (g.picker_enabled) {
         if (vfs_root && *vfs_root) g.vfs_root = utf8(vfs_root);
         InitializeCriticalSection(&g.lock);
@@ -1327,6 +1503,7 @@ void bakugan_savedata_overlay_install(const char* vfs_root)
         printf("[savedata-ui] backend does not accept a host overlay\n");
         return;
     }
+    ps3_savedata_set_complete_hook(bakugan::challenge_on_savedata_complete);
     if (g.picker_enabled) {
         ps3_savedata_set_chooser(pick_slot);
         printf("[savedata-ui] in-game save picker installed\n");

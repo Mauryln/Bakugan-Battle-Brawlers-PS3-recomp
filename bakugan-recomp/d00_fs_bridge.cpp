@@ -4,6 +4,7 @@
 #include "d00_overlay.h"
 #include "arena_archive.h"
 #include "ds_music_mod.h"
+#include "extra_players_audio.h"
 #include "portrait_patch.h"
 
 #include <atomic>
@@ -163,6 +164,7 @@ struct PortraitArcBridge {
 
 PortraitArcBridge g_portrait_fs;
 bakugan::DsMusicMod g_ds_music;
+bakugan::extras::BattleAudio g_battle_audio;
 
 void d00_cellFsOpen(ppu_context *ctx) {
     char gpath[1024] = {};
@@ -170,14 +172,18 @@ void d00_cellFsOpen(ppu_context *ctx) {
     const uint32_t flags = static_cast<uint32_t>(ctx->gpr[4]);
     const uint32_t fd_ptr = static_cast<uint32_t>(ctx->gpr[5]);
 
-    if (g_ds_music.active && (flags & 0x3u) == CELL_FS_O_RDONLY) {
-        if (const std::string *override_path = g_ds_music.lookup(gpath)) {
+    if ((g_ds_music.active || bakugan::extras::enabled) && (flags & 0x3u) == CELL_FS_O_RDONLY) {
+        std::atomic<unsigned>* turn = nullptr;
+        const auto clip = g_battle_audio.lookup(gpath, &turn);
+        if (const std::string *override_path = !clip.empty() ? &clip :
+                (g_ds_music.active ? g_ds_music.lookup(gpath) : nullptr)) {
             const int hfd = open(override_path->c_str(), O_RDONLY | O_BINARY, 0666);
             if (hfd >= 0) {
                 FILE *f = fdopen(hfd, "rb");
                 if (f) {
                     const int fd = fd_alloc_file(f);
                     if (fd >= 0) {
+                        if (turn) ++*turn;
                         if (fd_ptr)
                             vm_write32(fd_ptr, static_cast<uint32_t>(fd));
                         g_fd_usm[fd] = 0;
@@ -227,8 +233,10 @@ void d00_cellFsStat(ppu_context *ctx) {
     guest_strcpy(gpath, static_cast<uint32_t>(ctx->gpr[3]), sizeof(gpath));
     const uint32_t sb = static_cast<uint32_t>(ctx->gpr[4]);
 
-    if (g_ds_music.active) {
-        if (const std::string *override_path = g_ds_music.lookup(gpath)) {
+    if (g_ds_music.active || bakugan::extras::enabled) {
+        const auto clip = g_battle_audio.lookup(gpath);
+        if (const std::string *override_path = !clip.empty() ? &clip :
+                (g_ds_music.active ? g_ds_music.lookup(gpath) : nullptr)) {
             fs_stat64_t st{};
             if (FS_STAT64(override_path->c_str(), &st) == 0) {
                 if (sb)
@@ -406,7 +414,8 @@ void d00_cellFsRead(ppu_context *ctx) {
             const uint64_t new_pos = (p >= 0) ? static_cast<uint64_t>(p) : cur_pos;
             const size_t got = (new_pos > cur_pos) ? static_cast<size_t>(new_pos - cur_pos) : 0u;
             g_arena_archive.observe(cur_pos, got);
-            if (got > 0u && g_portrait_fs.apply_slice(cur_pos, vm_base + buf, got))
+            if (got > 0u && (g_battle_audio.patch(cur_pos, vm_base + buf, got) ||
+                             g_portrait_fs.apply_slice(cur_pos, vm_base + buf, got)))
                 ps3_guest_stamp(buf, static_cast<uint32_t>(got));
             std::lock_guard<std::mutex> lock(g_d00_fd_mtx);
             g_d00_fd_pos[fd] = new_pos;
@@ -437,7 +446,8 @@ void d00_cellFsAioRead(ppu_context *ctx) {
         ((kind == bakugan::D00PathKind::Bin) ||
          (kind == bakugan::D00PathKind::Arc && offset >= bakugan::D00Overlay::kVirtualBase));
     const bool handle_portrait = !handle_virtual &&
-        kind == bakugan::D00PathKind::Arc && g_portrait_fs.overlaps(offset, size);
+        kind == bakugan::D00PathKind::Arc && (g_portrait_fs.overlaps(offset, size) ||
+                                                  g_battle_audio.patch(offset, nullptr, size));
     if (!handle_virtual && !handle_portrait) {
         cellFsAioRead(ctx);
         if (kind == bakugan::D00PathKind::Arc && ctx->gpr[3] == CELL_OK)
@@ -470,7 +480,7 @@ void d00_cellFsAioRead(ppu_context *ctx) {
         if (pos >= 0)
             HOST_FSEEK64(f, pos);
         HOST_UNLOCKFILE(f);
-        if (n > 0u)
+        if (n > 0u && !g_battle_audio.patch(offset, vm_base + buf, n))
             g_portrait_fs.apply_slice(offset, vm_base + buf, n);
     } else {
         err = CELL_FS_ENOENT;
@@ -523,7 +533,15 @@ bool bakugan_install_ds_music_bridge(const char *vfs_root) {
     return true;
 }
 
+#include "extra_players_mount.inc"
+
 extern "C" void ppu_fs_register(void) {
+    const auto players = bakugan::d00_detail::get_env_string("PS3_EXTRA_PLAYERS");
+    if (!players.empty()) {
+        bakugan::extras::enabled = g_battle_audio.init(players) && mount_extra_players(g_d00_overlay,
+            bakugan::resolve_d00_bin_path(ppu_vfs_root), players);
+        printf("[extra-players] %s\n", bakugan::extras::enabled ? "PAL pack mounted" : "invalid pack");
+    }
     g_arena_archive.init(ppu_vfs_root);
     if (g_d00_overlay.active || g_portrait_fs.active || g_ds_music.active || !g_arena_archive.entries.empty()) {
         // First-match-wins in ppu_hle.cpp: register D00 overlay wrappers before upstream cellFs.

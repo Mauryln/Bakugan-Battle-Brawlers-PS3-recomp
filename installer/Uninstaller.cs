@@ -38,6 +38,7 @@ namespace BakuganUninstaller
         private static readonly string[] AllowedSubdirectories = new string[]
         {
             "assets",
+            "bundled_mods",
             "shaders",
             "licenses",
             "game",

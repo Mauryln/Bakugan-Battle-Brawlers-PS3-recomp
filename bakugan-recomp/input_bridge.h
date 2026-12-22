@@ -6,6 +6,8 @@ bool bakugan_input_install();
 void bakugan_input_shutdown();
 // A configured keyboard-only mode owns the picker too, with a neutral pad.
 bool bakugan_input_gamepad_snapshot(ps3_host_pad_report *out);
+// Unmuted J1 semantic PS3 report (gamepad or keyboard/mouse) for overlay navigation.
+bool bakugan_input_j1_pad_snapshot(ps3_host_pad_report *out);
 bool bakugan_input_gamepad_owns_port(unsigned port);
 int bakugan_input_button_prompt_style();
 void bakugan_input_update_battle_prompt_port(int port);

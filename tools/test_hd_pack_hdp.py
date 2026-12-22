@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import struct
 import subprocess
 import tempfile
+import zipfile
 from pathlib import Path
 import sys
 
@@ -102,14 +104,50 @@ def run_native_fixture(compiler: str | None) -> None:
         subprocess.run([str(exe)], check=True)
 
 
+def test_release_packs_hdp() -> None:
+    """Verify hd_pack_release.py packs *.hdp and rejects 0 HDP by default."""
+    script = TOOLS_DIR / "hd_pack_release.py"
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        src = root / "src"
+        out = root / "out"
+        src.mkdir()
+        tsv = root / "list.tsv"
+        tsv.write_text("hash\n0123456789abcdef\n", encoding="utf-8")
+        (src / "0123456789abcdef_16x16_fmt88.dds").write_bytes(b"DDS " + b"\x00" * 144)
+
+        fail = subprocess.run(
+            [sys.executable, str(script), "--source", str(src), "--list", str(tsv),
+             "--out", str(out), "--version", "2.1"],
+            capture_output=True, text=True
+        )
+        assert fail.returncode != 0, "expected failure when 0 .hdp files are present"
+
+        (src / "fedcba9876543210_16x16_fmt88.hdp").write_bytes(b"HDP1" + b"\x00" * 28)
+        ok = subprocess.run(
+            [sys.executable, str(script), "--source", str(src), "--list", str(tsv),
+             "--out", str(out), "--version", "2.1"],
+            capture_output=True, text=True, check=True
+        )
+        assert "2 textures" in ok.stdout
+        zp = out / "bakugan-hd-textures-2.1.zip"
+        assert zp.is_file()
+        with zipfile.ZipFile(zp) as z:
+            manifest = json.loads(z.read("hd_textures/manifest.json").decode("utf-8"))
+            names = [f["name"] for f in manifest["files"]]
+            assert "0123456789abcdef_16x16_fmt88.dds" in names
+            assert "fedcba9876543210_16x16_fmt88.hdp" in names
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--compiler", default=None)
     args = ap.parse_args()
     test_hdp_roundtrip_and_mips()
     test_hdp_staged_layout_matches_flat()
+    test_release_packs_hdp()
     run_native_fixture(args.compiler)
-    print("PASS: HDP1 delta round-trip, mip propagation, and D3D12 staged mapping")
+    print("PASS: HDP1 delta round-trip, mip propagation, release HDP check, and D3D12 staged mapping")
     return 0
 
 

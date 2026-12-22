@@ -4,11 +4,14 @@
 #include "../../bakugan-recomp/gamepad_devices.h"
 #include "../../bakugan-recomp/input_context.h"
 #include "../../bakugan-recomp/input_model.h"
+#include "../../bakugan-recomp/input_profile_client.h"
 #include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
+#include <process.h>
+#include "../../bakugan-recomp/online_input_ipc.h"
 static std::array<unsigned char, 65536> guest{};
 extern "C" {
 uint8_t *vm_base = guest.data();
@@ -25,7 +28,12 @@ s32 cellPadGetInfo(CellPadInfo2* info);
 }
 static std::array<ps3_host_pad_report, 5> snapshots;
 static std::array<bool, 5> snapshot_connected{true, false, false, false, false};
+static online::Room room;
 static int provide(u32 port, ps3_host_pad_report *out, void *) {
+    if (room.owns(port)) {
+        *out = room.servers[port].snapshot().report;
+        return 1;
+    }
     if (port >= snapshot_connected.size() || !snapshot_connected[port])
         return 0;
     *out = snapshots[port];
@@ -38,6 +46,7 @@ struct ActuatorLog {
 };
 static std::array<ActuatorLog, CELL_PAD_MAX_PORT_NUM> act_logs;
 static int record_actuator(u32 port, u16 lo, u16 hi, void *) {
+    if (room.actuator_sink(port, lo, hi)) return 1;
     if (port >= act_logs.size())
         return 0;
     act_logs[port].lo = lo;
@@ -61,6 +70,7 @@ static bool test_sdl_profiles() {
         SDL_INIT_INTERFACE(&desc);
         desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
         desc.nbuttons = 4;
+        desc.naxes = 2;
         desc.name = name;
         desc.vendor_id = vendor;
         desc.product_id = product;
@@ -238,6 +248,84 @@ static bool test_sdl_profiles() {
         }
         return true;
     }();
+    for (int port = 0; port < static_cast<int>(ids.size()); ++port)
+        detach(port);
+
+    auto check_pair = [&](bool identical) {
+        const char *sw = "a:b1,b:b0,x:b3,y:b2,leftx:a0,lefty:a1";
+        const char *ps = "a:b0,b:b1,x:b2,y:b3,leftx:a0,lefty:a1";
+        if (!attach(0, "Profile local", identical ? SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO : SDL_GAMEPAD_TYPE_PS4,
+                    identical ? sw : ps) ||
+            !attach(1, "Profile guest", SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO, sw)) return false;
+        Config host = defaults(), guest = defaults();
+        host.deadzone = .45f;
+        guest.deadzone = .06f;
+        guest.gyro_invert_x = true;
+        guest.gyro_sensitivity = 1.8f;
+        guest.toggle_steer_rolling = true;
+        auto alternative = default_gamepad_bindings();
+        std::swap(alternative[CROSS], alternative[SQUARE]);
+        guest.gamepad_profiles[int(GamepadProfile::Nintendo)] = alternative;
+        online::Server server;
+        online::Ticket ticket;
+        online::Client peer;
+        if (!server.start(1, 1, 1, _getpid(), ticket) || !peer.connect(ticket) ||
+            !peer.attach(online::Family::Nintendo, online::Sensors) ||
+            !peer.configure(input_settings(guest))) return false;
+        ProfilePad model;
+        for (int step = 0; step < 2; ++step) {
+            for (int p = 0; p < 2; ++p) {
+                auto *joystick = SDL_GetGamepadJoystick(pads.handle_by_id(ids[p]));
+                // South then west on both devices. SDL raw indices differ by family.
+                const int raw = p || identical ? (step ? 3 : 1) : (step ? 2 : 0);
+                for (int i = 0; i < 4; ++i)
+                    if (!SDL_SetJoystickVirtualButton(joystick, i, i == raw)) return false;
+                if (!SDL_SetJoystickVirtualAxis(joystick, 0, 10000)) return false;
+            }
+            SDL_UpdateGamepads();
+            ActionState local, remote;
+            for (const auto &d : pads.devices()) {
+                if (d.id == ids[0]) read_gamepad_actions(host, d, 0, local.values);
+                if (d.id == ids[1]) sample_actions(guest, d, remote);
+            }
+            if (local.values[L_RIGHT] != 0 || remote.values[L_RIGHT] <= .06f) return false;
+            MotionSample m;
+            m.elapsed_ms = step + 1;
+            if (!peer.update(remote, m)) return false;
+            for (int i = 0; i < 100 && server.snapshot().profile.motion.elapsed_ms != m.elapsed_ms; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            const auto received = server.sample();
+            if (!received.ready || received.profile.actions.values != remote.values ||
+                !received.profile.settings.toggle_r2 || !received.profile.settings.invert_x ||
+                received.profile.settings.sensitivity != 1.8f) return false;
+            const auto j2 = model.evaluate(received.profile, ticket.route.session, 1, .008f,
+                                           10 + step * 20, false, false);
+            const auto j1 = step ? CELL_PAD_CTRL_SQUARE : CELL_PAD_CTRL_CROSS;
+            const auto expected = step ? CELL_PAD_CTRL_CROSS : CELL_PAD_CTRL_SQUARE;
+            if (local.digital() != unsigned(j1) || j2.buttons != expected ||
+                j2.lx != stick(0, remote.values[L_RIGHT])) return false;
+            snapshots[0].buttons = uint16_t(j1);
+            snapshots[1].buttons = j2.buttons;
+            snapshots[1].lx = j2.lx;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            for (int p = 0; p < 2; ++p) {
+                if (cellPadGetData(p, (CellPadData *)0x100) != CELL_OK) return false;
+                const auto *data = (const CellPadData *)(::guest.data() + 0x100);
+                const auto bits = ps3_bswap16(data->button[CELL_PAD_BTN_OFFSET_DIGITAL2]) << 8;
+                if (bits != (p ? expected : j1)) return false;
+            }
+        }
+        return true;
+    };
+    bool pairs_ok = initialized;
+    for (bool identical : {true, false}) {
+        const bool passed = initialized && check_pair(identical);
+        std::printf("Semantic IPC %s: %s\n", identical ? "Switch + Switch" : "PS4 + Switch",
+                    passed ? "PASS" : "FAIL");
+        pairs_ok &= passed;
+        detach(0);
+        detach(1);
+    }
     if (initialized)
         cellPadEnd();
     for (int port = 0; port < static_cast<int>(ids.size()); ++port)
@@ -246,10 +334,44 @@ static bool test_sdl_profiles() {
     std::printf("SDL Xbox / Switch A B X Y / Generic USB to cellPad: %s\n", ok ? "PASS" : "FAIL");
     std::printf("SDL Switch Pro / Generic USB and GameCube profiles and four distinct face bits: %s\n",
                 switch_and_usb_ok ? "PASS" : "FAIL");
-    return ok && switch_and_usb_ok;
+    return ok && switch_and_usb_ok && pairs_ok;
 }
 
-int main() {
+// Opt-in hardware check. No title, keyboard injection or nonzero motor commands.
+static int check_physical_pair() {
+    player::Gamepads local;
+    std::string error;
+    if (!local.init(error, player::GamepadProfile::PlayStation)) return 30;
+    const auto *ps = local.at(0);
+    const bool host_ok = ps && ps->type == SDL_GAMEPAD_TYPE_PS4 && ps->rumble &&
+                         local.devices().size() == 1;
+    std::printf("Host SDL pads=%zu PS4=%d rumble=%d\n", local.devices().size(),
+                ps && ps->type == SDL_GAMEPAD_TYPE_PS4, ps && ps->rumble);
+    bool remote_ok = false;
+    if (player::separate_guest_config(player::guest_config_path(), player::config_path()) &&
+        online::start_simulator(room, online::Family::Nintendo, online::Source::SwitchCheck)) {
+        for (int i = 0; i < 250; ++i) {
+            SDL_UpdateGamepads();
+            const auto remote = room.servers[1].snapshot();
+            if (remote.ready && remote.mode == online::InputFrame::Mode::Profile) {
+                std::printf("J2 Nintendo=%d rumble=%d sensors=%d\n",
+                            remote.family == online::Family::Nintendo,
+                            !!(remote.capabilities & online::Vibration),
+                            !!(remote.capabilities & online::Sensors));
+                remote_ok = remote.family == online::Family::Nintendo &&
+                            (remote.capabilities & online::Vibration);
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+    }
+    room.stop();
+    local.close(true);
+    return host_ok && remote_ok ? 0 : 31;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 2 && std::string(argv[1]) == "--physical-pair") return check_physical_pair();
     for (auto key : {"PAD_RECORD", "PAD_REPLAY", "PAD_FILE", "PAD_AUTOPRESS", "PAD_SCRIPT", "PAD_STICK",
                      "PAD_SWEEP", "YDKJ_INJECT_PAD"})
         _putenv_s(key, "");
@@ -474,6 +596,41 @@ int main() {
     ok = ok && set_act(CELL_PAD_MAX_PORT_NUM, 1, 1) == (s32)CELL_PAD_ERROR_INVALID_PARAMETER;
     ok = ok && cellPadSetActDirect(0, nullptr) == (s32)CELL_PAD_ERROR_INVALID_PARAMETER;
     ok = ok && act_logs[0].calls == 5;
+
+    {
+        using namespace std::chrono_literals;
+        online::Ticket ticket;
+        online::Client sim;
+        auto &server = room.servers[1];
+        if (!room.open(1, 1, 3, _getpid(), ticket) || !sim.connect(ticket) ||
+            !sim.attach(online::Family::Nintendo, online::Vibration)) return 21;
+        auto j2 = online::Snapshot{}.report;
+        j2.buttons = CELL_PAD_CTRL_CIRCLE;
+        j2.ly = 9;
+        snapshots[0].buttons = CELL_PAD_CTRL_CROSS;
+        if (!sim.update(j2)) return 22;
+        for (int i = 0; i < 100 && !server.snapshot().report.buttons; ++i)
+            std::this_thread::sleep_for(1ms);
+        std::this_thread::sleep_for(10ms);
+        ok = ok && cellPadGetData(0, (CellPadData *)0x100) == CELL_OK &&
+             word(CELL_PAD_BTN_OFFSET_DIGITAL2) == 0x40;
+        ok = ok && cellPadGetData(1, (CellPadData *)0x100) == CELL_OK &&
+             word(CELL_PAD_BTN_OFFSET_DIGITAL2) == 0x20 && word(CELL_PAD_BTN_OFFSET_ANALOG_LEFT_Y) == 9;
+        if (set_act(1, 1, 200) != CELL_OK) return 23;
+        online::Motors motors;
+        for (int i = 0; i < 100 && !motors.low; ++i) {
+            if (!sim.feedback(motors)) return 24;
+            std::this_thread::sleep_for(1ms);
+        }
+        ok = ok && motors.low == 200 * 257 && motors.high == 65535 && act_logs[1].calls == 1;
+        if (!sim.detach()) return 25;
+        for (int i = 0; i < 100 && server.snapshot().attached; ++i)
+            std::this_thread::sleep_for(1ms);
+        std::this_thread::sleep_for(10ms);
+        ok = ok && cellPadGetData(1, (CellPadData *)0x100) == CELL_OK &&
+             !word(CELL_PAD_BTN_OFFSET_DIGITAL2) && word(CELL_PAD_BTN_OFFSET_ANALOG_LEFT_Y) == 128;
+        room.stop();
+    }
 
     // Re-arm port 0 and confirm cellPadEnd stops all ports
     ok = ok && set_act(0, 1, 100) == CELL_OK && act_logs[0].calls == 6;

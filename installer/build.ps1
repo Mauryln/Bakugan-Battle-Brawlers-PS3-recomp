@@ -17,6 +17,9 @@ $outDir = if ($OutputDir) { $OutputDir } else { Join-Path $root 'diagnostics\ins
 $payload = Join-Path $outDir 'payload'
 New-Item -ItemType Directory -Force -Path $payload, (Join-Path $payload 'shaders'), (Join-Path $payload 'licenses'), (Join-Path $payload 'assets') | Out-Null
 
+& python (Join-Path $root 'tools\package_bundled_mods.py') --payload $payload
+if ($LASTEXITCODE -ne 0) { throw 'No se pudieron preparar los mods PAL.' }
+
 $build = if ($BuildDir) { $BuildDir } else { Join-Path $root 'bakugan-recomp\build' }
 $runtimeBins = @(
     'BakuganLauncher.exe',

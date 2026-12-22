@@ -20,10 +20,11 @@ struct Device {
 };
 class Gamepads {
     bool initialized = false;
+    GamepadProfile filter = GamepadProfile::Count;
     std::vector<Device> items;
 
   public:
-    bool init(std::string &error);
+    bool init(std::string &error, GamepadProfile only = GamepadProfile::Count);
     void refresh();
     void close(bool quit_subsystem);
     const std::vector<Device> &devices() const { return items; }

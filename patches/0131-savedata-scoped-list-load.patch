@@ -1,0 +1,284 @@
+--- a/libs/system/cellSaveData.c
++++ b/libs/system/cellSaveData.c
+@@ -469,18 +469,18 @@
+  * Reporting it as CELL_SAVEDATA_CBRESULT_ERR_NODATA made every list operation
+  * return CELL_SAVEDATA_ERROR_CBRESULT instead, which a title can mistake for a
+  * fatal profile failure (this is where the guest's exit(-1) at the main menu
+- * comes from). s_select_cancelled carries the host picker's cancel to the
++ * comes from). The per-call flag carries the host picker's cancel to the
+  * caller without changing the guest callback's result code. */
+ #define CELL_SAVEDATA_RET_CANCEL 1
+-static int s_select_cancelled;
+ 
+ static s32 dispatch_func_select(uint32_t func_opd, const CellSaveDataDirList* dirList,
+                                 const CellSaveDataSlotInfo* slots,
+                                 uint32_t dirCount, uint32_t setBuf_ea, int is_save,
+-                                uint32_t userdata_ea, const char* who, char selected[64])
++                                uint32_t userdata_ea, const char* who, char selected[64],
++                                CellSaveDataChooser scoped_picker, int* cancelled)
+ {
+     selected[0] = '\0';
+-    s_select_cancelled = 0;
++    *cancelled = 0;
+     if (!g_ps3_guest_caller) return CELL_SAVEDATA_CBRESULT_ERR_FAILURE;
+ 
+     scratch_reset();
+@@ -535,7 +535,7 @@
+ 
+     /* The title itself refused the list (typically ERR_NODATA when the applet
+      * was cancelled or no save matched): do not prompt over that. */
+-    if (result < 0) {
++    if (result < 0 && !(scoped_picker && !listed)) {
+         printf("[cellSaveData] %s returned cbResult.result=%d%c", who, result, 10);
+         return result;
+     }
+@@ -547,13 +547,19 @@
+     char chosen[CELL_SAVEDATA_DIRNAME_SIZE];
+     chosen[0] = 0;
+     int choice = -1;
+-    if (!is_save || !new_name[0])
++    /* Even an empty private source runs funcList before cancelling. Never
++     * offer the host picker, environment choice or a guest-proposed fallback. */
++    if (scoped_picker) {
++        choice = scoped_picker(0, slots, (int)listed, focus_idx, NULL, chosen, sizeof chosen);
++        if (choice != 1 || listed != 1 || strcmp(chosen, slots[0].dirName))
++            choice = 0;
++    } else if (!is_save || !new_name[0])
+         choice = savedata_choose(slots, (int)listed, focus_idx, is_save,
+                                  new_name[0] ? new_name : NULL, chosen, sizeof chosen);
+ 
+     if (choice == 0) {
+         printf("[cellSaveData] %s: selection cancelled%c", who, 10);
+-        s_select_cancelled = 1;
++        *cancelled = 1;
+         return CELL_SAVEDATA_CBRESULT_OK_NEXT;
+     }
+     if (choice > 0) {
+@@ -678,20 +684,23 @@
+     return 0;
+ }
+ 
+-static u32 enumerate_save_dirs(const char* prefix, CellSaveDataDirList* dirList,
++static u32 enumerate_save_dirs_at(const char* root, const char* prefix, CellSaveDataDirList* dirList,
+                                CellSaveDataSlotInfo* slots, u32 max,
+                                u32 sortType, u32 sortOrder, int for_load)
+ {
+     SaveDirEntry* entries = NULL;
+     u32 count = 0, cap = 0;
+ 
+-    adopt_gamedata_root();
+-    ensure_dirs(s_save_root);
++    if (!root) {
++        adopt_gamedata_root();
++        root = s_save_root;
++        ensure_dirs(root);
++    }
+ 
+ #ifdef _WIN32
+     {
+         char search[1024];
+-        snprintf(search, sizeof(search), "%s\\*", s_save_root);
++        snprintf(search, sizeof(search), "%s\\*", root);
+ 
+         WIN32_FIND_DATAA fd;
+         HANDLE hFind = FindFirstFileA(search, &fd);
+@@ -707,7 +716,7 @@
+                 continue;
+ 
+             char full[1024];
+-            snprintf(full, sizeof(full), "%s\\%s", s_save_root, fd.cFileName);
++            snprintf(full, sizeof(full), "%s\\%s", root, fd.cFileName);
+             if (!dir_has_save(full))
+                 continue;
+             if (for_load && savedata_load_hidden(fd.cFileName) && savedata_slot_is_stub(full)) {
+@@ -744,7 +753,7 @@
+     }
+ #else
+     {
+-        DIR* dp = opendir(s_save_root);
++        DIR* dp = opendir(root);
+         if (!dp)
+             return 0;
+ 
+@@ -755,7 +764,7 @@
+             if (!savedata_dir_matches(de->d_name, prefix))
+                 continue;
+             char full[1024];
+-            snprintf(full, sizeof(full), "%s/%s", s_save_root, de->d_name);
++            snprintf(full, sizeof(full), "%s/%s", root, de->d_name);
+             if (!dir_has_save(full))
+                 continue;
+             if (for_load && savedata_load_hidden(de->d_name) && savedata_slot_is_stub(full)) {
+@@ -810,6 +819,13 @@
+     }
+     free(entries);
+     return count;
++}
++
++static u32 enumerate_save_dirs(const char* prefix, CellSaveDataDirList* dirList,
++                               CellSaveDataSlotInfo* slots, u32 max,
++                               u32 sortType, u32 sortOrder, int for_load)
++{
++    return enumerate_save_dirs_at(NULL, prefix, dirList, slots, max, sortType, sortOrder, for_load);
+ }
+ 
+ /* System metadata belongs to the service, not the guest file list. */
+@@ -1262,7 +1278,7 @@
+ }
+ 
+ /* Core save/load implementation shared by List/Fixed/Auto variants */
+-static s32 savedata_execute(const char* dirName, int is_save,
++static s32 savedata_execute_at(const char* root, const char* dirName, int is_save,
+                              CellSaveDataSetBuf* setBuf,
+                              CellSaveDataStatCallback funcStat,
+                              CellSaveDataFileCallback funcFile,
+@@ -1281,7 +1297,15 @@
+     }
+ 
+     char save_path[1024];
+-    build_save_path(save_path, sizeof(save_path), dirName);
++    if (root) {
++        if (is_save || !*dirName || strpbrk(dirName, "/\\:") ||
++            !strcmp(dirName, ".") || !strcmp(dirName, "..") ||
++            strlen(root) + strlen(dirName) + 2 > sizeof(save_path))
++            return CELL_SAVEDATA_ERROR_PARAM;
++        snprintf(save_path, sizeof(save_path), "%s/%s", root, dirName);
++    } else {
++        build_save_path(save_path, sizeof(save_path), dirName);
++    }
+ 
+     /* A reused slot starts as a fresh save: its only content is the metadata
+      * the aborted attempt wrote, and the title must write the payload. */
+@@ -1399,6 +1423,10 @@
+             cbResult.result = dispatch_func_file((u32)(uintptr_t)funcFile,
+                                                  &callback_userdata, exc_size, &fileSet);
+             if (cbResult.result != CELL_SAVEDATA_CBRESULT_OK_NEXT) break;
++            if (root && fileSet.fileOperation != CELL_SAVEDATA_FILEOP_READ) {
++                free(fileList);
++                return CELL_SAVEDATA_ERROR_PARAM;
++            }
+             s32 exc = process_file_op(save_path, &fileSet);
+             printf("[cellSaveData] file op=%u type=%u name='%s' off=%u size=%u buf=%u -> %d\n",
+                    fileSet.fileOperation, fileSet.fileType,
+@@ -1420,6 +1448,15 @@
+     printf("[cellSaveData] %s complete for '%s'\n",
+            is_save ? "SAVE" : "LOAD", dirName);
+     return CELL_OK;
++}
++
++static s32 savedata_execute(const char* dirName, int is_save,
++                             CellSaveDataSetBuf* setBuf,
++                             CellSaveDataStatCallback funcStat,
++                             CellSaveDataFileCallback funcFile,
++                             void* userdata)
++{
++    return savedata_execute_at(NULL, dirName, is_save, setBuf, funcStat, funcFile, userdata);
+ }
+ 
+ /* ---------------------------------------------------------------------------
+@@ -1470,12 +1507,13 @@
+     memset(&listSet, 0, sizeof(listSet));
+ 
+     char selectedDir[64];
++    int cancelled;
+     cbResult.result = dispatch_func_select((uint32_t)(uintptr_t)funcList, dirList, slots,
+                                           listGet.dirListNum, (uint32_t)(uintptr_t)setBuf, 1,
+-                                          (uint32_t)(uintptr_t)userdata, "funcList", selectedDir);
++                                          (uint32_t)(uintptr_t)userdata, "funcList", selectedDir, NULL, &cancelled);
+     (void)listSet;
+ 
+-    if (s_select_cancelled) {
++    if (cancelled) {
+         free(dirList);
+         free(slots);
+         return CELL_SAVEDATA_RET_CANCEL;
+@@ -1506,7 +1544,20 @@
+                            CellSaveDataFileCallback funcFile,
+                            u32 container, void* userdata)
+ {
++    return ps3_savedata_list_load_at(NULL, NULL, version, setList, setBuf, funcList,
++                                     funcStat, funcFile, container, userdata);
++}
++
++s32 ps3_savedata_list_load_at(const char* root, CellSaveDataChooser scoped_picker,
++                           u32 version, CellSaveDataSetList* setList,
++                           CellSaveDataSetBuf* setBuf,
++                           CellSaveDataListCallback funcList,
++                           CellSaveDataStatCallback funcStat,
++                           CellSaveDataFileCallback funcFile,
++                           u32 container, void* userdata)
++{
+     printf("[cellSaveData] ListLoad2(version=%u)\n", version);
++    if (!!root != !!scoped_picker) return CELL_SAVEDATA_ERROR_PARAM;
+ 
+     if (!setList || !setBuf || !funcList || !funcStat)
+         return CELL_SAVEDATA_ERROR_PARAM;
+@@ -1522,7 +1573,8 @@
+     CellSaveDataSlotInfo* slots = (CellSaveDataSlotInfo*)calloc(dir_max, sizeof(CellSaveDataSlotInfo));
+     if (!dirList || !slots) { free(dirList); free(slots); return CELL_SAVEDATA_ERROR_INTERNAL; }
+ 
+-    u32 dirCount = enumerate_save_dirs(
++    /* NULL keeps the standard root. An empty string is an explicit denial. */
++    u32 dirCount = root && !*root ? 0 : enumerate_save_dirs_at(root,
+         savedata_host_str((const char*)(uintptr_t)vm_read32((u32)(uintptr_t)setList + 8)) ?
+             savedata_host_str((const char*)(uintptr_t)vm_read32((u32)(uintptr_t)setList + 8)) : "",
+         dirList, slots, dir_max,
+@@ -1541,12 +1593,13 @@
+     memset(&listSet, 0, sizeof(listSet));
+ 
+     char selectedDir[64];
++    int cancelled;
+     cbResult.result = dispatch_func_select((uint32_t)(uintptr_t)funcList, dirList, slots,
+                                           listGet.dirListNum, (uint32_t)(uintptr_t)setBuf, 0,
+-                                          (uint32_t)(uintptr_t)userdata, "funcList", selectedDir);
++                                          (uint32_t)(uintptr_t)userdata, "funcList", selectedDir, scoped_picker, &cancelled);
+     (void)listSet;
+ 
+-    if (s_select_cancelled) {
++    if (cancelled) {
+         free(dirList);
+         free(slots);
+         return CELL_SAVEDATA_RET_CANCEL;
+@@ -1564,7 +1617,7 @@
+         return CELL_SAVEDATA_ERROR_NODATA;
+     }
+ 
+-    s32 result = savedata_execute(selectedDir, 0, setBuf, funcStat, funcFile, userdata);
++    s32 result = savedata_execute_at(root, selectedDir, 0, setBuf, funcStat, funcFile, userdata);
+     free(dirList);
+     free(slots);
+     return result;
+@@ -2007,12 +2060,13 @@
+     u32 listed = count < dir_max ? count : dir_max;
+ 
+     char directory[CELL_SAVEDATA_DIRNAME_SIZE];
++    int cancelled;
+     s32 result = dispatch_func_select((uint32_t)(uintptr_t)funcList, dirList, slots, listed,
+                                       (uint32_t)(uintptr_t)setBuf, 0,
+-                                      (uint32_t)(uintptr_t)userdata, "funcList", directory);
++                                      (uint32_t)(uintptr_t)userdata, "funcList", directory, NULL, &cancelled);
+     free(dirList);
+     free(slots);
+-    if (s_select_cancelled) return CELL_SAVEDATA_RET_CANCEL;
++    if (cancelled) return CELL_SAVEDATA_RET_CANCEL;
+     if (result < 0) return CELL_SAVEDATA_ERROR_CBRESULT;
+     if (!directory[0]) return CELL_SAVEDATA_ERROR_NODATA;
+     return savedata_delete_one(directory, (uint32_t)(uintptr_t)funcDone,
+--- a/libs/system/cellSaveData.h
++++ b/libs/system/cellSaveData.h
+@@ -315,6 +315,15 @@
+                           CellSaveDataFileCallback funcFile, u32 container);
+ 
+ s32 cellSaveDataListSave2(u32 version, CellSaveDataSetList* setList,
++                           CellSaveDataSetBuf* setBuf,
++                           CellSaveDataListCallback funcList,
++                           CellSaveDataStatCallback funcStat,
++                           CellSaveDataFileCallback funcFile,
++                           u32 container, void* userdata);
++
++/* A private read-only source and picker for one transaction. Empty root cancels after funcList. */
++s32 ps3_savedata_list_load_at(const char* root, CellSaveDataChooser scoped_picker,
++                           u32 version, CellSaveDataSetList* setList,
+                            CellSaveDataSetBuf* setBuf,
+                            CellSaveDataListCallback funcList,
+                            CellSaveDataStatCallback funcStat,

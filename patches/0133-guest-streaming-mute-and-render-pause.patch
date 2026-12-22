@@ -1,0 +1,108 @@
+--- a/libs/audio/cellAudio.h
++++ b/libs/audio/cellAudio.h
+@@ -116,6 +116,11 @@
+ void cellAudioHostStallBegin(void);
+ void cellAudioHostStallEnd(void);
+ 
++/* Temporarily mute host WASAPI output (e.g. during embedded GuestStreaming)
++ * while keeping guest mixing threads and internal clocks running normally. */
++void cellAudio_set_host_muted(int muted);
++int  cellAudio_is_host_muted(void);
++
+ /* NID: 0x28BC1409 */
+ s32 cellAudioUnsetPersonalDevice(s32 iPersonalStream);
+ 
+--- a/libs/audio/cellAudio.c
++++ b/libs/audio/cellAudio.c
+@@ -141,4 +141,15 @@
+ static u64            s_audio_start_us = 0;
++static volatile int   s_host_muted = 0;
++
++void cellAudio_set_host_muted(int muted)
++{
++    __atomic_store_n(&s_host_muted, muted ? 1 : 0, __ATOMIC_RELEASE);
++}
++
++int cellAudio_is_host_muted(void)
++{
++    return __atomic_load_n(&s_host_muted, __ATOMIC_ACQUIRE) != 0;
++}
+ 
+ /* Mixing thread */
+ static unsigned long long g_audio_dropped;   /* frames the device had no room for */
+@@ -616,8 +627,10 @@
+         static int mute = -1;
+         if (mute < 0) mute = getenv("PS3_MUTE") ? 1 : 0;
+-        memcpy(buf, stereo_samples, num_samples * 2 * sizeof(float));
++        const int silent = mute || __atomic_load_n(&s_host_muted, __ATOMIC_ACQUIRE);
++        if (!silent)
++            memcpy(buf, stereo_samples, num_samples * 2 * sizeof(float));
+         hr = s_wasapi_render->lpVtbl->ReleaseBuffer(s_wasapi_render, num_samples,
+-                                                   mute ? AUDCLNT_BUFFERFLAGS_SILENT : 0);
++                                                   silent ? AUDCLNT_BUFFERFLAGS_SILENT : 0);
+         if (FAILED(hr)) {
+             if (audio_debug_enabled()) {
+                 fprintf(stderr, "[AUDIO_DEBUG] t=%llums blk=%llu WASAPI_RELEASE_ERR hr=0x%08lX frames=%u\n",
+--- a/libs/video/rsx_d3d12_backend.h
++++ b/libs/video/rsx_d3d12_backend.h
+@@ -214,6 +214,11 @@
+                                             const u8* src, u32 row_bytes, u32 rows);
+ void rsx_d3d12_backend_set_ui_tex_override(rsx_ui_tex_override_fn fn);
+ 
++/* Skip 3D D3D12 recording and Present while an embedded stream owns the viewport
++ * (Win32 message pumping and window resize/move remain active). */
++void rsx_d3d12_backend_set_render_paused(int paused);
++int  rsx_d3d12_backend_is_render_paused(void);
++
+ #ifdef __cplusplus
+ }
+ #endif
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -5018,11 +5018,23 @@
+     InterlockedExchange(&s_duel_button_prompts, valid ? 1 + left * UI_PROMPT_STYLES + right : 0);
+ }
+ 
++static volatile LONG s_render_paused = 0;
++
+ void rsx_d3d12_backend_set_ui_tex_override(rsx_ui_tex_override_fn fn)
+ {
+     s_ui_tex_override_cb = fn;
+ }
+ 
++void rsx_d3d12_backend_set_render_paused(int paused)
++{
++    InterlockedExchange(&s_render_paused, paused ? 1 : 0);
++}
++
++int rsx_d3d12_backend_is_render_paused(void)
++{
++    return InterlockedCompareExchange(&s_render_paused, 0, 0) != 0;
++}
++
+ static int vpchk_on(void);
+ 
+ static int ui_dir_exists(const char* path)
+@@ -11324,5 +11336,14 @@
+ static void render_frame(void)
+ {
++    if (InterlockedCompareExchange(&s_render_paused, 0, 0)) {
++        /* Embedded GuestStreaming owns the viewport: skip 3D D3D12 recording
++         * and Present while keeping Win32 pumping and gentle pacing alive. */
++        s_d3d.draw_count = 0;
++        s_d3d.vb_offset = 0;
++        s_d3d.vp_vb_offset = 0;
++        Sleep(16);
++        return;
++    }
+     const uint64_t start = ps3_gp_begin(PS3_GP_RENDER);
+     render_frame_impl();
+     ps3_gp_end(PS3_GP_RENDER, start);
+@@ -14133,5 +14155,7 @@
+ void rsx_d3d12_backend_set_button_prompts(int style) { (void)style; }
+ void rsx_d3d12_backend_set_duel_button_prompts(int left, int right) { (void)left; (void)right; }
+ int  rsx_d3d12_backend_get_button_prompts(void) { return 0; }
++void rsx_d3d12_backend_set_render_paused(int paused) { (void)paused; }
++int  rsx_d3d12_backend_is_render_paused(void) { return 0; }
+ 
+ #endif /* _WIN32 */

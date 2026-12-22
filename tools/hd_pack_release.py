@@ -32,10 +32,11 @@ DEFAULT_SOURCE = Path("bakugan-recomp/assets/hd_textures")
 DEFAULT_REPO = "Mauryln/Bakugan-Battle-Brawlers-PS3-Mods"
 GAME_IDS = ["BLES00758", "BLUS30356"]
 
-README = """Bakugan: Battle Brawlers - HD texture pack 2.0 (optional)
+README_TEMPLATE = """Bakugan: Battle Brawlers - HD texture pack {version} (optional)
 
 4K upscaled 2D UI, bitmap fonts, character portraits, menus, and 2D backgrounds
-(76 BC7 DDS textures), generated from your own copy of the game.
+({dds_count} BC7 DDS textures, {hdp_count} localized HDP deltas), generated from
+your own copy of the game.
 This pack does not contain game code and is not required to play.
 
 Install it from RecompLauncher (Easy Setup tick), BakuganLauncher.exe, or
@@ -65,6 +66,8 @@ def main() -> int:
     ap.add_argument("--port-min", default="", help="minimum port version that reads this pack")
     ap.add_argument("--repo", default=DEFAULT_REPO)
     ap.add_argument("--tag", default="", help="release tag (default hd-textures-<version>)")
+    ap.add_argument("--allow-no-hdp", action="store_true",
+                    help="allow packaging a pack with 0 localized *.hdp delta files")
     args = ap.parse_args()
 
     if not args.source.is_dir():
@@ -74,6 +77,8 @@ def main() -> int:
 
     wanted = [r["hash"] for r in csv.DictReader(args.list.open(encoding="utf-8"), delimiter="\t")]
     files = []
+    dds_count = 0
+    hdp_count = 0
     missing = 0
     for h in wanted:
         hits = list(args.source.glob(h + "*.dds"))
@@ -82,10 +87,14 @@ def main() -> int:
             continue
         p = hits[0]
         files.append({"name": p.name, "size": p.stat().st_size, "sha256": sha256(p)})
+        dds_count += 1
     for p in sorted(args.source.glob("*.hdp")):
         files.append({"name": p.name, "size": p.stat().st_size, "sha256": sha256(p)})
+        hdp_count += 1
     if not files:
         raise SystemExit("no DDS matched the list; did you bake with tools/hd_pack_bake.py?")
+    if hdp_count == 0 and not args.allow_no_hdp:
+        raise SystemExit("no localized *.hdp deltas found in source; pass --allow-no-hdp to override")
     if missing:
         print(f"warning: {missing} selected asset(s) have no DDS and are left out")
 
@@ -105,8 +114,9 @@ def main() -> int:
         "total_bytes": sum(f["size"] for f in files),
     }
 
+    readme = README_TEMPLATE.format(version=version, dds_count=dds_count, hdp_count=hdp_count)
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-        z.writestr("readme.txt", README)
+        z.writestr("readme.txt", readme)
         z.writestr("hd_textures/manifest.json", json.dumps(manifest, indent=1) + "\n")
         for f in files:
             z.write(args.source / f["name"], "hd_textures/" + f["name"])

@@ -13,11 +13,12 @@ struct Layout {
 };
 Layout measure_layout(const RECT &client);
 void initialize(const std::wstring &directory);
+Gdiplus::Bitmap *card_image(int style, const std::wstring &pack);
 void shutdown();
 void paint(HWND window, HDC dc, bool mods_tab = false);
 HBRUSH control_color(HWND child, HDC dc, bool footer);
 void track_button(HWND button);
-void draw_button(const DRAWITEMSTRUCT &item, bool primary);
+void draw_button(const DRAWITEMSTRUCT &item, bool primary, Gdiplus::Bitmap *preview = nullptr);
 void draw_combo(const DRAWITEMSTRUCT &item);
 Gdiplus::Bitmap *controller_image();
 } // namespace launcher_theme

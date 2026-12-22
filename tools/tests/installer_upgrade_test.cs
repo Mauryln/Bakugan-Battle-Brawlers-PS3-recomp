@@ -256,6 +256,24 @@ internal static class InstallerUpgradeTest
         Check(!Directory.Exists(Path.Combine(folderInstall, "shaders")), "shaders/ was not removed.");
         Check(!Directory.Exists(Path.Combine(folderInstall, "game")), "game/ was not removed.");
 
-        Console.WriteLine("PASS: read-only ISO repair, 1.2.0 upgrade without ISO, folder/PS3_GAME install, overlap & save guards, NTSC-U serial/selection, uninstaller cleanup, and zero-rpcs3 installed tree.");
+        // Self-update payload apply on portable directory (no game/ required, preserves mods & player.ini)
+        string portableDir = Path.Combine(fixture, "portable-update");
+        Directory.CreateDirectory(Path.Combine(portableDir, "mods", "ds_music"));
+        string portableLauncher = Path.Combine(portableDir, "BakuganLauncher.exe");
+        File.Copy(args[1], portableLauncher);
+        string portableIni = Path.Combine(portableDir, "player.ini");
+        File.WriteAllText(portableIni, "[Graphics]\nFPS=30\n");
+        string portableMod = Path.Combine(portableDir, "mods", "ds_music", ".installed");
+        File.WriteAllText(portableMod, "abc123");
+        log.Clear();
+        Installer.ApplyPayloadUpdate(portableDir, log);
+        Check(File.ReadAllBytes(portableLauncher).SequenceEqual(File.ReadAllBytes(payloadLauncher)),
+              "ApplyPayloadUpdate must overwrite BakuganLauncher.exe.");
+        Check(File.ReadAllText(portableIni) == "[Graphics]\nFPS=30\n",
+              "ApplyPayloadUpdate must preserve player.ini.");
+        Check(File.ReadAllText(portableMod) == "abc123",
+              "ApplyPayloadUpdate must preserve mods/.");
+
+        Console.WriteLine("PASS: read-only ISO repair, 1.2.0 upgrade without ISO, folder/PS3_GAME install, overlap & save guards, NTSC-U serial/selection, uninstaller cleanup, ApplyPayloadUpdate, and zero-rpcs3 installed tree.");
     }
 }

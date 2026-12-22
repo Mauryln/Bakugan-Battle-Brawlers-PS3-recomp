@@ -3,6 +3,14 @@
 #include <windows.h>
 #include <process.h>
 #include "input_bridge.h"
+#include "online_input_ipc.h"
+#ifdef BAKUGAN_LAN_BUILD
+#include "online_lan.h"
+#include "online_mod.h"
+#include "online_overlay.h"
+#include <filesystem>
+#endif
+#include "input_profile_client.h"
 #include "gamepad_devices.h"
 #include "input_context.h"
 #include "input_model.h"
@@ -97,8 +105,18 @@ struct RumbleTarget {
     uint16_t hi = 0;
     bool dirty = false;
 };
-SRWLOCK rumble_lock = SRWLOCK_INIT;
-std::array<RumbleTarget, MAX_PORTS> rumble_targets{};
+std::array<std::atomic<uint32_t>, MAX_PORTS> rumble_targets{};
+std::array<online::PublishedPad, MAX_PORTS> published;
+online::Room room;
+bool keyboard_host = true;
+bool physical_pair = false;
+bool lan_host = false;
+bool live_port(unsigned port) {
+#ifdef BAKUGAN_LAN_BUILD
+    if ((lan_host || lobby::hosting()) && port == 1 && room.owns(port)) return lobby::admitted();
+#endif
+    return true;
+}
 struct PortState {
     bool connected = false;
     bool is_gamepad = false;
@@ -196,25 +214,9 @@ struct WorkerInit {
 int actuator_sink(u32 port, u16 low_freq, u16 high_freq, void *) {
     if (port >= MAX_PORTS)
         return 0;
-    AcquireSRWLockExclusive(&rumble_lock);
-    auto &t = rumble_targets[port];
-    const bool changed = t.lo != low_freq || t.hi != high_freq;
-    if (changed) {
-        t.lo = low_freq;
-        t.hi = high_freq;
-        t.dirty = true;
-    }
-    ReleaseSRWLockExclusive(&rumble_lock);
-    static const bool trace = getenv("BAKUGAN_INPUT_TRACE") != nullptr;
-    if (trace) {
-        static ULONGLONG last_ms = 0;
-        const ULONGLONG now_ms = GetTickCount64();
-        if (changed || now_ms - last_ms >= 250) {
-            last_ms = now_ms;
-            fprintf(stderr, "[input] actuator port=%u lo=%u hi=%u changed=%d\n", port,
-                    low_freq, high_freq, changed ? 1 : 0);
-        }
-    }
+    if (!live_port(port)) return 1;
+    if (!room.actuator_sink(port, low_freq, high_freq))
+        rumble_targets[port] = uint32_t(low_freq) | (uint32_t(high_freq) << 16);
     return 1;
 }
 ps3_host_pad_report neutral_report() {
@@ -229,12 +231,14 @@ ps3_host_pad_report neutral_report() {
 int provider(u32 port, ps3_host_pad_report *out, void *) {
     if (port >= MAX_PORTS)
         return 0;
-    AcquireSRWLockShared(&lock);
-    const bool ok = ports[port].connected;
-    if (ok)
-        *out = bakugan_savedata_overlay_active() ? neutral_report() : ports[port].report;
-    ReleaseSRWLockShared(&lock);
-    return ok ? 1 : 0;
+    if (!live_port(port)) return 0;
+    const auto value = published[port].read();
+    const bool reserved = room.owns(port);
+    if (!value.attached && !reserved) return 0;
+    const bool muted = bakugan_savedata_overlay_active() ||
+                       (reserved && !room.servers[port].connected());
+    *out = muted ? neutral_report() : value.report;
+    return 1;
 }
 unsigned exit_buttons(const ps3_host_pad_report& report) {
     using Dialog = player::ExitDialog;
@@ -249,9 +253,14 @@ unsigned exit_buttons(const ps3_host_pad_report& report) {
 bool focused(HWND &hwnd) {
     hwnd = GetForegroundWindow();
     DWORD pid = 0;
-    if (!hwnd || IsIconic(hwnd) || !GetWindowThreadProcessId(hwnd, &pid) ||
-        pid != GetCurrentProcessId())
-        return false;
+    if (!hwnd || IsIconic(hwnd) || !GetWindowThreadProcessId(hwnd, &pid)) return false;
+#ifdef BAKUGAN_LAN_BUILD
+    if (lan_host && pid != GetCurrentProcessId()) {
+        hwnd = reinterpret_cast<HWND>(lobby::focused_game(pid));
+        return hwnd != nullptr;
+    }
+#endif
+    if (pid != GetCurrentProcessId()) return false;
     char cls[32]{};
     return GetClassNameA(hwnd, cls, sizeof cls) > 0 && std::strcmp(cls, "ps3recomp_d3d12") == 0;
 }
@@ -457,7 +466,8 @@ ps3_host_pad_report to_host_report(const player::Report &r) {
         out.sensors[i] = r.sensors[i];
     return out;
 }
-ps3_host_pad_report sample_gamepad(player::Device *device, int port, bool foreground, ULONGLONG now,
+ps3_host_pad_report sample_gamepad(const player::Config &config, player::Device *device,
+                                   int port, bool foreground, ULONGLONG now,
                                    float dt_sec, PortState &state, bool shake_battle,
                                    bool rolling_active = false,
                                    player::HostMotion *out_motion = nullptr) {
@@ -615,7 +625,8 @@ unsigned __stdcall run(void *arg) {
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     auto *init = static_cast<WorkerInit *>(arg);
     std::string sdl_error;
-    if (!pads.init(sdl_error)) {
+    if (!pads.init(sdl_error, physical_pair ? player::GamepadProfile::PlayStation
+                                             : player::GamepadProfile::Count)) {
         fprintf(stderr, "[input] SDL3 init failed: %s\n", sdl_error.c_str());
         if (init) {
             init->ok = false;
@@ -643,6 +654,15 @@ unsigned __stdcall run(void *arg) {
     };
     std::array<AppliedRumble, MAX_PORTS> applied_rumble{};
     player::ExitDialog exit_dialog;
+    player::RoomSeats seats;
+    std::array<player::Config, player::kMaxPlayerPorts> local_configs;
+    local_configs.fill(config);
+    std::array<player::ProfilePad, player::kMaxPlayerPorts> guest_pads{};
+    std::vector<uint32_t> ids;
+    std::array<RumbleTarget, MAX_PORTS> targets{};
+    bool test_motors = getenv("BAKUGAN_RUMBLE_TEST") != nullptr;
+    bool rumble_test = test_motors && !physical_pair;
+    ULONGLONG pair_test_start = 0;
     bool first_tick = true;
     while (first_tick || WaitForSingleObject(stop_event, 4) == WAIT_TIMEOUT) {
         auto tick_now = std::chrono::steady_clock::now();
@@ -660,7 +680,6 @@ unsigned __stdcall run(void *arg) {
         }
         /* BAKUGAN_RUMBLE_TEST=1 proves the SDL/host chain on this machine
          * without waiting for a title event: every pad buzzes once for 1.5 s. */
-        static bool rumble_test = getenv("BAKUGAN_RUMBLE_TEST") != nullptr;
         if (rumble_test) {
             rumble_test = false;
             for (const auto &d : pads.devices()) {
@@ -689,8 +708,18 @@ unsigned __stdcall run(void *arg) {
         }
         HWND hwnd = nullptr;
         bool foreground = focused(hwnd);
-        const player::PortAssignment assignment =
-            player::assign_player_ports(config.input, static_cast<int>(ordered.size()), config.pc_controls, vm.active);
+        player::PortAssignment assignment;
+        if (const unsigned reserved = room.reserved.load()) {
+            ids.clear();
+            for (auto *d : ordered) ids.push_back(d->id);
+            assignment = seats.assign(ids, keyboard_host, reserved);
+        } else {
+            assignment = player::assign_player_ports(config.input, static_cast<int>(ordered.size()),
+                                                     config.pc_controls, vm.active);
+        }
+        if (physical_pair && test_motors && !pair_test_start && foreground &&
+            assignment.gamepad_index[0] >= 0 && room.servers[1].connected())
+            pair_test_start = now;
         if (assignment.keyboard_port < 0 || !foreground) {
             release_cursor_clip(capture.clipped);
             capture.window = nullptr;
@@ -714,7 +743,8 @@ unsigned __stdcall run(void *arg) {
         const bool motion_minigame = shake_context != 0 &&
             (active_context == player::GameInputContext::PowerBattle ||
              active_context == player::GameInputContext::SyncBattle);
-        for (int p = 0; p < assignment.gamepad_count; ++p) {
+        for (int p = 0; p < player::kMaxPlayerPorts; ++p) {
+            if (assignment.gamepad_index[p] < 0) continue;
             player::Device *dev = ordered[static_cast<size_t>(assignment.gamepad_index[p])];
             for (int old_p = 0; old_p < player::kMaxPlayerPorts; ++old_p) {
                 if (ports[old_p].connected && ports[old_p].is_gamepad &&
@@ -735,7 +765,7 @@ unsigned __stdcall run(void *arg) {
             const bool rolling_active = foreground && !rolling_overlay_open &&
                 player::is_rolling_port(p, current_flip);
             next_ports[p].report =
-                sample_gamepad(dev, p, foreground, now, dt_sec, next_ports[p], shake_battle,
+                sample_gamepad(local_configs[p], dev, p, foreground, now, dt_sec, next_ports[p], shake_battle,
                                rolling_active, &sampled_motion);
             dialog_buttons |= exit_buttons(next_ports[p].report);
             if (p == 0)
@@ -773,6 +803,52 @@ unsigned __stdcall run(void *arg) {
                 next_ports[i].report = neutral_report();
             }
         }
+#ifdef BAKUGAN_LAN_BUILD
+        // Forward J1's unmuted semantic gamepad directly to the online overlay BEFORE
+        // guest-input muting (bakugan_savedata_overlay_active) suppresses cellPad reports.
+        if (foreground && bakugan::online_mod::is_active() &&
+            bakugan::online_ui::overlay_is_visible() &&
+            exit_dialog.selection() == player::ExitDialog::Closed) {
+            const ps3_host_pad_report *j1_src = nullptr;
+            for (int p = 0; p < player::kMaxPlayerPorts; ++p) {
+                if (next_ports[p].connected && next_ports[p].is_gamepad) {
+                    j1_src = &next_ports[p].report;
+                    break;
+                }
+            }
+            if (!j1_src && next_ports[0].connected) j1_src = &next_ports[0].report;
+            if (j1_src) {
+                bakugan::online_ui::overlay_feed_j1_pad(j1_src->buttons, j1_src->lx, j1_src->ly, now);
+            }
+        }
+#endif
+        player::PortPromptStyles remote_styles{}, guest_overrides{};
+        for (int p = 1; p < player::kMaxPlayerPorts; ++p) {
+            if (!room.owns(p) || !live_port(p)) continue;
+            const auto remote = room.servers[p].sample();
+            next_ports[p].connected = true; // claim even while neutral to prevent HLE fallback
+            auto &model = guest_pads[p];
+            if (!remote.attached) {
+                model.reset();
+                continue;
+            }
+            remote_styles[p] = player::prompt_style_for_gamepad_profile(
+                static_cast<player::GamepadProfile>(remote.family));
+            guest_overrides[p] = remote.profile.settings.prompts;
+            if (!foreground || rolling_overlay_open) {
+                model.reset();
+            } else if (remote.mode == online::InputFrame::Mode::Profile) {
+                const bool shake = motion_minigame ||
+                    now < shake_read_until[p].load(std::memory_order_relaxed);
+                next_ports[p].report = to_host_report(model.evaluate(
+                    remote.profile, remote.route.session, remote.route.generation, dt_sec, now,
+                    shake, player::is_rolling_port(p, current_flip)));
+            } else {
+                next_ports[p].report = remote.report;
+            }
+        }
+        next_prompt_styles = player::resolve_port_prompt_styles(next_prompt_styles, std::nullopt,
+                                                                 remote_styles, guest_overrides);
         const bool exit_overlay_open = bakugan_savedata_overlay_active();
         const bool exit_video_active = rsx_d3d12_backend_video_active() != 0;
         const auto title_seen = title_screen_seen.load(std::memory_order_relaxed);
@@ -794,6 +870,12 @@ unsigned __stdcall run(void *arg) {
                                  kb_sixaxis, kb_pulse, kb_rolling_assist);
             for (auto& port : next_ports)
                 port.report = neutral_report();
+        }
+        for (int i = 0; i < MAX_PORTS; ++i) {
+            online::Snapshot sample;
+            sample.attached = next_ports[i].connected;
+            sample.report = next_ports[i].report;
+            published[i].publish(sample);
         }
         AcquireSRWLockExclusive(&lock);
         for (int i = 0; i < MAX_PORTS; ++i)
@@ -821,13 +903,25 @@ unsigned __stdcall run(void *arg) {
             player::should_show_os_cursor(mouse_controls, j1_drawn, video_active, os_cursor);
         rsx_d3d12_backend_set_cursor_visible(cursor_visible);
 
-        std::array<RumbleTarget, MAX_PORTS> targets{};
-        AcquireSRWLockExclusive(&rumble_lock);
-        for (int i = 0; i < MAX_PORTS; ++i) {
-            targets[i] = rumble_targets[i];
-            rumble_targets[i].dirty = false;
+        // Exercise both normal actuator routes once, in an unmistakable order.
+        if (pair_test_start) {
+            const auto elapsed = now - pair_test_start;
+            actuator_sink(0, elapsed < 450 ? 42000 : 0, elapsed < 450 ? 22000 : 0, nullptr);
+            actuator_sink(1, elapsed >= 900 && elapsed < 1350 ? 42000 : 0,
+                         elapsed >= 900 && elapsed < 1350 ? 22000 : 0, nullptr);
+            if (elapsed >= 1350) {
+                test_motors = false;
+                pair_test_start = 0;
+            }
         }
-        ReleaseSRWLockExclusive(&rumble_lock);
+        static const bool rumble_trace = getenv("BAKUGAN_INPUT_TRACE") != nullptr;
+        for (int i = 0; i < MAX_PORTS; ++i) {
+            const auto packed = rumble_targets[i].load();
+            const uint16_t lo = uint16_t(packed), hi = uint16_t(packed >> 16);
+            targets[i] = {lo, hi, targets[i].lo != lo || targets[i].hi != hi};
+            if (rumble_trace && targets[i].dirty)
+                fprintf(stderr, "[input] actuator port=%d lo=%u hi=%u changed=1\n", i, unsigned(lo), unsigned(hi));
+        }
 
         for (int p = 0; p < MAX_PORTS; ++p) {
             const SDL_JoystickID cur_id = next_ports[p].is_gamepad ? next_ports[p].device_id : 0;
@@ -856,12 +950,11 @@ unsigned __stdcall run(void *arg) {
          * contribute, so a stale request on an unplugged port cannot buzz. */
         uint16_t orphan_lo = 0, orphan_hi = 0;
         for (int p = 0; p < MAX_PORTS; ++p) {
-            if (next_ports[p].connected && !next_ports[p].is_gamepad) {
+            if (next_ports[p].connected && !next_ports[p].is_gamepad && !room.owns(p)) {
                 orphan_lo = std::max(orphan_lo, targets[p].lo);
                 orphan_hi = std::max(orphan_hi, targets[p].hi);
             }
         }
-        static const bool rumble_trace = getenv("BAKUGAN_INPUT_TRACE") != nullptr;
         for (int p = 0; p < MAX_PORTS; ++p) {
             const SDL_JoystickID cur_id = next_ports[p].is_gamepad ? next_ports[p].device_id : 0;
             SDL_Gamepad *cur_pad = cur_id ? pads.handle_by_id(cur_id) : nullptr;
@@ -941,23 +1034,62 @@ bool bakugan_input_install() {
             return true;
         std::wstring cfg_path = player::config_path();
         if (!cfg_path.empty())
-            player::load(config, cfg_path, nullptr);
+            player::load(config, cfg_path, nullptr, !getenv("BAKUGAN_IPC_SIM") && !getenv("BAKUGAN_LAN_HOST"));
         else
             config = player::defaults();
     } else if (n >= 32768) {
         return false;
     } else {
         std::wstring error;
-        if (!player::load(config, path, &error)) {
+        if (!player::load(config, path, &error, !getenv("BAKUGAN_IPC_SIM") && !getenv("BAKUGAN_LAN_HOST"))) {
             fprintf(stderr, "[input] config failed\n");
             return false;
         }
+    }
+    physical_pair = false;
+    std::optional<online::Family> simulation;
+    if (const char *sim = getenv("BAKUGAN_IPC_SIM"); sim && *sim) {
+        if (!strcmp(sim, "ps4-switch")) {
+            const auto guest = player::guest_config_path();
+            if (!player::separate_guest_config(guest, player::config_path()) ||
+                (n && !player::separate_guest_config(guest, path))) {
+                fprintf(stderr, "[input] J2 requires an isolated guest profile\n");
+                return false;
+            }
+            physical_pair = true;
+            simulation = online::Family::Nintendo;
+        } else if (!strcmp(sim, "ps")) simulation = online::Family::PlayStation;
+        else if (!strcmp(sim, "xbox")) simulation = online::Family::Xbox;
+        else if (!strcmp(sim, "nintendo")) simulation = online::Family::Nintendo;
+        else if (!strcmp(sim, "generic")) simulation = online::Family::Generic;
+        else return false;
+        const char *host = getenv("BAKUGAN_IPC_HOST");
+        keyboard_host = !physical_pair && (!host || strcmp(host, "pad") != 0);
+        config.input = keyboard_host ? player::InputMode::Auto : player::InputMode::Gamepad;
+        config.pc_controls = keyboard_host;
+    }
+    const char *lan = getenv("BAKUGAN_LAN_HOST");
+    lan_host = lan && *lan;
+    if (lan_host) {
+        if (simulation) return false;
+#ifdef BAKUGAN_LAN_BUILD
+        physical_pair = lobby::desktop_mode();
+        if (physical_pair && strcmp(lan, "127.0.0.1")) return false;
+#else
+        fprintf(stderr, "[LAN] Missing private fork SDK at build time\n");
+        return false;
+#endif
+        const auto *host = getenv("BAKUGAN_IPC_HOST");
+        keyboard_host = !physical_pair && host && !strcmp(host, "keyboard");
+        config.input = keyboard_host ? player::InputMode::Auto : player::InputMode::Gamepad;
+        config.pc_controls = keyboard_host;
     }
     if (!config.pc_controls || config.input == player::InputMode::Gamepad)
         _putenv_s("PAD_NO_KEYBOARD", "1");
     config.button_prompts = player::resolve_button_prompts(config);
     player_one_prompt_override.reset();
-    if (config.button_prompts != L"auto") {
+    // Desktop dual-pad mode locks J1 to PlayStation and J2 to Nintendo, so ignore J1's saved prompt override.
+    if (!physical_pair && config.button_prompts != L"auto") {
         player_one_prompt_override =
             player::resolve_prompt_style(config.button_prompts, player::ButtonPromptStyle::PlayStation);
     }
@@ -969,7 +1101,7 @@ bool bakugan_input_install() {
     for (int i = 0; i < MAX_PORTS; ++i) {
         ports[i] = {};
         ports[i].report = neutral_report();
-        rumble_targets[i] = {};
+        rumble_targets[i] = 0;
         shake_read_until[i].store(0, std::memory_order_relaxed);
     }
     pc_mouse_port.store(-1, std::memory_order_relaxed);
@@ -981,9 +1113,19 @@ bool bakugan_input_install() {
         stop_event = nullptr;
         return false;
     }
+    const auto source = physical_pair ? online::Source::SwitchPro : online::Source::Keyboard;
+    if (simulation && !online::start_simulator(room, *simulation, source)) {
+        fprintf(stderr, "[input] J2 IPC simulator startup failed\n");
+        CloseHandle(init_ready);
+        CloseHandle(stop_event);
+        stop_event = nullptr;
+        return false;
+    }
+    if (lan_host) room.reserved = 1u << 1;
     WorkerInit init{init_ready, false};
     worker = (HANDLE)_beginthreadex(nullptr, 0, run, &init, 0, nullptr);
     if (!worker) {
+        room.stop();
         CloseHandle(init_ready);
         CloseHandle(stop_event);
         stop_event = nullptr;
@@ -992,12 +1134,20 @@ bool bakugan_input_install() {
     WaitForSingleObject(init_ready, INFINITE);
     CloseHandle(init_ready);
     if (!init.ok) {
+        room.stop();
         WaitForSingleObject(worker, INFINITE);
         CloseHandle(worker);
         CloseHandle(stop_event);
         worker = stop_event = nullptr;
         return false;
     }
+#ifdef BAKUGAN_LAN_BUILD
+    if (lan_host && !lobby::start_host(room,
+            std::filesystem::path(player::config_path()).parent_path().wstring())) {
+        room.reserved = 0;
+        fprintf(stderr, "[LAN] Invalid private LAN address\n");
+    }
+#endif
     installed = true;
     ppu_register_function(0x002A74E0, observe_shake_sensor_read);
     ps3_pad_set_host_provider(provider, nullptr);
@@ -1027,7 +1177,30 @@ void bakugan_input_shutdown() {
     CloseHandle(worker);
     CloseHandle(stop_event);
     worker = stop_event = nullptr;
+#ifdef BAKUGAN_LAN_BUILD
+    lobby::ui_close_all();
+    if (lan_host) lobby::stop_host();
+#endif
+    room.stop();
     installed = false;
+}
+
+bool bakugan_online_start_host(bool is_public) {
+#ifdef BAKUGAN_LAN_BUILD
+    if (!bakugan::online_mod::is_active()) return false;
+    const auto data_dir = std::filesystem::path(player::config_path()).parent_path().wstring();
+    return lobby::ui_start_host(room, data_dir, "", is_public);
+#else
+    (void)is_public;
+    return false;
+#endif
+}
+
+void bakugan_online_stop_all() {
+#ifdef BAKUGAN_LAN_BUILD
+    lobby::ui_close_all();
+    room.reserved &= ~(1u << 1);
+#endif
 }
 bool bakugan_input_gamepad_snapshot(ps3_host_pad_report *out) {
     if (!installed)
@@ -1038,6 +1211,23 @@ bool bakugan_input_gamepad_snapshot(ps3_host_pad_report *out) {
     return true;
 }
 
+bool bakugan_input_j1_pad_snapshot(ps3_host_pad_report *out) {
+    if (!installed || !out)
+        return false;
+    AcquireSRWLockShared(&lock);
+    for (int p = 0; p < player::kMaxPlayerPorts; ++p) {
+        if (ports[p].connected && ports[p].is_gamepad) {
+            *out = ports[p].report;
+            ReleaseSRWLockShared(&lock);
+            return true;
+        }
+    }
+    const bool ok = ports[0].connected;
+    if (ok) *out = ports[0].report;
+    ReleaseSRWLockShared(&lock);
+    return ok;
+}
+
 bool bakugan_input_pc_controls_enabled() {
     return installed.load() && config.pc_controls && config.input != player::InputMode::Gamepad;
 }
@@ -1046,7 +1236,7 @@ bool bakugan_input_gamepad_owns_port(unsigned port) {
     if (port >= MAX_PORTS || !installed.load(std::memory_order_relaxed))
         return false;
     AcquireSRWLockShared(&lock);
-    const bool owned = ports[port].connected && ports[port].is_gamepad;
+    const bool owned = ports[port].connected && (ports[port].is_gamepad || room.owns(port));
     ReleaseSRWLockShared(&lock);
     return owned;
 }

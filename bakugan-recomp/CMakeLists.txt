@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.23)
 project(BakuganRecomp
-    VERSION 1.5.2.9
+    VERSION 1.5.3
     LANGUAGES C CXX
     DESCRIPTION "Bakugan: Battle Brawlers (BLES00758) native port - ps3recomp"
 )
@@ -245,6 +245,7 @@ add_executable(${PROJECT_NAME}
     stubs.cpp
     savedata_overlay.cpp
     scene_state.cpp
+    challenge_mode.cpp
     ${PS3RECOMP_SCAFFOLD}
     ${HLE_NID_TABLE}
     ${RECOMP_SOURCES}
@@ -267,6 +268,19 @@ else()
     message(FATAL_ERROR "BAKUGAN_REGION must be EU or US, got '${BAKUGAN_REGION}'")
 endif()
 message(STATUS "Game region:     ${BAKUGAN_REGION}")
+
+# Direct calls bypass the PPU dispatch table. Generate private probe variants
+# in the build tree, never changing the original lifts or their offline calls.
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+set(manual_generator "${CMAKE_CURRENT_SOURCE_DIR}/../tools/generate_manual_probes.py")
+set(manual_probes "${CMAKE_CURRENT_BINARY_DIR}/manual_probes.cpp")
+add_custom_command(OUTPUT "${manual_probes}"
+    COMMAND "${Python3_EXECUTABLE}" "${manual_generator}" "${RECOMP_DIR}"
+            "${manual_probes}" "${BAKUGAN_REGION}"
+    DEPENDS "${manual_generator}" ${RECOMP_SOURCES}
+    VERBATIM)
+target_sources(${PROJECT_NAME} PRIVATE "${manual_probes}")
+set_property(SOURCE "${manual_probes}" APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # The lifted SPU sources use bare #include "spu_context.h". Scope that include
 # directory (and their flags) to those TUs alone: adding it to the whole target
@@ -404,10 +418,77 @@ if(WIN32)
     )
 
     include(cmake/SDL3.cmake)
-    target_sources(${PROJECT_NAME} PRIVATE input_bridge.cpp input_context.cpp player_config.cpp gamepad_devices.cpp)
+    add_library(OnlineInputIPC STATIC online_input_ipc.cpp)
+    target_include_directories(OnlineInputIPC PRIVATE "${PS3RECOMP_DIR}/include")
+    target_link_libraries(OnlineInputIPC PRIVATE bcrypt advapi32 user32)
+    add_library(InputProfileClient STATIC input_profile_client.cpp gamepad_devices.cpp player_config.cpp)
+    target_include_directories(InputProfileClient PUBLIC "${BAKUGAN_SDL3_ROOT}/include")
+    target_link_libraries(InputProfileClient PUBLIC "${BAKUGAN_SDL3_LIBRARY}" user32)
+    add_library(OnlineLobby STATIC online_lobby.cpp online_firebase.cpp)
+    target_link_libraries(OnlineLobby PRIVATE bcrypt winhttp ws2_32 shell32)
+    add_executable(OnlineLobbyTest EXCLUDE_FROM_ALL ../tools/tests/online_lobby_test.cpp)
+    target_link_libraries(OnlineLobbyTest PRIVATE OnlineLobby)
+    target_sources(${PROJECT_NAME} PRIVATE bakugan_ui_assets.cpp)
+    target_link_libraries(${PROJECT_NAME} PRIVATE gdiplus)
+    # Camera and portrait requests bypass the dispatch table. Redirect only the
+    # calling translation units, keeping the stock loaders in unit 000.
+    set_property(SOURCE "${RECOMP_DIR}/ppu_recomp_002.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS func_00034838=extra_portrait_load)
+    set_property(SOURCE "${RECOMP_DIR}/ppu_recomp_003.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS func_0004D508=extra_camera_load)
+    option(BAKUGAN_ENABLE_LAN_BUILD "Include experimental online multiplayer in game executable" OFF)
+    set(BAKUGAN_LAN_SDK "${CMAKE_CURRENT_SOURCE_DIR}/../../bakugan-ipc-upstream/moonlight-qt/libs/windows"
+        CACHE PATH "Moonlight Qt v25 x64 development dependencies for the private LAN lab")
+    if(BAKUGAN_ENABLE_LAN_BUILD AND EXISTS "${BAKUGAN_LAN_SDK}/include/x64/openssl/ssl.h")
+        add_library(BakuganInput SHARED lan_input_adapter.cpp lan_audio.cpp)
+        target_include_directories(BakuganInput PRIVATE "${PS3RECOMP_DIR}/include")
+        target_link_libraries(BakuganInput PRIVATE InputProfileClient OnlineInputIPC mmdevapi ole32)
+        add_library(OnlineLan STATIC online_lan.cpp)
+        target_include_directories(OnlineLan PRIVATE "${BAKUGAN_LAN_SDK}/include/x64" "${PS3RECOMP_DIR}/include")
+        target_link_libraries(OnlineLan PRIVATE OnlineLobby OnlineInputIPC ws2_32 advapi32 user32
+            "${BAKUGAN_LAN_SDK}/lib/x64/libssl.lib" "${BAKUGAN_LAN_SDK}/lib/x64/libcrypto.lib")
+        add_executable(BakuganLan lan_join.cpp)
+        target_link_libraries(BakuganLan PRIVATE InputProfileClient)
+        target_sources(${PROJECT_NAME} PRIVATE online_overlay.cpp)
+        set_property(SOURCE input_bridge.cpp savedata_overlay.cpp stubs.cpp bakugan_ui_assets.cpp online_overlay.cpp
+            APPEND PROPERTY COMPILE_DEFINITIONS BAKUGAN_LAN_BUILD)
+        target_compile_definitions(OnlineLobbyTest PRIVATE BAKUGAN_LAN_BUILD)
+        add_executable(OnlineOverlayTest EXCLUDE_FROM_ALL
+            ../tools/tests/online_overlay_test.cpp online_overlay.cpp bakugan_ui_assets.cpp)
+        target_include_directories(OnlineOverlayTest PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}" "${PS3RECOMP_DIR}/include" "${PS3RECOMP_DIR}/libs/codec")
+        target_link_libraries(OnlineOverlayTest PRIVATE OnlineLobby InputProfileClient gdiplus user32)
+        target_compile_definitions(OnlineOverlayTest PRIVATE BAKUGAN_LAN_BUILD)
+        foreach(target ${PROJECT_NAME} BakuganLan OnlineLobbyTest)
+            target_link_libraries(${target} PRIVATE OnlineLan delayimp)
+            target_link_options(${target} PRIVATE /DELAYLOAD:libcrypto-3-x64.dll /DELAYLOAD:libssl-3-x64.dll)
+            add_dependencies(${target} BakuganInput)
+        endforeach()
+        target_include_directories(BakuganLan PRIVATE "${PS3RECOMP_DIR}/include")
+        target_include_directories(OnlineLobbyTest PRIVATE "${PS3RECOMP_DIR}/include")
+        foreach(dep libssl-3-x64 libcrypto-3-x64)
+            configure_file("${BAKUGAN_LAN_SDK}/lib/x64/${dep}.dll" "${CMAKE_CURRENT_BINARY_DIR}/${dep}.dll" COPYONLY)
+        endforeach()
+    endif()
+    add_executable(OnlinePadSim online_pad_sim.cpp)
+    target_link_libraries(OnlinePadSim PRIVATE InputProfileClient)
+    bakugan_copy_sdl3(OnlinePadSim)
+    add_executable(OnlineInputTest EXCLUDE_FROM_ALL ../tools/tests/online_input_test.cpp)
+    foreach(target OnlinePadSim OnlineInputTest)
+        target_include_directories(${target} PRIVATE "${PS3RECOMP_DIR}/include")
+        target_link_libraries(${target} PRIVATE OnlineInputIPC)
+    endforeach()
+    add_dependencies(OnlineInputTest OnlinePadSim)
+    if(BAKUGAN_ENABLE_LAN_BUILD)
+        add_dependencies(${PROJECT_NAME} OnlinePadSim)
+        target_link_libraries(${PROJECT_NAME} PRIVATE OnlineInputIPC)
+    else()
+        set_property(SOURCE input_bridge.cpp APPEND PROPERTY COMPILE_DEFINITIONS BAKUGAN_NO_ONLINE_IPC)
+    endif()
+    target_sources(${PROJECT_NAME} PRIVATE input_bridge.cpp input_context.cpp input_profile_client.cpp player_config.cpp gamepad_devices.cpp)
     # Keep SDL headers scoped: changing every lifted PPU compile command would
     # trigger a large rebuild even though the lifts do not use host input.
-    set_source_files_properties(input_bridge.cpp input_context.cpp player_config.cpp gamepad_devices.cpp
+    set_source_files_properties(input_bridge.cpp input_context.cpp input_profile_client.cpp player_config.cpp gamepad_devices.cpp
         PROPERTIES INCLUDE_DIRECTORIES "${BAKUGAN_SDL3_ROOT}/include")
     target_link_libraries(${PROJECT_NAME} PRIVATE "${BAKUGAN_SDL3_LIBRARY}")
     target_link_options(${PROJECT_NAME} PRIVATE
@@ -436,7 +517,9 @@ if(WIN32)
         "BAKUGAN_VERSION=\"${PROJECT_VERSION}\"")
     target_include_directories(BakuganLauncher PRIVATE "${BAKUGAN_SDL3_ROOT}/include")
     target_link_libraries(BakuganLauncher PRIVATE
-        user32 comdlg32 gdi32 gdiplus comctl32 shell32 winhttp "${BAKUGAN_SDL3_LIBRARY}")
+        user32 comdlg32 gdi32 gdiplus comctl32 shell32 ole32 winhttp bcrypt "${BAKUGAN_SDL3_LIBRARY}")
+    add_executable(ModCatalogTest EXCLUDE_FROM_ALL ../tools/tests/mod_catalog_test.cpp)
+    target_include_directories(ModCatalogTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_options(BakuganLauncher PRIVATE
         /RELEASE /OPT:REF /OPT:ICF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /MANIFEST:NO
         /VERSION:${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
@@ -459,6 +542,22 @@ if(WIN32)
                 "${CMAKE_CURRENT_SOURCE_DIR}/assets/launcher"
                 "$<TARGET_FILE_DIR:BakuganLauncher>/assets/launcher"
         VERBATIM)
+    # Only regenerate local artwork when the supplied source packs and disc are present.
+    set(card_sources "${CMAKE_CURRENT_SOURCE_DIR}/../360-data/Cards")
+    set(card_disc "${CMAKE_CURRENT_SOURCE_DIR}/../game/PS3_GAME/USRDIR")
+    if(EXISTS "${card_sources}/anime_cards" AND EXISTS "${card_sources}/hd_anime_card_back_design"
+       AND EXISTS "${card_disc}/D00.ARC" AND EXISTS "${card_disc}/D00.BIN")
+        set(card_tools "${CMAKE_CURRENT_SOURCE_DIR}/../tools")
+        file(GLOB card_pngs CONFIGURE_DEPENDS "${card_sources}/*/tex1_*.png")
+        add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/anime_cards.stamp"
+            COMMAND "${Python3_EXECUTABLE}" "${card_tools}/build_anime_cards.py"
+            COMMAND "${CMAKE_COMMAND}" -E touch "${CMAKE_CURRENT_BINARY_DIR}/anime_cards.stamp"
+            DEPENDS "${card_tools}/build_anime_cards.py" "${card_tools}/build_button_prompts.py"
+                    "${card_disc}/D00.ARC" "${card_disc}/D00.BIN" ${card_pngs}
+            VERBATIM)
+        add_custom_target(bakugan_card_assets DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/anime_cards.stamp")
+        add_dependencies(bakugan_launcher_assets bakugan_card_assets)
+    endif()
     add_dependencies(BakuganLauncher bakugan_launcher_assets)
     install(DIRECTORY assets/launcher DESTINATION bin/assets)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/button_prompts")
@@ -474,17 +573,25 @@ if(WIN32)
     install(FILES "${BAKUGAN_SDL3_ROOT}/lib/x64/SDL3.dll" DESTINATION bin)
     install(FILES "${BAKUGAN_SDL3_ROOT}/LICENSE.txt" DESTINATION bin/licenses RENAME SDL3.txt)
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/shaders/present.hlsl" DESTINATION bin/shaders)
+    add_executable(ManualLabTest EXCLUDE_FROM_ALL ../tools/tests/manual_lab_test.cpp
+        "${PS3RECOMP_DIR}/libs/system/cellSaveData.c")
+    target_include_directories(ManualLabTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${PS3RECOMP_DIR}/libs/system" "${PS3RECOMP_DIR}/include")
+    if(BAKUGAN_REGION STREQUAL "US")
+        target_compile_definitions(ManualLabTest PRIVATE BAKUGAN_NTSCU=1)
+    endif()
     add_executable(PlayerInputTest EXCLUDE_FROM_ALL
-        ../tools/tests/player_input_test.cpp input_context.cpp player_config.cpp gamepad_devices.cpp)
+        ../tools/tests/player_input_test.cpp input_context.cpp)
     target_include_directories(PlayerInputTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${BAKUGAN_SDL3_ROOT}/include")
-    target_link_libraries(PlayerInputTest PRIVATE user32 gdiplus "${BAKUGAN_SDL3_LIBRARY}")
+    target_link_libraries(PlayerInputTest PRIVATE InputProfileClient user32 gdiplus "${BAKUGAN_SDL3_LIBRARY}")
     bakugan_copy_sdl3(PlayerInputTest)
     add_executable(PlayerPadProviderTest EXCLUDE_FROM_ALL
-        ../tools/tests/player_pad_provider_test.cpp player_config.cpp gamepad_devices.cpp
+        ../tools/tests/player_pad_provider_test.cpp input_context.cpp
         "${PS3RECOMP_DIR}/libs/input/cellPad.c")
     target_include_directories(PlayerPadProviderTest PRIVATE
         "${PS3RECOMP_DIR}" "${PS3RECOMP_DIR}/include" "${BAKUGAN_SDL3_ROOT}/include")
-    target_link_libraries(PlayerPadProviderTest PRIVATE user32 Xinput9_1_0 "${BAKUGAN_SDL3_LIBRARY}")
+    target_link_libraries(PlayerPadProviderTest PRIVATE InputProfileClient OnlineInputIPC user32 Xinput9_1_0 "${BAKUGAN_SDL3_LIBRARY}")
+    add_dependencies(PlayerPadProviderTest OnlinePadSim)
     bakugan_copy_sdl3(PlayerPadProviderTest)
     add_executable(MoviePlaybackTest EXCLUDE_FROM_ALL
         ../tools/tests/movie_playback_test.cpp movie_audio.cpp movie_video.cpp video_decoder.cpp)
@@ -536,12 +643,27 @@ endif()
 #   - /bigobj on MSVC. A single lifted file routinely passes the 65,536-section
 #     limit of the default object format.
 if(MSVC)
-    set_source_files_properties(${RECOMP_SOURCES} PROPERTIES
+    set_source_files_properties(${RECOMP_SOURCES} "${manual_probes}" PROPERTIES
         COMPILE_OPTIONS "/w;/bigobj")
 else()
-    set_source_files_properties(${RECOMP_SOURCES} PROPERTIES
+    set_source_files_properties(${RECOMP_SOURCES} "${manual_probes}" PROPERTIES
         COMPILE_OPTIONS "-w;-ffp-contract=off")
 endif()
+
+foreach(_recomp_src IN LISTS RECOMP_SOURCES)
+    if(_recomp_src MATCHES "ppu_recomp_001\\.cpp$")
+        set_property(SOURCE "${_recomp_src}" APPEND PROPERTY
+            COMPILE_DEFINITIONS "func_0009575C=func_0009575C_orig" "func_000AFC88=func_000AFC88_orig")
+    elseif(_recomp_src MATCHES "ppu_recomp_008\\.cpp$")
+        if(BAKUGAN_REGION STREQUAL "EU")
+            set_property(SOURCE "${_recomp_src}" APPEND PROPERTY
+                COMPILE_DEFINITIONS "func_002BBAE8=func_002BBAE8_orig" "func_002BCF28=func_002BCF28_orig")
+        else()
+            set_property(SOURCE "${_recomp_src}" APPEND PROPERTY
+                COMPILE_DEFINITIONS "func_002BBA78=func_002BBA78_orig" "func_002BCEB8=func_002BCEB8_orig")
+        endif()
+    endif()
+endforeach()
 
 # ---------------------------------------------------------------------------
 # Install

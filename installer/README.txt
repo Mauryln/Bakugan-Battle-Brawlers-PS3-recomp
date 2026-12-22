@@ -32,6 +32,12 @@ como respaldo opcional por línea de comandos.
 El juego compila y guarda su caché de shaders en el primer uso. El paquete
 incluye el shader de presentación, DXC, FidelityFX y SDL3.
 
+En PAL (BLES00758), Alice y Hal-G y White Naga vienen activados por defecto.
+En Mods puedes desactivar o actualizar cada paquete por separado. Pulsa
+Guardar o Jugar para conservar tus preferencias. La primera instalación
+funciona sin descargar los mods. El instalador conserva las actualizaciones
+más recientes del perfil.
+
 La pestaña Mods descarga por separado la música de Nintendo DS y el editor
 de partidas. Puedes volver a la música de PS3 desmarcando la opción.
 
