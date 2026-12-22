@@ -54,9 +54,9 @@ Los seis archivos de la versión de Windows registraron **0 detecciones**. Cada 
 
 | File / Archivo | Bytes | SHA-256 | VirusTotal |
 | --- | ---: | --- | ---: |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.3-win64.zip` | 114 674 583 | `f52b18f9f15b0d0caedb8b8dd50e3b7ea35ab5a510fd9d48b1c7f79ce568b396` | [0/67](https://www.virustotal.com/gui/file/f52b18f9f15b0d0caedb8b8dd50e3b7ea35ab5a510fd9d48b1c7f79ce568b396) |
-| `BakuganRecomp.exe` | 58 994 176 | `c424f7b26a40daf22270f37b07ae9fba3375f793f23a1d4c9af85ea3dd95c6b2` | [0/70](https://www.virustotal.com/gui/file/c424f7b26a40daf22270f37b07ae9fba3375f793f23a1d4c9af85ea3dd95c6b2) |
-| `BakuganRecomp-US.exe` | 58 992 640 | `4fab52df6b18bb1dee067c945da8a70686036bb53a9d8028eacfb4f712751684` | [0/70](https://www.virustotal.com/gui/file/4fab52df6b18bb1dee067c945da8a70686036bb53a9d8028eacfb4f712751684) |
-| `BakuganLauncher.exe` | 690 688 | `1b36dbe7022aa5d811a541a78ee2de9837bcbfaf5f7fcf5f9843b2d41987f661` | [0/65](https://www.virustotal.com/gui/file/1b36dbe7022aa5d811a541a78ee2de9837bcbfaf5f7fcf5f9843b2d41987f661) |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.3-win64.zip` | 114 692 812 | `6884d69f74b966df87245022eda16a7a1606c5b90cdac77a899ecf227309adf8` | [0/67](https://www.virustotal.com/gui/file/6884d69f74b966df87245022eda16a7a1606c5b90cdac77a899ecf227309adf8) |
+| `BakuganRecomp.exe` | 58 998 784 | `cb7fffb1502bfe134482babb3747b4dadcd50a6cd30401643c0efff301ee03cf` | [0/70](https://www.virustotal.com/gui/file/cb7fffb1502bfe134482babb3747b4dadcd50a6cd30401643c0efff301ee03cf) |
+| `BakuganRecomp-US.exe` | 58 997 248 | `f201d059e24c4d2fef8e79f4c2a3409deb4204e38f84c4dced6f5b382cfeea1a` | [0/70](https://www.virustotal.com/gui/file/f201d059e24c4d2fef8e79f4c2a3409deb4204e38f84c4dced6f5b382cfeea1a) |
+| `BakuganLauncher.exe` | 716 800 | `75b59fbb455dfac9fc2e453aea8d83338f1c90d6888fd0ba2ef6b2aff1492758` | [0/70](https://www.virustotal.com/gui/file/75b59fbb455dfac9fc2e453aea8d83338f1c90d6888fd0ba2ef6b2aff1492758) |
 | `BakuganSetup.exe` | 78 848 | `e7adcacc560bdecc53f9824f68ed5320da441b3fc658cac5123dca0c99d8b080` | [0/65](https://www.virustotal.com/gui/file/e7adcacc560bdecc53f9824f68ed5320da441b3fc658cac5123dca0c99d8b080) |
 | `Uninstall.exe` | 34 816 | `ab5ac1824290454700928826c9dbf9e98974936121b78efbcb656c0d279ebc75` | [0/70](https://www.virustotal.com/gui/file/ab5ac1824290454700928826c9dbf9e98974936121b78efbcb656c0d279ebc75) |

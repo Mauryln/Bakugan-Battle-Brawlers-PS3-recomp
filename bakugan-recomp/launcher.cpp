@@ -261,6 +261,8 @@ void update_hd_button();
 void refresh_mods_list();
 void refresh_selected_mod_ui();
 void update_mods_tab_badge();
+bool challenge_extra_modes_unlocked();
+void sync_challenge_mode_combo();
 void set_active_tab(LauncherTab tab);
 void finish_capture(Binding binding, bool cancelled);
 std::filesystem::path game_executable(bool us);
@@ -467,7 +469,10 @@ void read_controls() {
     config.hd_textures = checked(ID_HD_TEX);
     config.skip_intro = checked(ID_SKIP_INTRO);
     {
-        config.challenge_mode = kChallengeValues[index(ID_CHALLENGE_MODE, static_cast<int>(std::size(kChallengeValues)))];
+        const int max_modes = challenge_extra_modes_unlocked()
+            ? static_cast<int>(std::size(kChallengeValues))
+            : 2;
+        config.challenge_mode = kChallengeValues[index(ID_CHALLENGE_MODE, max_modes)];
         wchar_t seed_buf[32]{};
         GetWindowTextW(GetDlgItem(window, ID_CHALLENGE_SEED), seed_buf, 32);
         wchar_t *end = nullptr;
@@ -516,7 +521,7 @@ void fill_controls() {
     check(ID_HD_TEX, config.hd_textures);
     check(ID_SKIP_INTRO, config.skip_intro);
     {
-        choose(ID_CHALLENGE_MODE, kChallengeValues, config.challenge_mode);
+        sync_challenge_mode_combo();
         SetWindowTextW(GetDlgItem(window, ID_CHALLENGE_SEED),
                        std::to_wstring(config.challenge_seed).c_str());
     }
@@ -760,6 +765,45 @@ const bakugan::mods::ModEntry *find_catalog_entry(std::string_view id) {
     return nullptr;
 }
 
+bool challenge_extra_modes_unlocked() {
+    auto version_unlocks = [](std::string_view v) {
+        return !v.empty() && !bakugan::mods::compare_versions_newer("1.2", v);
+    };
+    if (const auto *entry = find_catalog_entry("challenge_mode")) {
+        if (version_unlocks(entry->version))
+            return true;
+        const auto st = inspect_mod_state(*entry);
+        if (st.installed && version_unlocks(st.version))
+            return true;
+    } else {
+        const auto meta = bakugan::mods::read_installed_meta(
+            std::filesystem::path(path).parent_path() / L"mods" / L"challenge_mode");
+        if (version_unlocks(meta.version))
+            return true;
+    }
+    return false;
+}
+
+void sync_challenge_mode_combo() {
+    HWND cb = GetDlgItem(window, ID_CHALLENGE_MODE);
+    if (!cb)
+        return;
+    const bool unlocked = challenge_extra_modes_unlocked();
+    const int expected_count = unlocked ? 4 : 2;
+    if (!unlocked && (config.challenge_mode == L"nuzlocke" || config.challenge_mode == L"randomlock"))
+        config.challenge_mode = L"hard";
+    if ((int)SendMessageW(cb, CB_GETCOUNT, 0, 0) != expected_count) {
+        SendMessageW(cb, CB_RESETCONTENT, 0, 0);
+        SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"Normal");
+        SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"Hard");
+        if (unlocked) {
+            SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"Nuzlocke");
+            SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"Randomlock");
+        }
+    }
+    choose(ID_CHALLENGE_MODE, kChallengeValues, config.challenge_mode);
+}
+
 std::wstring mod_display_name(const bakugan::mods::ModEntry &entry) {
     const std::string &raw = ui_english ? (entry.name_en.empty() ? entry.name_es : entry.name_en)
                                         : (entry.name_es.empty() ? entry.name_en : entry.name_es);
@@ -956,8 +1000,11 @@ void refresh_selected_mod_ui() {
     SetWindowTextW(title_w, title.c_str());
     const bool challenge = entry.id == "challenge_mode";
     const bool cards = entry.id == "anime_cards";
-    for (int id = ID_CHALLENGE_LABEL; id <= ID_CHALLENGE_SEED; ++id)
-        ShowWindow(GetDlgItem(window, id), challenge && on_mods ? SW_SHOW : SW_HIDE);
+    const bool extra_modes = challenge_extra_modes_unlocked();
+    for (int id = ID_CHALLENGE_LABEL; id <= ID_CHALLENGE_SEED; ++id) {
+        const bool is_seed = (id == ID_CHALLENGE_SEED_LABEL || id == ID_CHALLENGE_SEED);
+        ShowWindow(GetDlgItem(window, id), challenge && on_mods && (!is_seed || extra_modes) ? SW_SHOW : SW_HIDE);
+    }
     for (int id = ID_CARD_ORIGINAL; id <= ID_CARD_INFO; ++id)
         ShowWindow(GetDlgItem(window, id), cards && on_mods ? SW_SHOW : SW_HIDE);
     for (HWND control : {desc_w, status_w, hint_w})
@@ -967,9 +1014,10 @@ void refresh_selected_mod_ui() {
             ShowWindow(control, SW_HIDE);
     }
     if (challenge) {
+        sync_challenge_mode_combo();
         SetWindowTextW(desc_w, mod_display_desc(entry).c_str());
         const auto &mode = config.challenge_mode;
-        const bool random = mode == L"randomlock";
+        const bool random = extra_modes && mode == L"randomlock";
         const bool active = mode != L"normal";
         const bool can_update = !entry.url.empty() && port_ok && has_upd;
         if (can_update) {
@@ -992,12 +1040,18 @@ void refresh_selected_mod_ui() {
             ShowWindow(action_w, on_mods ? SW_SHOW : SW_HIDE);
         }
         EnableWindow(GetDlgItem(window, ID_CHALLENGE_SEED), random);
-        const wchar_t *hint = S(L"Elige una dificultad y pulsa Guardar o Jugar.",
-                                L"Choose a difficulty and press Save or Play.");
+        const wchar_t *hint = extra_modes
+            ? S(L"Elige una dificultad y pulsa Guardar o Jugar.",
+                L"Choose a difficulty and press Save or Play.")
+            : S(L"Modo Hard disponible. Nuzlocke y Randomlock se activarán automáticamente con la versión 1.2 del mod.",
+                L"Hard mode available. Nuzlocke and Randomlock will unlock automatically with mod version 1.2.");
         if (mode == L"hard")
-            hint = S(L"Precios dobles, mejoras hasta el nivel 5, rivales más fuertes y la mitad de BP de combate.",
-                     L"Double prices, upgrades capped at level 5, stronger opponents and half the battle BP.");
-        else if (mode == L"nuzlocke")
+            hint = extra_modes
+                ? S(L"Precios dobles, mejoras hasta el nivel 5, rivales más fuertes y la mitad de BP de combate.",
+                    L"Double prices, upgrades capped at level 5, stronger opponents and half the battle BP.")
+                : S(L"Precios x1.5, mejoras limitadas por torneo, rivales más fuertes y menos BP. Nuzlocke y Randomlock se activarán en la v1.2.",
+                    L"1.5x prices, per-tournament upgrade caps, stronger opponents and lower BP. Nuzlocke and Randomlock unlock in v1.2.");
+        else if (extra_modes && mode == L"nuzlocke")
             hint = S(L"Incluye Hard. La tienda ofrece un atributo por especie y bloquea la recompra de Bakugan perdidos.",
                      L"Includes Hard. The shop offers one attribute per species and blocks repurchases of lost Bakugan.");
         else if (random)
@@ -1934,10 +1988,107 @@ std::wstring fetch_latest_release_tag() {
     return extract_release_tag(location);
 }
 
+std::string sha256_file_hex(const std::filesystem::path &file_path) {
+    std::ifstream in(file_path, std::ios::binary);
+    if (!in)
+        return {};
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0 ||
+        BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0) != 0) {
+        if (hash) BCryptDestroyHash(hash);
+        if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+        return {};
+    }
+    std::vector<uint8_t> buf(65536);
+    bool ok = true;
+    while (in) {
+        in.read(reinterpret_cast<char *>(buf.data()), static_cast<std::streamsize>(buf.size()));
+        const std::streamsize got = in.gcount();
+        if (got > 0 && BCryptHashData(hash, buf.data(), static_cast<ULONG>(got), 0) != 0) {
+            ok = false;
+            break;
+        }
+    }
+    uint8_t digest[32]{};
+    std::string out;
+    if (ok && BCryptFinishHash(hash, digest, sizeof(digest), 0) == 0)
+        out = sha256_bytes_hex(digest);
+    BCryptDestroyHash(hash);
+    BCryptCloseAlgorithmProvider(alg, 0);
+    return out;
+}
+
+std::string fetch_release_zip_sha256(const std::wstring &tag) {
+    std::wstring ver = tag;
+    if (!ver.empty() && (ver.front() == L'v' || ver.front() == L'V'))
+        ver.erase(ver.begin());
+    const std::wstring sha_path =
+        L"/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/download/" + tag +
+        L"/Bakugan-Battle-Brawlers-Recomp-" + ver + L"-win64.zip.sha256";
+    std::string text;
+    if (!winhttp_fetch_text(RELEASE_HOST, sha_path.c_str(), text))
+        return {};
+    const size_t start = text.find_first_not_of(" \t\r\n");
+    if (start == std::string::npos)
+        return {};
+    const size_t end = text.find_first_of(" \t\r\n", start);
+    std::string token = bakugan::mods::detail::to_lower_str(
+        end == std::string::npos ? text.substr(start) : text.substr(start, end - start));
+    return bakugan::mods::is_valid_sha256(token) ? token : std::string{};
+}
+
 void start_update_check(HWND target) {
-    std::thread([target] {
+    const std::filesystem::path data_root = std::filesystem::path(path).parent_path();
+    const std::filesystem::path launcher_exe = std::filesystem::path(directory) / L"BakuganLauncher.exe";
+    std::thread([target, data_root, launcher_exe] {
         std::wstring tag = fetch_latest_release_tag();
-        if (tag.empty() || !is_newer_version(tag, CURRENT_VERSION))
+        if (tag.empty())
+            return;
+        bool update_available = is_newer_version(tag, CURRENT_VERSION);
+        if (!update_available) {
+            std::wstring ver = tag;
+            if (!ver.empty() && (ver.front() == L'v' || ver.front() == L'V'))
+                ver.erase(ver.begin());
+            if (ver == CURRENT_VERSION) {
+                const std::string remote_sha = fetch_release_zip_sha256(tag);
+                const std::string local_launcher_sha = sha256_file_hex(launcher_exe);
+                if (!remote_sha.empty() && !local_launcher_sha.empty()) {
+                    const auto state_path = data_root / L"release_sha256.txt";
+                    std::string saved_launcher, saved_tag, saved_zip;
+                    if (std::ifstream in(state_path); in) {
+                        std::string line;
+                        while (std::getline(in, line)) {
+                            if (!line.empty() && line.back() == '\r')
+                                line.pop_back();
+                            if (line.rfind("launcher=", 0) == 0)
+                                saved_launcher = line.substr(9);
+                            else if (line.rfind("tag=", 0) == 0)
+                                saved_tag = line.substr(4);
+                            else if (line.rfind("zip=", 0) == 0)
+                                saved_zip = line.substr(4);
+                        }
+                    }
+                    std::string tag_utf8;
+                    tag_utf8.reserve(tag.size());
+                    for (wchar_t ch : tag)
+                        tag_utf8.push_back(ch >= 0 && ch <= 0x7F ? static_cast<char>(ch) : '?');
+                    if (saved_launcher == local_launcher_sha && saved_tag == tag_utf8 && !saved_zip.empty()) {
+                        if (saved_zip != remote_sha)
+                            update_available = true;
+                    } else {
+                        std::error_code ec;
+                        std::filesystem::create_directories(data_root, ec);
+                        if (std::ofstream out(state_path, std::ios::trunc); out) {
+                            out << "launcher=" << local_launcher_sha << "\n";
+                            out << "tag=" << tag_utf8 << "\n";
+                            out << "zip=" << remote_sha << "\n";
+                        }
+                    }
+                }
+            }
+        }
+        if (!update_available)
             return;
         auto *payload = new std::wstring(std::move(tag));
         if (!PostMessageW(target, WM_APP_UPDATE_AVAILABLE, 0, reinterpret_cast<LPARAM>(payload)))
@@ -2325,6 +2476,17 @@ void launch() {
         startup.hStdError = log;
         startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
     }
+    // Release SDL HID handles before starting the game: closing a Nintendo
+    // Switch Pro Controller in SDL3 sends a hardware IMU-off / simple-mode
+    // teardown, which would kill the game's gyroscope 1.5 s after startup if
+    // the launcher still held the device open until WM_DESTROY.
+    KillTimer(window, 1);
+    pads.close(true);
+    auto restore_pads = [&]() {
+        std::string ignored;
+        pads.init(ignored);
+        SetTimer(window, 1, 16, nullptr);
+    };
     PROCESS_INFORMATION process{};
     BOOL started = CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr,
                                   log != INVALID_HANDLE_VALUE, 0, nullptr, directory.c_str(),
@@ -2332,6 +2494,7 @@ void launch() {
     if (!started) {
         DWORD error = GetLastError();
         if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
+        restore_pads();
         message(S(L"No se pudo iniciar el juego. Error ", L"The game could not start. Error ") +
                 std::to_wstring(error));
         return;
@@ -2345,6 +2508,7 @@ void launch() {
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     if (aborted) {
+        restore_pads();
         std::wstring err_msg =
             (exit_code == 2 || exit_code == STATUS_ILLEGAL_INSTRUCTION)
                 ? S(L"BakuganRecomp.exe se cerró al arrancar (código ",
@@ -3293,7 +3457,10 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             config.skip_intro = checked(ID_SKIP_INTRO);
         else if (id == ID_CHALLENGE_MODE && HIWORD(wp) == CBN_SELCHANGE) {
             const int mode = selected(ID_CHALLENGE_MODE);
-            if (mode >= 0 && mode < static_cast<int>(std::size(kChallengeValues))) {
+            const int max_modes = challenge_extra_modes_unlocked()
+                ? static_cast<int>(std::size(kChallengeValues))
+                : 2;
+            if (mode >= 0 && mode < max_modes) {
                 config.challenge_mode = kChallengeValues[mode];
                 refresh_mods_list();
                 refresh_selected_mod_ui();
@@ -3328,6 +3495,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             mod_catalog_loaded_remote = payload->fetched_remote;
             mod_catalog = std::move(payload->catalog);
             session_new_mod_ids = std::move(payload->new_ids);
+            sync_challenge_mode_combo();
             refresh_mods_list();
             refresh_selected_mod_ui();
             update_hd_button();

@@ -17,6 +17,15 @@ struct Device {
     bool gamecube_by_name = false;
     bool gyro = false, accel = false, sensors_enabled = false, rumble = false;
     std::array<SDL_GamepadButton, 4> face_sources = face_buttons;
+    std::array<float, 3> last_accel{0.0f, 0.0f, 0.0f};
+    std::array<float, 3> last_gyro{0.0f, 0.0f, 0.0f};
+    uint64_t sensor_stale_since_ms = 0;
+    uint64_t sensor_rearm_ms = 0;
+    uint32_t sensor_bad_samples = 0;
+    uint32_t sensor_good_samples = 0;
+    bool sensor_has_sample = false;
+    bool sensor_verified_healthy = false;
+    bool sensor_corrupt = false;
 };
 class Gamepads {
     bool initialized = false;

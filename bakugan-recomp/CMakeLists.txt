@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.23)
 project(BakuganRecomp
-    VERSION 1.5.3
+    VERSION 1.5.3.1
     LANGUAGES C CXX
     DESCRIPTION "Bakugan: Battle Brawlers (BLES00758) native port - ps3recomp"
 )
@@ -492,7 +492,7 @@ if(WIN32)
         PROPERTIES INCLUDE_DIRECTORIES "${BAKUGAN_SDL3_ROOT}/include")
     target_link_libraries(${PROJECT_NAME} PRIVATE "${BAKUGAN_SDL3_LIBRARY}")
     target_link_options(${PROJECT_NAME} PRIVATE
-        /RELEASE /OPT:REF /OPT:ICF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /CETCOMPAT /MANIFEST:NO
+        /RELEASE /OPT:REF /OPT:NOICF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /CETCOMPAT /MANIFEST:NO
         /VERSION:${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
     bakugan_copy_sdl3(${PROJECT_NAME})
     add_executable(BakuganLauncher WIN32 launcher.cpp launcher_theme.cpp player_config.cpp gamepad_devices.cpp)
@@ -521,7 +521,7 @@ if(WIN32)
     add_executable(ModCatalogTest EXCLUDE_FROM_ALL ../tools/tests/mod_catalog_test.cpp)
     target_include_directories(ModCatalogTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_options(BakuganLauncher PRIVATE
-        /RELEASE /OPT:REF /OPT:ICF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /MANIFEST:NO
+        /RELEASE /OPT:REF /OPT:NOICF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /CETCOMPAT /MANIFEST:NO
         /VERSION:${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
     bakugan_copy_sdl3(BakuganLauncher)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
@@ -530,12 +530,12 @@ if(WIN32)
         target_compile_options(${PROJECT_NAME} PRIVATE /guard:cf,nochecks)
         target_compile_options(ps3recomp_runtime PRIVATE /guard:cf,nochecks)
         target_compile_options(bakugan_fidelityfx PRIVATE /guard:cf,nochecks)
-        target_compile_options(BakuganLauncher PRIVATE /guard:cf)
+        target_compile_options(BakuganLauncher PRIVATE /O1 /guard:cf)
     elseif(MSVC)
         target_compile_options(${PROJECT_NAME} PRIVATE /guard:cf)
         target_compile_options(ps3recomp_runtime PRIVATE /guard:cf)
         target_compile_options(bakugan_fidelityfx PRIVATE /guard:cf)
-        target_compile_options(BakuganLauncher PRIVATE /guard:cf)
+        target_compile_options(BakuganLauncher PRIVATE /O1 /guard:cf)
     endif()
     add_custom_target(bakugan_launcher_assets
         COMMAND "${CMAKE_COMMAND}" -E copy_directory

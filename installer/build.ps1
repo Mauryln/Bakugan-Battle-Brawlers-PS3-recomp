@@ -2,7 +2,8 @@
 param(
     [string]$BuildDir,
     [string]$OutputDir,
-    [string]$ReuseSetupPath
+    [string]$ReuseSetupPath,
+    [string]$ReuseUninstallerPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -115,7 +116,7 @@ if ($ReuseSetupPath) {
         Write-Host 'Incluyendo keys\key_vault.cs local (gitignored) para descifrado SELF nativo.'
         $setupSources += $localKeyVault
     }
-    & $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- /highentropyva+ /langversion:5 /codepage:65001 `
+    & $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- /highentropyva+ /baseaddress:0x140000000 /langversion:5 /codepage:65001 `
         /win32icon:$icon /win32manifest:$manifest /out:$exe /r:System.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll `
         /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll `
         @setupSources
@@ -123,10 +124,17 @@ if ($ReuseSetupPath) {
 }
 
 $uninstaller = Join-Path $payload 'Uninstall.exe'
-& $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- /highentropyva+ /warn:4 /langversion:5 /codepage:65001 `
-    /win32icon:$icon /win32manifest:$manifest /out:$uninstaller /r:System.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll `
-    (Join-Path $PSScriptRoot 'Uninstaller.cs') $metadata
-if ($LASTEXITCODE -ne 0) { throw "csc (Uninstall.exe) falló con $LASTEXITCODE" }
+if ($ReuseUninstallerPath) {
+    if (-not (Test-Path -LiteralPath $ReuseUninstallerPath -PathType Leaf)) {
+        throw "No se encuentra el desinstalador que se debe reutilizar: $ReuseUninstallerPath"
+    }
+    Copy-Item -LiteralPath $ReuseUninstallerPath -Destination $uninstaller -Force
+} else {
+    & $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- /highentropyva+ /warn:4 /langversion:5 /codepage:65001 `
+        /win32icon:$icon /win32manifest:$manifest /out:$uninstaller /r:System.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll `
+        (Join-Path $PSScriptRoot 'Uninstaller.cs') $metadata
+    if ($LASTEXITCODE -ne 0) { throw "csc (Uninstall.exe) falló con $LASTEXITCODE" }
+}
 
 # Populate a valid PE header checksum (csc leaves OptionalHeader.CheckSum = 0).
 Add-Type -TypeDefinition @"
@@ -160,7 +168,7 @@ public static class PeChecksumHelper {
 }
 "@
 if (-not $ReuseSetupPath) { [PeChecksumHelper]::Apply($exe) }
-[PeChecksumHelper]::Apply($uninstaller)
+if (-not $ReuseUninstallerPath) { [PeChecksumHelper]::Apply($uninstaller) }
 [PeChecksumHelper]::Verify($exe)
 [PeChecksumHelper]::Verify($uninstaller)
 # BakuganLauncher.exe offers the optional HD texture pack and delegates the

@@ -24,6 +24,7 @@ bool Gamepads::init(std::string &error, GamepadProfile only) {
     /* There is no SDL video window. The owner separately filters host focus. */
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_THREAD, "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "1");
     if (!SDL_Init(SDL_INIT_GAMEPAD)) {
         error = SDL_GetError();
         return false;
@@ -193,10 +194,27 @@ void Gamepads::stop_all_rumble() {
         if (d.handle)
             SDL_RumbleGamepad(d.handle, 0, 0, 0);
 }
+static void rearm_device_sensors(Device &d) {
+    if (!d.handle)
+        return;
+    // SDL skips the HID subcommand when its internal enabled flag is already
+    // true; toggling false -> true forces Switch Pro / HIDAPI controllers to
+    // re-send EnableIMU and full-report mode after an external teardown.
+    if (d.accel) {
+        SDL_SetGamepadSensorEnabled(d.handle, SDL_SENSOR_ACCEL, false);
+        SDL_SetGamepadSensorEnabled(d.handle, SDL_SENSOR_ACCEL, true);
+    }
+    if (d.gyro) {
+        SDL_SetGamepadSensorEnabled(d.handle, SDL_SENSOR_GYRO, false);
+        SDL_SetGamepadSensorEnabled(d.handle, SDL_SENSOR_GYRO, true);
+    }
+    d.sensors_enabled = (!d.accel || SDL_GamepadSensorEnabled(d.handle, SDL_SENSOR_ACCEL)) &&
+                        (!d.gyro || SDL_GamepadSensorEnabled(d.handle, SDL_SENSOR_GYRO));
+}
 bool Gamepads::motion(Device *d, std::array<float, 3> &a, std::array<float, 3> &g) {
     a = {0.0f, 9.80665f, 0.0f};
     g = {0.0f, 0.0f, 0.0f};
-    if (!d || (!d->gyro && !d->accel))
+    if (!d || d->sensor_corrupt || (!d->gyro && !d->accel))
         return false;
     if (!d->sensors_enabled && !enable_device_sensors(*d))
         return false;
@@ -206,7 +224,77 @@ bool Gamepads::motion(Device *d, std::array<float, 3> &a, std::array<float, 3> &
         a = {0.0f, 9.80665f, 0.0f};
     if (!got_g)
         g = {0.0f, 0.0f, 0.0f};
-    return (got_g || got_a) && finite_motion(a, g);
+    if (!(got_g || got_a) || !finite_motion(a, g))
+        return false;
+
+    const uint64_t now = GetTickCount64();
+    const bool accel_zero = got_a && a[0] == 0.0f && a[1] == 0.0f && a[2] == 0.0f;
+    const bool gyro_zero = !got_g || (g[0] == 0.0f && g[1] == 0.0f && g[2] == 0.0f);
+    if (accel_zero && gyro_zero) {
+        // Real gravity is ~9.81 m/s^2; exact (0,0,0) means the IMU has not
+        // sent its first packet yet or was powered off in hardware.
+        if (d->sensor_stale_since_ms == 0)
+            d->sensor_stale_since_ms = now;
+        else if (now - d->sensor_stale_since_ms >= 250 && now - d->sensor_rearm_ms >= 1000) {
+            rearm_device_sensors(*d);
+            d->sensor_rearm_ms = now;
+            d->sensor_stale_since_ms = now;
+        }
+        a = {0.0f, 9.80665f, 0.0f};
+        g = {0.0f, 0.0f, 0.0f};
+        return false;
+    }
+
+    // Some third-party Bluetooth DS4 controllers emit corrupt/saturated IMU
+    // packets (e.g. >2.5G or >800 deg/s while stationary). Quarantine them
+    // during initial bring-up, but once a device proves a healthy 1G baseline
+    // never drop vigorous real shakes (Switch Pro easily reaches 4G / 16+ rad/s).
+    if (!d->sensor_verified_healthy) {
+        const float a_mag = std::hypot(a[0], a[1], a[2]);
+        const float g_mag = std::hypot(g[0], g[1], g[2]);
+        const float a_jump = d->sensor_has_sample
+            ? std::hypot(a[0] - d->last_accel[0], a[1] - d->last_accel[1], a[2] - d->last_accel[2])
+            : 0.0f;
+        const bool bad_sample = (got_a && a_mag > 25.0f) || (got_g && g_mag > 14.0f) ||
+                                (got_a && got_g && a_jump > 18.0f && g_mag > 8.0f);
+        if (bad_sample) {
+            d->sensor_good_samples = 0;
+            if (++d->sensor_bad_samples >= 6) {
+                d->sensor_corrupt = true;
+                d->gyro = false;
+                d->accel = false;
+                d->sensors_enabled = false;
+                std::fprintf(stderr,
+                             "[input] disabling corrupt/uncalibrated IMU on \"%s\" (|a|=%.1f m/s^2 |g|=%.1f rad/s)\n",
+                             d->name.c_str(), a_mag, g_mag);
+            }
+            a = {0.0f, 9.80665f, 0.0f};
+            g = {0.0f, 0.0f, 0.0f};
+            return false;
+        }
+        if ((!got_a || (a_mag >= 6.0f && a_mag <= 14.0f)) && (!got_g || g_mag <= 4.0f)) {
+            if (++d->sensor_good_samples >= 8) {
+                d->sensor_verified_healthy = true;
+                d->sensor_bad_samples = 0;
+            }
+        }
+    }
+
+    if (d->sensor_has_sample && a == d->last_accel && g == d->last_gyro) {
+        if (d->sensor_stale_since_ms == 0)
+            d->sensor_stale_since_ms = now;
+        else if (now - d->sensor_stale_since_ms >= 500 && now - d->sensor_rearm_ms >= 1000) {
+            rearm_device_sensors(*d);
+            d->sensor_rearm_ms = now;
+            d->sensor_stale_since_ms = now;
+        }
+    } else {
+        d->last_accel = a;
+        d->last_gyro = g;
+        d->sensor_has_sample = true;
+        d->sensor_stale_since_ms = 0;
+    }
+    return true;
 }
 void Gamepads::close(bool quit_subsystem) {
     for (auto &d : items) {
