@@ -17,6 +17,7 @@ constexpr COLORREF TEXT = RGB(247, 241, 236);
 constexpr COLORREF GOLD = RGB(237, 191, 113);
 ULONG_PTR token = 0;
 std::unique_ptr<Gdiplus::Bitmap> controller;
+std::unique_ptr<Gdiplus::Bitmap> card_images[2];
 HBRUSH panel_brush = nullptr, base_brush = nullptr;
 HWND hovered_button = nullptr;
 
@@ -72,8 +73,19 @@ void initialize(const std::wstring &directory) {
 
 Gdiplus::Bitmap *controller_image() { return controller.get(); }
 
+Gdiplus::Bitmap *card_image(int style, const std::wstring &pack) {
+    if (!token || style < 1 || style > 2 || pack.empty()) return nullptr;
+    auto &image = card_images[style - 1];
+    if (!image) {
+        image.reset(Gdiplus::Bitmap::FromFile((pack + L".png").c_str()));
+        if (image && image->GetLastStatus() != Gdiplus::Ok) image.reset();
+    }
+    return image.get();
+}
+
 void shutdown() {
     controller.reset();
+    for (auto &image : card_images) image.reset();
     if (token) Gdiplus::GdiplusShutdown(token);
     if (panel_brush) DeleteObject(panel_brush);
     if (base_brush) DeleteObject(base_brush);
@@ -130,7 +142,7 @@ void paint(HWND window, HDC dc, bool mods_tab) {
     int saved = SaveDC(dc);
     SetBkMode(dc, TRANSPARENT);
     draw_text(dc, L"Bakugan: Battle Brawlers", area(36, 32, 676, 74), int(34 * scale), FW_BOLD, TEXT);
-    draw_text(dc, L"v1.5.2.9", area(38, 74, 676, 99), int(15 * scale), FW_SEMIBOLD, GOLD);
+    draw_text(dc, L"v1.5.3", area(38, 74, 676, 99), int(15 * scale), FW_SEMIBOLD, GOLD);
     RestoreDC(dc, saved);
 }
 
@@ -142,7 +154,7 @@ HBRUSH control_color(HWND, HDC dc, bool footer) {
 
 void track_button(HWND button) { SetWindowSubclass(button, button_subclass, 1, 0); }
 
-void draw_button(const DRAWITEMSTRUCT &item, bool primary) {
+void draw_button(const DRAWITEMSTRUCT &item, bool primary, Gdiplus::Bitmap *preview) {
     int saved = SaveDC(item.hDC);
     const bool pressed = (item.itemState & ODS_SELECTED) != 0;
     const bool hovered = item.hwndItem == hovered_button;
@@ -160,6 +172,15 @@ void draw_button(const DRAWITEMSTRUCT &item, bool primary) {
     wchar_t text[256]{};
     GetWindowTextW(item.hwndItem, text, 256);
     RECT area = item.rcItem;
+    if (preview && preview->GetLastStatus() == Gdiplus::Ok) {
+        const int w = area.right - area.left, h = area.bottom - area.top;
+        const int height = (std::min)(h * 4 / 5, w * 6 / 5);
+        const int width = height * 3 / 4;
+        Gdiplus::Graphics graphics(item.hDC);
+        graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+        graphics.DrawImage(preview, (w - width) / 2, h / 25, width, height);
+        area.top += height + h / 25;
+    }
     InflateRect(&area, -4, 0);
     if (pressed) OffsetRect(&area, 1, 1);
     DrawTextW(item.hDC, text, -1, &area, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);

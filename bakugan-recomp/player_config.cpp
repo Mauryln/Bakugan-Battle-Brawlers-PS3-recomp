@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <SDL3/SDL.h>
 #include "player_config.h"
+#include "bundled_mods.h"
 #include <filesystem>
 #include <fstream>
 #include <algorithm>
@@ -164,20 +165,103 @@ bool has_input_overrides(const Config& c) {
                return map && *map != default_gamepad_bindings();
            });
 }
-std::wstring config_path() {
+static std::wstring trim_dir(std::wstring dir) {
+    while (!dir.empty() && (dir.back() == L'\\' || dir.back() == L'/' || dir.back() == L'\r' || dir.back() == L'\n' || dir.back() == L' '))
+        dir.pop_back();
+    size_t start = 0;
+    while (start < dir.size() && (dir[start] == L' ' || dir[start] == L'\t'))
+        ++start;
+    return start ? dir.substr(start) : dir;
+}
+
+static std::wstring default_standalone_root() {
+    wchar_t root[32768];
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", root, 32768);
+    if (!n || n >= 32768)
+        return L"";
+    return std::wstring(root, n) + L"\\BakuganRecomp";
+}
+
+static std::wstring data_dir_pointer_path() {
+    const std::wstring base = default_standalone_root();
+    return base.empty() ? L"" : base + L"\\data_dir.txt";
+}
+
+std::wstring data_root() {
     wchar_t root[32768];
     DWORD n = GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", root, 32768);
     if (n && n < 32768) {
-        std::wstring dir(root, n);
-        while (!dir.empty() && (dir.back() == L'\\' || dir.back() == L'/'))
-            dir.pop_back();
+        std::wstring dir = trim_dir(std::wstring(root, n));
         if (!dir.empty())
-            return dir + L"\\player.ini";
+            return dir;
     }
-    n = GetEnvironmentVariableW(L"LOCALAPPDATA", root, 32768);
-    if (!n || n >= 32768)
-        return L"";
-    return std::wstring(root) + L"\\BakuganRecomp\\player.ini";
+    const std::wstring pointer = data_dir_pointer_path();
+    if (!pointer.empty()) {
+        std::ifstream f(std::filesystem::path(pointer), std::ios::binary);
+        if (f) {
+            std::string line;
+            if (std::getline(f, line) && !line.empty()) {
+                int wlen = MultiByteToWideChar(CP_UTF8, 0, line.data(), (int)line.size(), nullptr, 0);
+                if (wlen > 0) {
+                    std::wstring wdir(wlen, L'\0');
+                    MultiByteToWideChar(CP_UTF8, 0, line.data(), (int)line.size(), wdir.data(), wlen);
+                    wdir = trim_dir(std::move(wdir));
+                    std::error_code ec;
+                    if (!wdir.empty() && std::filesystem::is_directory(wdir, ec) && !ec)
+                        return wdir;
+                }
+            }
+        }
+    }
+    return default_standalone_root();
+}
+
+bool save_data_root(const std::wstring &dir, std::wstring *error) {
+    const std::wstring cleaned = trim_dir(dir);
+    if (cleaned.empty()) {
+        if (error)
+            *error = L"Ruta de carpeta de datos inválida";
+        return false;
+    }
+    const std::wstring pointer = data_dir_pointer_path();
+    if (pointer.empty()) {
+        if (error)
+            *error = L"No se pudo resolver LOCALAPPDATA";
+        return false;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(pointer).parent_path(), ec);
+    std::filesystem::create_directories(cleaned, ec);
+    if (ec) {
+        if (error)
+            *error = L"No se pudo crear la carpeta de datos";
+        return false;
+    }
+    const std::wstring def = trim_dir(default_standalone_root());
+    if (!def.empty() && _wcsicmp(cleaned.c_str(), def.c_str()) == 0) {
+        std::filesystem::remove(pointer, ec);
+        return true;
+    }
+    int len = WideCharToMultiByte(CP_UTF8, 0, cleaned.data(), (int)cleaned.size(), nullptr, 0, nullptr, nullptr);
+    if (len <= 0) {
+        if (error)
+            *error = L"No se pudo codificar la ruta";
+        return false;
+    }
+    std::string utf8(len, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, cleaned.data(), (int)cleaned.size(), utf8.data(), len, nullptr, nullptr);
+    std::ofstream out(std::filesystem::path(pointer), std::ios::binary | std::ios::trunc);
+    out.write(utf8.data(), (std::streamsize)utf8.size());
+    out.write("\n", 1);
+    out.close();
+    if (!out && error)
+        *error = L"No se pudo guardar data_dir.txt";
+    return static_cast<bool>(out);
+}
+
+std::wstring config_path() {
+    const std::wstring root = data_root();
+    return root.empty() ? L"" : root + L"\\player.ini";
 }
 static std::wstring get(const wchar_t *section, const wchar_t *key, const std::wstring &fallback,
                         const std::wstring &path) {
@@ -360,6 +444,22 @@ bool load(Config &c, const std::wstring &path, std::wstring *error, bool migrate
     c.grade = choose(grade_raw, {L"off", L"vivid", L"anime"}, L"off");
     c.hd_textures = first_set(L"HDTextures", L"hd_textures", L"1") != L"0";
     c.ds_music = get(L"Audio", L"DsMusic", L"0", path) == L"1";
+    c.online_multiplayer = get(L"Mods", L"OnlineMultiplayer", L"0", path) == L"1";
+    c.white_naga = get(L"Mods", L"WhiteNaga", L"1", path) == L"1";
+    const auto style = get(L"Mods", L"CardStyle", L"0", path);
+    c.card_style = style == L"1" ? 1 : style == L"2" ? 2 : 0;
+    c.extra_players = get(L"Mods", L"ExtraPlayers", L"1", path) == L"1";
+    c.seen_mod_ids = get(L"Mods", L"SeenCatalogIds", L"", path);
+    c.skip_intro = get(L"Player", L"SkipIntro", L"0", path) == L"1";
+    c.game_path = get(L"Game", L"Path", L"", path);
+    c.challenge_mode = choose(lower_ws(get(L"Gameplay", L"ChallengeMode", L"normal", path)),
+                              {L"normal", L"hard", L"nuzlocke", L"randomlock"}, L"normal");
+    {
+        const std::wstring seed_s = get(L"Gameplay", L"ChallengeSeed", L"0", path);
+        wchar_t *end = nullptr;
+        unsigned long sv = wcstoul(seed_s.c_str(), &end, 10);
+        c.challenge_seed = (end && end != seed_s.c_str() && !*end) ? static_cast<uint32_t>(sv) : 0u;
+    }
     c.input = (InputMode)(int)number(get(L"Input", L"Mode", L"0", path), 0, 0, 2);
     c.motion = (MotionMode)(int)number(get(L"Input", L"Motion", L"0", path), 0, 0, 2);
     const auto profile = static_cast<SixaxisProfile>(static_cast<int>(
@@ -425,6 +525,11 @@ bool save(const Config &c, const std::wstring &path, std::wstring *error) {
     put(L"Player", L"Version", L"1");
     put(L"Player", L"Language", c.language);
     put(L"Player", L"LauncherLanguage", c.ui_language);
+    put(L"Player", L"SkipIntro", c.skip_intro ? L"1" : L"0");
+    if (!c.game_path.empty())
+        put(L"Game", L"Path", c.game_path);
+    put(L"Gameplay", L"ChallengeMode", c.challenge_mode);
+    put(L"Gameplay", L"ChallengeSeed", std::to_wstring(c.challenge_seed));
     put(L"Graphics", L"RenderResolution", c.render_resolution);
     put(L"Graphics", L"FPS", L"" PS3_DEFAULT_FPS_CAP);
     put(L"Graphics", L"display_mode", c.display_mode);
@@ -435,6 +540,12 @@ bool save(const Config &c, const std::wstring &path, std::wstring *error) {
     put(L"Graphics", L"Grade", c.grade);
     put(L"Graphics", L"HDTextures", c.hd_textures ? L"1" : L"0");
     put(L"Audio", L"DsMusic", c.ds_music ? L"1" : L"0");
+    put(L"Mods", L"OnlineMultiplayer", c.online_multiplayer ? L"1" : L"0");
+    put(L"Mods", L"WhiteNaga", c.white_naga ? L"1" : L"0");
+    put(L"Mods", L"CardStyle", std::to_wstring(c.card_style));
+    put(L"Mods", L"ExtraPlayers", c.extra_players ? L"1" : L"0");
+    if (!c.seen_mod_ids.empty())
+        put(L"Mods", L"SeenCatalogIds", c.seen_mod_ids);
     put(L"Input", L"Mode", std::to_wstring((int)c.input));
     put(L"Input", L"Motion", std::to_wstring((int)c.motion));
     put(L"Input", L"SixaxisProfile", std::to_wstring((int)c.sixaxis_profile));
@@ -555,7 +666,28 @@ const char *prompt_style_name(ButtonPromptStyle style) {
     }
 }
 
-void apply_environment(const Config &c, const std::wstring &path) {
+std::wstring card_pack(int style) {
+    if (style != 1 && style != 2) return {};
+    wchar_t exe[32768];
+    const DWORD n = GetModuleFileNameW(nullptr, exe, 32768);
+    if (!n || n >= 32768) return {};
+    const auto dir = std::filesystem::path(exe).parent_path() / L"assets" / L"launcher" / L"cards" /
+                     (style == 1 ? L"anime_cards" : L"hd_anime_card_back_design");
+    std::error_code ec;
+    for (const auto *file : {L"e6e82b363d233698.png", L"25393db6aded1ec1.png", L"2bbd13b42d56256f.png"})
+        if (!std::filesystem::is_regular_file(dir / file, ec)) return {};
+    if (style == 1 && !std::filesystem::is_regular_file(dir / L"0ef18737970963bd.png", ec)) return {};
+    return dir.wstring();
+}
+
+std::wstring pal_pack(const std::wstring &profile, bool naga) {
+    wchar_t exe[32768];
+    const DWORD n = GetModuleFileNameW(nullptr, exe, 32768);
+    if (!n || n >= 32768) return {};
+    return bakugan::mods::resolve_pack(profile, std::filesystem::path(exe).parent_path(), naga).wstring();
+}
+
+void apply_environment(const Config &c, const std::wstring &path, bool pal) {
     auto env = [](const wchar_t *key, const std::wstring &value) {
         SetEnvironmentVariableW(key, value.empty() ? nullptr : value.c_str());
     };
@@ -579,6 +711,17 @@ void apply_environment(const Config &c, const std::wstring &path) {
     env(L"PS3_WINDOW_MONITOR", L"primary");
     env(L"PS3_LANG", c.language == L"auto" ? L"" : c.language);
     env(L"PS3_DS_MUSIC", c.ds_music ? L"1" : L"0");
+    env(L"PS3_ONLINE_MOD", c.online_multiplayer ? L"1" : L"0");
+    {
+        const auto profile = std::filesystem::path(path).parent_path().wstring();
+        const auto naga = pal && c.white_naga ? pal_pack(profile, true) : L"";
+        env(L"PS3_MOD_NAGA", naga.empty() ? L"0" : L"1");
+        env(L"PS3_MOD_NAGA_DIR", naga);
+        env(L"PS3_EXTRA_PLAYERS", pal && c.extra_players ? pal_pack(profile, false) : L"");
+    }
+    env(L"PS3_SKIP_INTRO", c.skip_intro ? L"1" : L"0");
+    env(L"PS3_CHALLENGE_MODE", c.challenge_mode);
+    env(L"PS3_CHALLENGE_SEED", c.challenge_seed ? std::to_wstring(c.challenge_seed) : L"0");
     env(L"PS3_VERBOSE", L"0");
     const wchar_t *probes[] = {L"PAD_RECORD",    L"PAD_REPLAY",      L"PAD_FILE",
                                L"PAD_AUTOPRESS", L"PAD_SCRIPT",      L"PAD_STICK",

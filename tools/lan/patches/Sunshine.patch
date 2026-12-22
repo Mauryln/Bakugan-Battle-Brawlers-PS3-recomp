@@ -177,7 +177,7 @@ index c24f2f1..d60b827 100644
    }
  
 diff --git a/src/main.cpp b/src/main.cpp
-index 841e5c8..3b29862 100644
+index 841e5c8..3541ef9 100644
 --- a/src/main.cpp
 +++ b/src/main.cpp
 @@ -33,9 +33,11 @@
@@ -339,7 +339,7 @@ index 841e5c8..3b29862 100644
 +    auto handle = reinterpret_cast<HANDLE>(std::strtoull(stop, nullptr, 10));
 +    while (!token.stop_requested()) {
 +      if (WaitForSingleObject(handle, 100) != WAIT_TIMEOUT) {
-+        shutdown_event->raise(true);
++        lifetime::exit_sunshine(0, true);
 +        return;
 +      }
 +    }

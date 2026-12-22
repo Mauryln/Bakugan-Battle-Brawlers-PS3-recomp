@@ -75,7 +75,16 @@ struct Config {
     bool pc_controls = false;
     bool toggle_steer_rolling = false;
     bool hd_textures = true;
+    int card_style = 0; // 0 original, 1 anime, 2 HD
     bool ds_music = false;
+    bool online_multiplayer = false;
+    bool white_naga = true;
+    bool extra_players = true;
+    std::wstring seen_mod_ids;
+    bool skip_intro = false;
+    std::wstring game_path;
+    std::wstring challenge_mode = L"normal";
+    uint32_t challenge_seed = 0;
 };
 void apply_sixaxis_profile(Config &config, SixaxisProfile profile);
 const wchar_t *action_name(int action, bool english = false);
@@ -83,6 +92,10 @@ Config defaults();
 const BindingMap &default_gamepad_bindings();
 const BindingMap &gamepad_bindings(const Config &config, GamepadProfile profile, bool use_legacy = false);
 bool has_input_overrides(const Config& config);
+std::wstring data_root();
+std::wstring card_pack(int style);
+std::wstring pal_pack(const std::wstring &profile, bool naga);
+bool save_data_root(const std::wstring &dir, std::wstring *error = nullptr);
 std::wstring config_path();
 bool load(Config &config, const std::wstring &path, std::wstring *error = nullptr, bool migrate = true);
 bool save(const Config &config, const std::wstring &path, std::wstring *error = nullptr);
@@ -94,5 +107,5 @@ std::wstring normalize_button_prompts(const std::wstring &value, const std::wstr
 std::wstring resolve_button_prompts(const Config &config);
 ButtonPromptStyle resolve_prompt_style(const std::wstring &setting, ButtonPromptStyle detected);
 const char *prompt_style_name(ButtonPromptStyle style);
-void apply_environment(const Config &config, const std::wstring &path);
+void apply_environment(const Config &config, const std::wstring &path, bool pal = true);
 } // namespace player

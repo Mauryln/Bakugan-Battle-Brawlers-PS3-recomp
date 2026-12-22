@@ -6,6 +6,7 @@
 #include "online_input_ipc.h"
 #ifdef BAKUGAN_LAN_BUILD
 #include "online_lan.h"
+#include "online_mod.h"
 #include "online_overlay.h"
 #include <filesystem>
 #endif
@@ -802,6 +803,25 @@ unsigned __stdcall run(void *arg) {
                 next_ports[i].report = neutral_report();
             }
         }
+#ifdef BAKUGAN_LAN_BUILD
+        // Forward J1's unmuted semantic gamepad directly to the online overlay BEFORE
+        // guest-input muting (bakugan_savedata_overlay_active) suppresses cellPad reports.
+        if (foreground && bakugan::online_mod::is_active() &&
+            bakugan::online_ui::overlay_is_visible() &&
+            exit_dialog.selection() == player::ExitDialog::Closed) {
+            const ps3_host_pad_report *j1_src = nullptr;
+            for (int p = 0; p < player::kMaxPlayerPorts; ++p) {
+                if (next_ports[p].connected && next_ports[p].is_gamepad) {
+                    j1_src = &next_ports[p].report;
+                    break;
+                }
+            }
+            if (!j1_src && next_ports[0].connected) j1_src = &next_ports[0].report;
+            if (j1_src) {
+                bakugan::online_ui::overlay_feed_j1_pad(j1_src->buttons, j1_src->lx, j1_src->ly, now);
+            }
+        }
+#endif
         player::PortPromptStyles remote_styles{}, guest_overrides{};
         for (int p = 1; p < player::kMaxPlayerPorts; ++p) {
             if (!room.owns(p) || !live_port(p)) continue;
@@ -1165,11 +1185,13 @@ void bakugan_input_shutdown() {
     installed = false;
 }
 
-bool bakugan_online_start_host() {
+bool bakugan_online_start_host(bool is_public) {
 #ifdef BAKUGAN_LAN_BUILD
+    if (!bakugan::online_mod::is_active()) return false;
     const auto data_dir = std::filesystem::path(player::config_path()).parent_path().wstring();
-    return lobby::ui_start_host(room, data_dir);
+    return lobby::ui_start_host(room, data_dir, "", is_public);
 #else
+    (void)is_public;
     return false;
 #endif
 }
@@ -1193,6 +1215,13 @@ bool bakugan_input_j1_pad_snapshot(ps3_host_pad_report *out) {
     if (!installed || !out)
         return false;
     AcquireSRWLockShared(&lock);
+    for (int p = 0; p < player::kMaxPlayerPorts; ++p) {
+        if (ports[p].connected && ports[p].is_gamepad) {
+            *out = ports[p].report;
+            ReleaseSRWLockShared(&lock);
+            return true;
+        }
+    }
     const bool ok = ports[0].connected;
     if (ok) *out = ports[0].report;
     ReleaseSRWLockShared(&lock);

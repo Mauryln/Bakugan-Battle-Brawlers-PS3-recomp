@@ -67,6 +67,8 @@ API int bk_sample(Submit submit, HANDLE stop) {
     input_stage(10);
     player::Config config;
     const bool desktop = getenv("BK_DESKTOP") != nullptr;
+    const char *embed_arg = getenv("BK_EMBED_HWND");
+    HWND embed_parent = embed_arg ? reinterpret_cast<HWND>(strtoull(embed_arg, nullptr, 10)) : nullptr;
     HWND game = nullptr;
     if (desktop) {
         auto arg = getenv("BK_HWND");
@@ -113,7 +115,8 @@ API int bk_sample(Submit submit, HANDLE stop) {
         HWND front = GetForegroundWindow();
         GetWindowThreadProcessId(front, &active);
         const bool focused = front && !IsIconic(front) &&
-            (active == GetCurrentProcessId() || (desktop && game == front)) &&
+            (active == GetCurrentProcessId() || (embed_parent && front == embed_parent) ||
+             (desktop && game == front)) &&
             (!desktop || (IsWindowVisible(game) && !IsIconic(game)));
         auto now = SDL_GetTicks();
         player::MotionSample motion;

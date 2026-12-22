@@ -5,6 +5,7 @@
 #include <gdiplus.h>
 
 #include "bakugan_ui_assets.h"
+#include "extra_players.h"
 #include "d00_overlay.h"
 
 #include <algorithm>
@@ -271,6 +272,8 @@ RawAtlasSet load_disc_ui_atlases(const char *vfs_root, const char *lang_hint) {
         if (find_par_gtf(dec, "main_256.gtf", gtf) && gtf.width >= 1024 && gtf.height >= 2048) {
             out.menu_bar_blue = decode_dxt5_crop(gtf.level0, gtf.width, gtf.height, 411, 1518, 483, 93);
             out.menu_bar_gray = decode_dxt5_crop(gtf.level0, gtf.width, gtf.height, 404, 1620, 483, 93);
+            out.timer_ring_blue = decode_dxt5_crop(gtf.level0, gtf.width, gtf.height, 528, 31, 434, 444);
+            out.timer_ring_silver = decode_dxt5_crop(gtf.level0, gtf.width, gtf.height, 536, 1018, 487, 482);
         }
     }
     if (find_paa_entry(paa, candidates("common", "common"), entry) && read_arc_entry(arc_path, entry, raw)) {
@@ -306,6 +309,8 @@ GdiAtlasSet build_gdi_atlases(const RawAtlasSet &raw) {
     GdiAtlasSet out;
     out.menu_bar_blue = make_bitmap(raw.menu_bar_blue);
     out.menu_bar_gray = make_bitmap(raw.menu_bar_gray);
+    out.timer_ring_blue = make_bitmap(raw.timer_ring_blue);
+    out.timer_ring_silver = make_bitmap(raw.timer_ring_silver);
     for (int i = 0; i < 4; ++i)
         out.player_badges[i] = make_bitmap(raw.player_badges[i]);
     out.loaded = out.menu_bar_blue != nullptr && out.menu_bar_gray != nullptr;
@@ -496,11 +501,50 @@ void render_main_16_row3(std::vector<uint8_t> &rgba, const wchar_t *label) {
 
 } // namespace
 
+const uint8_t *patch_extra_hud(uint64_t, uint32_t w, uint32_t h,
+                                          uint32_t base_format, const uint8_t *src,
+                                          uint32_t row_bytes, uint32_t rows) {
+    if (w != 1024u || h != 1024u || base_format != 0x88u || !src)
+        return nullptr;
+    // game.dat, g_256_3.gtf. The same block identifies the HUD atlas in
+    // all eight PAL layouts. Only replace the occupied 150x150 UV cells.
+    static constexpr uint8_t hud_block[] = {
+        255,255,0,0,0,0,0,0,236,106,163,24,128,92,39,1,
+        255,255,0,0,0,0,0,0,10,123,163,24,87,47,0,0
+    };
+    if (extras::enabled && row_bytes >= 4096 && rows >= 256 &&
+        !std::memcmp(src + 16*row_bytes + 160, hud_block, sizeof hud_block)) {
+        static thread_local std::vector<uint8_t> hud;
+        static thread_local std::vector<uint8_t> icons[3];
+        constexpr unsigned x[] = {0,150,300,0,150,150,300,0,300,0,150,300,0,150,300,540};
+        constexpr unsigned y[] = {0,0,0,190,190,430,430,590,190,430,590,590,750,750,750,16};
+        hud.clear();
+        for (unsigned team = 0; team < 16; ++team) {
+            const auto actor = extras::actor_for_deck(team);
+            if (!actor || actor > extras::HalG) continue;
+            auto& icon = icons[actor];
+            if (icon.empty()) {
+                const auto dir = d00_detail::get_env_string("PS3_EXTRA_PLAYERS");
+                d00_detail::read_file_bytes(std::filesystem::path(dir) / "selector" /
+                    (actor == extras::Alice ? "alice.rgba" : "hal_g.rgba"), icon);
+            }
+            if (icon.size() != 150*150*4) continue;
+            if (hud.empty()) decode_dxt5_full_rgba8(src, w, h, row_bytes, rows, hud);
+            for (unsigned row = 0; row < 150; ++row)
+                std::memcpy(hud.data() + ((y[team]+row)*1024+x[team])*4, icon.data()+row*600, 600);
+        }
+        return hud.empty() ? nullptr : hud.data();
+    }
+    return nullptr;
+}
+
 const uint8_t *patch_main_16_gtf_override(uint64_t content_hash, uint32_t w, uint32_t h,
                                           uint32_t base_format, const uint8_t *src,
                                           uint32_t row_bytes, uint32_t rows) {
     if (w != 1024u || h != 1024u || base_format != 0x88u || !src)
         return nullptr;
+    if (const auto* hud = patch_extra_hud(content_hash, w, h, base_format, src, row_bytes, rows))
+        return hud;
     const wchar_t *label = main_16_multiplayer_label_for_hash(content_hash);
     if (!label)
         return nullptr;

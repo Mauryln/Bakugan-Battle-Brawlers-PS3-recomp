@@ -19,7 +19,11 @@
 #include <vector>
 
 // Stubs for OnlineOverlayTest (no D3D12/sockets/SDL needed).
-bool bakugan_online_start_host() { return true; }
+static int g_test_audio_muted = 0;
+static int g_test_render_paused = 0;
+extern "C" void cellAudio_set_host_muted(int muted) { g_test_audio_muted = muted; }
+extern "C" void rsx_d3d12_backend_set_render_paused(int paused) { g_test_render_paused = paused; }
+bool bakugan_online_start_host(bool) { return true; }
 void bakugan_online_stop_all() {}
 HWND bakugan_overlay_hwnd() { return nullptr; }
 bool bakugan_input_j1_pad_snapshot(ps3_host_pad_report *) { return false; }
@@ -30,6 +34,10 @@ void ui_decide_request(uint64_t, bool) {}
 void ui_kick_seat(int) {}
 bool ui_start_guest(const std::wstring &, const std::string &, const std::string &, uintptr_t) { return true; }
 void ui_set_host_in_arena(bool) {}
+void ui_set_host_match_status(bool) {}
+void ui_refresh_host_firewall() {}
+void ui_set_guest_streaming_callback(void (*)(bool)) {}
+std::wstring sunshine_exe_path() { return {}; }
 } // namespace lobby
 
 static std::string find_vfs_root_with_d00() {
@@ -76,18 +84,26 @@ static void test_real_main_256_atlases() {
     assert(atlases.loaded);
     assert(atlases.menu_bar_blue.valid());
     assert(atlases.menu_bar_gray.valid());
+    assert(atlases.timer_ring_blue.valid());
+    assert(atlases.timer_ring_silver.valid());
     assert(atlases.menu_bar_blue.width == 483 && atlases.menu_bar_blue.height == 93);
     assert(atlases.menu_bar_gray.width == 483 && atlases.menu_bar_gray.height == 93);
+    assert(atlases.timer_ring_blue.width == 434 && atlases.timer_ring_blue.height == 444);
+    assert(atlases.timer_ring_silver.width == 487 && atlases.timer_ring_silver.height == 482);
 
     auto px = [](const bakugan::ui::ImageRgba &img, int x, int y) {
         return img.bgra.data() + (size_t(y) * size_t(img.width) + size_t(x)) * 4u;
     };
 
-    // Center of both frames must be transparent (real cutout alpha, never a flat solid rectangle).
+    // Center of frames and circular rings must be transparent (real cutout alpha).
     const uint8_t *bc = px(atlases.menu_bar_blue, 240, 46);
     const uint8_t *gc = px(atlases.menu_bar_gray, 240, 46);
+    const uint8_t *rbc = px(atlases.timer_ring_blue, 217, 222);
+    const uint8_t *rsc = px(atlases.timer_ring_silver, 243, 241);
     assert(bc[3] == 0);
     assert(gc[3] == 0);
+    assert(rbc[3] == 0);
+    assert(rsc[3] == 0);
 
     // Metallic blue rim (top edge) must be opaque and distinctly blue (B > R).
     int blue_rim_hits = 0;
@@ -235,8 +251,20 @@ static void test_main_menu_and_panel_gamepad_nav() {
     assert(!ev.down);
     pad.step(0, 128, 128, 280);
 
-    // Re-open ModeSelect from Row 3 -> Confirm Create Room starts host and auto-dispatches Arena (MenuDispatch 1).
+    // Re-open ModeSelect from Row 3: item 0 toggles Public/Private, item 1 creates room & auto-dispatches Arena.
     ctrl.open_mode_select();
+    assert(ctrl.host_is_public());
+    ev = pad.step(PadRepeater::kBtnRight, 128, 128, 420);
+    assert(ctrl.step_pad(ev, 3, local) == Action::None);
+    assert(!ctrl.host_is_public());
+    pad.step(0, 128, 128, 430);
+    ev = pad.step(PadRepeater::kBtnLeft, 128, 128, 440);
+    assert(ctrl.step_pad(ev, 3, local) == Action::None);
+    assert(ctrl.host_is_public());
+    pad.step(0, 128, 128, 445);
+    ev = pad.step(PadRepeater::kBtnDown, 128, 128, 450);
+    ctrl.step_pad(ev, 3, local);
+    pad.step(0, 128, 128, 455);
     ev = pad.step(PadRepeater::kBtnCross, 128, 128, 460);
     assert(ctrl.step_pad(ev, 3, local) == Action::StartHost);
     assert(ctrl.screen() == Screen::Hidden);
@@ -251,6 +279,9 @@ static void test_main_menu_and_panel_gamepad_nav() {
     assert(ctrl.toast() == "Host failed");
 
     // Confirm Create Room again and transition into Battle Arena (CCharaSelectTask -> ArenaBar).
+    ev = pad.step(PadRepeater::kBtnDown, 128, 128, 490);
+    ctrl.step_pad(ev, 3, local);
+    pad.step(0, 128, 128, 495);
     ev = pad.step(PadRepeater::kBtnCross, 128, 128, 500);
     assert(ctrl.step_pad(ev, 3, local) == Action::StartHost);
     assert(ctrl.consume_arena_dispatch());
@@ -308,16 +339,44 @@ static void test_main_menu_and_panel_gamepad_nav() {
     ctrl.sync(false, 0, true, host);
     assert(!ctrl.arena_bar_focused());
 
+    // Leaving CCharaSelectTask into Battle marks host_in_battle=true; returning (rematch) resets to false.
+    assert(!ctrl.host_in_battle());
+    assert(ctrl.sync(false, 0, false, host) == Action::None);
+    assert(ctrl.host_in_battle());
+    assert(ctrl.sync(false, 0, true, host) == Action::None);
+    assert(!ctrl.host_in_battle());
+
     // Returning to Main Menu from Arena auto-closes host room and restores Row 3.
     assert(ctrl.sync(true, 3, false, host) == Action::StopAll);
     assert(ctrl.screen() == Screen::MainMenuEntry);
     assert(ctrl.consume_restore_row() == 3);
 
-    // GuestJoin full pad flow from Row 3: SQUARE pastes, Down+Confirm connects, Circle backs out.
+    // JoinMenu -> PublicRooms / QuickMatch / Private (GuestJoin) full pad flow from Row 3.
     ctrl.open_mode_select();
-    ev = pad.step(PadRepeater::kBtnDown, 128, 128, 1020);
+    // Move to item 2 (Join Room) and confirm -> JoinMenu.
+    ev = pad.step(PadRepeater::kBtnDown, 128, 128, 1000);
     ctrl.step_pad(ev, 3, local);
-    pad.step(0, 128, 128, 1040);
+    pad.step(0, 128, 128, 1005);
+    ev = pad.step(PadRepeater::kBtnDown, 128, 128, 1010);
+    ctrl.step_pad(ev, 3, local);
+    pad.step(0, 128, 128, 1015);
+    ev = pad.step(PadRepeater::kBtnCross, 128, 128, 1020);
+    ctrl.step_pad(ev, 3, local);
+    assert(ctrl.screen() == Screen::JoinMenu);
+    pad.step(0, 128, 128, 1025);
+    // Item 0 (Public Rooms) triggers RefreshPublicRooms.
+    ev = pad.step(PadRepeater::kBtnCross, 128, 128, 1030);
+    assert(ctrl.step_pad(ev, 3, local) == Action::RefreshPublicRooms);
+    assert(ctrl.screen() == Screen::PublicRooms);
+    pad.step(0, 128, 128, 1035);
+    // Back to JoinMenu -> Item 2 (Quick Match).
+    ev = pad.step(PadRepeater::kBtnCircle, 128, 128, 1040);
+    ctrl.step_pad(ev, 3, local);
+    assert(ctrl.screen() == Screen::JoinMenu);
+    pad.step(0, 128, 128, 1045);
+    ev = pad.step(PadRepeater::kBtnDown, 128, 128, 1050);
+    ctrl.step_pad(ev, 3, local);
+    pad.step(0, 128, 128, 1055);
     ev = pad.step(PadRepeater::kBtnCross, 128, 128, 1060);
     ctrl.step_pad(ev, 3, local);
     assert(ctrl.screen() == Screen::GuestJoin);
@@ -336,6 +395,229 @@ static void test_main_menu_and_panel_gamepad_nav() {
     assert(ctrl.step_pad(ev, 3, local) == Action::StopAll);
     assert(ctrl.screen() == Screen::MainMenuEntry);
     assert(ctrl.consume_restore_row() == 3);
+    // Test PadRepeater::prime (no double-confirm on held Cross, immediate D-Pad/Stick nav + repeat).
+    {
+        PadRepeater primed;
+        primed.prime(PadRepeater::kBtnCross, 128, 128);
+        auto e0 = primed.step(PadRepeater::kBtnCross, 128, 128, 10);
+        assert(!e0.confirm);
+        auto e1 = primed.step(PadRepeater::kBtnCross, 128, 240, 20); // left stick down immediately works
+        assert(e1.down && !e1.confirm);
+        auto e2 = primed.step(0, 128, 240, 20 + PadRepeater::kRepeatDelayMs); // auto-repeat fires
+        assert(e2.down);
+    }
+
+    // Test FirewallConfirm modal (Accept / Cancel) & PublicRooms list navigation with gamepad.
+    {
+        Controller fw_ctrl;
+        PadRepeater fw_pad;
+        fw_ctrl.open_mode_select();
+        fw_ctrl.set_firewall_prompt_needed(true);
+        assert(fw_ctrl.captures_guest_input(local));
+        // Move to Create Room (item 1) and confirm -> opens FirewallConfirm instead of starting immediately.
+        fw_ctrl.step_pad(fw_pad.step(0, 128, 240, 100), 3, local); // Stick Down -> item 1
+        fw_pad.step(0, 128, 128, 110);
+        assert(fw_ctrl.step_pad(fw_pad.step(PadRepeater::kBtnCross, 128, 128, 120), 3, local) == Action::None);
+        assert(fw_ctrl.screen() == Screen::FirewallConfirm);
+        assert(fw_ctrl.is_modal() && fw_ctrl.captures_guest_input(local));
+        assert(fw_ctrl.selected() == 0);
+        fw_pad.step(0, 128, 128, 130);
+        // Right -> Cancel (item 1), confirm -> returns to ModeSelect without starting host.
+        fw_ctrl.step_pad(fw_pad.step(PadRepeater::kBtnRight, 128, 128, 140), 3, local);
+        assert(fw_ctrl.selected() == 1);
+        fw_pad.step(0, 128, 128, 150);
+        assert(fw_ctrl.step_pad(fw_pad.step(PadRepeater::kBtnCross, 128, 128, 160), 3, local) == Action::None);
+        assert(fw_ctrl.screen() == Screen::ModeSelect);
+        fw_pad.step(0, 128, 128, 170);
+        // Confirm Create Room again -> FirewallConfirm -> Accept (item 0) -> ConfirmFirewallAndStartHost.
+        assert(fw_ctrl.step_pad(fw_pad.step(PadRepeater::kBtnCross, 128, 128, 180), 3, local) == Action::None);
+        assert(fw_ctrl.screen() == Screen::FirewallConfirm);
+        fw_pad.step(0, 128, 128, 190);
+        assert(fw_ctrl.step_pad(fw_pad.step(PadRepeater::kBtnCross, 128, 128, 200), 3, local) ==
+               Action::ConfirmFirewallAndStartHost);
+        assert(!fw_ctrl.firewall_prompt_needed());
+        assert(fw_ctrl.consume_arena_dispatch());
+
+        // PublicRooms list navigation + joining available room via gamepad.
+        fw_ctrl.open_mode_select();
+        fw_ctrl.set_public_rooms({
+            {"BAK-P111", "public", "selecting", 1, 4, "EU", "BKL1-pub1", 1000},
+            {"BAK-P222", "public", "selecting", 2, 4, "EU", "BKL1-pub2", 1000},
+        });
+        fw_ctrl.step_pad(fw_pad.step(PadRepeater::kBtnDown, 128, 128, 210), 3, local);
+        fw_pad.step(0, 128, 128, 215);
+        fw_ctrl.step_pad(fw_pad.step(PadRepeater::kBtnDown, 128, 128, 220), 3, local);
+        fw_pad.step(0, 128, 128, 225);
+        fw_ctrl.step_pad(fw_pad.step(PadRepeater::kBtnCross, 128, 128, 230), 3, local); // JoinMenu
+        assert(fw_ctrl.screen() == Screen::JoinMenu);
+        fw_pad.step(0, 128, 128, 235);
+        assert(fw_ctrl.step_pad(fw_pad.step(PadRepeater::kBtnCross, 128, 128, 240), 3, local) ==
+               Action::RefreshPublicRooms);
+        assert(fw_ctrl.screen() == Screen::PublicRooms);
+        fw_pad.step(0, 128, 128, 245);
+        fw_ctrl.step_pad(fw_pad.step(PadRepeater::kBtnDown, 128, 128, 250), 3, local); // select room 2
+        assert(fw_ctrl.selected() == 1);
+        fw_pad.step(0, 128, 128, 255);
+        assert(fw_ctrl.step_pad(fw_pad.step(PadRepeater::kBtnCross, 128, 128, 260), 3, local) ==
+               Action::JoinPublicSelected);
+        assert(fw_ctrl.screen() == Screen::GuestJoin);
+        assert(fw_ctrl.guest_invite() == "BKL1-pub2");
+    }
+
+    // End-to-end direct J1 pad feed (input_bridge -> overlay_feed_j1_pad) without guest leak.
+    {
+        open_mode_select_from_main_menu();
+        assert(overlay_is_modal());
+        assert(overlay_blocks_guest_input());
+        // Circle backs out cleanly to MainMenuEntry and unblocks guest once pad is neutral.
+        overlay_feed_j1_pad(0, 128, 128, 1000);
+        overlay_feed_j1_pad(PadRepeater::kBtnCircle, 128, 128, 1016);
+        assert(!overlay_is_modal());
+        assert(consume_main_menu_restore_row() == Controller::kMultiplayerMenuRow);
+        overlay_feed_j1_pad(0, 128, 128, 1032);
+        assert(!overlay_blocks_guest_input());
+    }
+}
+
+static void test_online_arena_hud_timer_and_isolation() {
+    using namespace bakugan::online_ui;
+
+    auto rects_overlap = [](const HitRect &a, const HitRect &b) {
+        return a.x < b.x + b.w && a.x + a.w > b.x &&
+               a.y < b.y + b.h && a.y + a.h > b.y;
+    };
+
+    // 1. Offline Battle Arena (Row 1, UiMode::Local): HUD and timer must NEVER initialize or show.
+    Controller offline_ctrl;
+    lobby::UiSnapshot local{};
+    local.mode = lobby::UiMode::Local;
+    assert(offline_ctrl.sync(true, 1, false, local, 1000) == Action::None);
+    assert(offline_ctrl.sync(false, 1, true, local, 2000) == Action::None);
+    assert(offline_ctrl.screen() == Screen::Hidden);
+    assert(!offline_ctrl.is_visible());
+    assert(!offline_ctrl.arena_timer_active());
+    assert(offline_ctrl.sync(false, 1, true, local, 95000) == Action::None);
+    assert(offline_ctrl.screen() == Screen::Hidden);
+    assert(!offline_ctrl.arena_timer_active());
+    assert(!offline_ctrl.arena_timer_expired());
+
+    // 2. Online Host: 90s real-time monotonic countdown, <15s warning, 0s hook, rematch reset.
+    Controller host_ctrl;
+    lobby::UiSnapshot host{};
+    host.mode = lobby::UiMode::Host;
+    host.host_state = lobby::HostState::Seleccion;
+    host.room_code = "BAK-7Q2K";
+    host.invite_clipboard = "BKL1-secret";
+
+    assert(host_ctrl.sync(false, 0, true, host, 10000) == Action::None);
+    assert(host_ctrl.screen() == Screen::ArenaBar);
+    assert(host_ctrl.arena_timer_active());
+    assert(host_ctrl.arena_timer_remaining_sec() == 90);
+    assert(!host_ctrl.arena_timer_warning());
+
+    // 30s elapsed -> 60s remaining, no warning.
+    assert(host_ctrl.sync(false, 0, true, host, 40000) == Action::None);
+    assert(host_ctrl.arena_timer_remaining_sec() == 60);
+    assert(!host_ctrl.arena_timer_warning());
+
+    // 76s elapsed -> 14s remaining (<15s triggers amber/crimson warning state).
+    assert(host_ctrl.sync(false, 0, true, host, 86000) == Action::None);
+    assert(host_ctrl.arena_timer_remaining_sec() == 14);
+    assert(host_ctrl.arena_timer_warning());
+    assert(!host_ctrl.arena_timer_expired());
+
+    // 90s elapsed -> 0s fires ArenaTimerExpired hook exactly once.
+    assert(host_ctrl.sync(false, 0, true, host, 100000) == Action::ArenaTimerExpired);
+    assert(host_ctrl.arena_timer_remaining_sec() == 0);
+    assert(host_ctrl.arena_timer_expired());
+    assert(host_ctrl.sync(false, 0, true, host, 105000) == Action::None);
+    assert(host_ctrl.arena_timer_remaining_sec() == 0);
+
+    // Entering battle clears timer; returning to CCharaSelectTask for rematch resets to 90s.
+    assert(host_ctrl.sync(false, 0, false, host, 110000) == Action::None);
+    assert(host_ctrl.host_in_battle());
+    assert(!host_ctrl.arena_timer_active());
+    assert(host_ctrl.sync(false, 0, true, host, 200000) == Action::None);
+    assert(!host_ctrl.host_in_battle());
+    assert(host_ctrl.arena_timer_active());
+    assert(host_ctrl.arena_timer_remaining_sec() == 90);
+    assert(!host_ctrl.arena_timer_warning());
+    assert(!host_ctrl.arena_timer_expired());
+    assert(host_ctrl.sync(false, 0, true, host, 205000) == Action::None);
+    assert(host_ctrl.arena_timer_remaining_sec() == 85);
+
+    // 3. Online Guest (active room) also displays timer/plate when on CCharaSelectTask.
+    Controller guest_ctrl;
+    lobby::UiSnapshot guest{};
+    guest.mode = lobby::UiMode::Guest;
+    guest.guest_state = lobby::GuestState::Streaming;
+    guest.embedded_stream = false;
+    guest.room_code = "BAK-7Q2K";
+    assert(guest_ctrl.sync(false, 0, true, guest, 5000) == Action::None);
+    assert(guest_ctrl.screen() == Screen::ArenaBar);
+    assert(guest_ctrl.arena_timer_active());
+    assert(guest_ctrl.arena_timer_remaining_sec() == 90);
+    assert(guest_ctrl.sync(false, 0, true, guest, 96000) == Action::None);
+    assert(guest_ctrl.arena_timer_remaining_sec() == 0);
+
+    // 4. Room code plate text & left-side placement clear of character cards / title / portraits / OK.
+    assert(Controller::format_room_code_plate("BAK-7Q2K") == "CODE: BAK-7Q2K");
+    const HitRect &timer_r = Controller::kArenaTimerRect;
+    const HitRect &plate_r = Controller::kArenaCodePlateRect;
+    assert(timer_r.w == timer_r.h && timer_r.x < 100.0f && timer_r.y < 40.0f);
+    assert(plate_r.x < 100.0f && plate_r.y > timer_r.y + timer_r.h);
+    assert(!rects_overlap(timer_r, plate_r));
+
+    const HitRect title_area{340.0f, 20.0f, 600.0f, 65.0f};
+    const HitRect cards_area{240.0f, 130.0f, 800.0f, 320.0f};
+    const HitRect portraits_area{120.0f, 460.0f, 1040.0f, 135.0f};
+    const HitRect ok_area{520.0f, 605.0f, 240.0f, 65.0f};
+    assert(!rects_overlap(timer_r, title_area));
+    assert(!rects_overlap(timer_r, cards_area));
+    assert(!rects_overlap(plate_r, title_area));
+    assert(!rects_overlap(plate_r, cards_area));
+    assert(!rects_overlap(plate_r, portraits_area));
+    assert(!rects_overlap(plate_r, ok_area));
+}
+
+static void test_guest_streaming_embedded_rect_and_mute() {
+    using namespace bakugan::online_ui;
+
+    // 1. Exact 16:9 client area -> fills (0, 0, w, h) with zero band.
+    assert((compute_embedded_rect_16_9(1280, 720) == EmbeddedRect{0, 0, 1280, 720}));
+    assert((compute_embedded_rect_16_9(1920, 1080) == EmbeddedRect{0, 0, 1920, 1080}));
+    // 2. Ultrawide (pillarboxed horizontally, y=0).
+    assert((compute_embedded_rect_16_9(2560, 1080) == EmbeddedRect{320, 0, 1920, 1080}));
+    // 3. Taller than 16:9 (letterboxed vertically, x=0).
+    assert((compute_embedded_rect_16_9(1280, 960) == EmbeddedRect{0, 120, 1280, 720}));
+    // 4. Degenerate client sizes return empty rect.
+    assert((compute_embedded_rect_16_9(0, 720) == EmbeddedRect{0, 0, 0, 0}));
+    assert((compute_embedded_rect_16_9(1280, -10) == EmbeddedRect{0, 0, 0, 0}));
+
+    // 5. Controller mute & render-pause flags toggle cleanly on GuestStreaming enter/exit.
+    Controller ctrl;
+    lobby::UiSnapshot snap{};
+    assert(!ctrl.should_mute_local_audio() && !ctrl.should_pause_local_render());
+    snap.mode = lobby::UiMode::Guest;
+    snap.guest_state = lobby::GuestState::Streaming;
+    snap.embedded_stream = true;
+    assert(ctrl.sync(false, 0, false, snap, 1000) == Action::None);
+    assert(ctrl.screen() == Screen::GuestStreaming);
+    assert(ctrl.should_mute_local_audio() && ctrl.should_pause_local_render());
+
+    // Exiting GuestStreaming restores unmuted audio and local rendering.
+    snap.embedded_stream = false;
+    snap.mode = lobby::UiMode::Local;
+    assert(ctrl.sync(true, 3, false, snap, 2000) == Action::None);
+    assert(!ctrl.should_mute_local_audio() && !ctrl.should_pause_local_render());
+
+    // 6. Runtime hook activates/deactivates cellAudio mute and RSX render pause.
+    g_test_audio_muted = 0;
+    g_test_render_paused = 0;
+    set_guest_streaming_runtime(true);
+    assert(g_test_audio_muted == 1 && g_test_render_paused == 1);
+    set_guest_streaming_runtime(false);
+    assert(g_test_audio_muted == 0 && g_test_render_paused == 0);
 }
 
 int main() {
@@ -363,10 +645,16 @@ int main() {
     // 4. Main menu & all online panels gamepad navigation.
     test_main_menu_and_panel_gamepad_nav();
 
-    // 5. Runtime main_16.gtf Row 3 (MY ROOM -> MULTIPLAYER) texture patch verification.
+    // 5. Online CCharaSelectTask 90s timer, rematch reset, CODE plate, and offline Battle Arena isolation.
+    test_online_arena_hud_timer_and_isolation();
+
+    // 5b. Embedded GuestStreaming 16:9 rect math, local audio mute, and local render pause.
+    test_guest_streaming_embedded_rect_and_mute();
+
+    // 6. Runtime main_16.gtf Row 3 (MY ROOM -> MULTIPLAYER) texture patch verification.
     test_main_16_runtime_patch();
 
-    // 6. DXT5 crop decoder sanity check (solid white 4x4 block).
+    // 7. DXT5 crop decoder sanity check (solid white 4x4 block).
     uint8_t blk[16]{};
     blk[0] = 255; blk[1] = 255;
     blk[8] = 0xFF; blk[9] = 0xFF;

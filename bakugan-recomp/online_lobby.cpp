@@ -28,7 +28,7 @@ bool valid(const Invitation &i) {
         } else {
             if (i.desktop) {
                 if (i.count != 1 || i.addresses[j] != LOOPBACK || i.port != 49040) return false;
-            } else if (!private_address(i.addresses[j])) return false;
+            } else if (!routable_address(i.addresses[j])) return false;
             for (int k = 0; k < j; ++k) if (i.addresses[k] == i.addresses[j]) return false;
         }
     }
@@ -38,6 +38,11 @@ bool valid(const Invitation &i) {
 bool private_address(Address a) {
     return a[0] == 10 || (a[0] == 192 && a[1] == 168) ||
            (a[0] == 172 && a[1] >= 16 && a[1] <= 31);
+}
+bool routable_address(Address a) {
+    if (a[0] == 0 || a[0] == 127 || a[0] >= 224) return false;
+    if (a[0] == 169 && a[1] == 254) return false;
+    return true;
 }
 bool valid_label(std::string_view s) {
     if (s.empty() || s.size() > 24 || s.front() == ' ' || s.back() == ' ') return false;

@@ -7,7 +7,9 @@
 #include <commctrl.h>
 #include <shellapi.h>
 #include <winhttp.h>
+#include <bcrypt.h>
 #include <objidl.h>
+#include <shobjidl.h>
 #include <gdiplus.h>
 #include <filesystem>
 #include <algorithm>
@@ -15,14 +17,18 @@
 #include <string>
 #include <string_view>
 #include <fstream>
+#include <sstream>
 #include <iterator>
 #include <cmath>
 #include <thread>
 #include <memory>
+#include <functional>
 #include <cwchar>
 #include "player_config.h"
 #include "gamepad_devices.h"
 #include "launcher_theme.h"
+#include "online_mod.h"
+#include "bundled_mods.h"
 
 namespace {
 using namespace player;
@@ -58,22 +64,37 @@ enum {
     ID_UPDATE_OPEN,
     ID_TAB_SETTINGS,
     ID_TAB_MODS,
-    ID_DS_MUSIC,
-    ID_DS_MUSIC_INSTALL,
-    ID_DS_MUSIC_STATUS,
-    ID_SAVE_EDITOR_LAUNCH,
-    ID_SAVE_EDITOR_INSTALL,
-    ID_SAVE_EDITOR_STATUS,
-    ID_MODS_OPEN_DIR
+    ID_MODS_SUMMARY,
+    ID_MODS_REFRESH,
+    ID_MODS_LIST,
+    ID_MOD_TITLE,
+    ID_MOD_DESC,
+    ID_MOD_STATUS,
+    ID_MOD_ENABLE,
+    ID_MOD_ACTION,
+    ID_MOD_REMOVE,
+    ID_MOD_EXTRA,
+    ID_MOD_HINT,
+    ID_MODS_OPEN_DIR,
+    ID_SKIP_INTRO,
+    ID_DATA_DIR,
+    ID_CHALLENGE_LABEL,
+    ID_CHALLENGE_SEED_LABEL,
+    ID_CHALLENGE_MODE,
+    ID_CHALLENGE_SEED,
+    ID_CARD_ORIGINAL,
+    ID_CARD_ANIME,
+    ID_CARD_HD,
+    ID_CARD_INFO
 };
 constexpr UINT WM_APP_REBUILD = WM_APP + 1;
-constexpr UINT WM_APP_HD_PROGRESS = WM_APP + 2;
-constexpr UINT WM_APP_HD_DONE = WM_APP + 3;
+constexpr UINT WM_APP_MOD_CATALOG_READY = WM_APP + 2;
+constexpr UINT WM_APP_MOD_PROGRESS = WM_APP + 3;
 constexpr UINT WM_APP_UPDATE_AVAILABLE = WM_APP + 4;
-constexpr UINT WM_APP_DS_MUSIC_PROGRESS = WM_APP + 5;
-constexpr UINT WM_APP_DS_MUSIC_DONE = WM_APP + 6;
-constexpr UINT WM_APP_SAVE_EDITOR_PROGRESS = WM_APP + 7;
-constexpr UINT WM_APP_SAVE_EDITOR_DONE = WM_APP + 8;
+constexpr UINT WM_APP_MOD_DONE = WM_APP + 5;
+constexpr UINT WM_APP_ONLINE_MOD_DONE = WM_APP + 6;
+constexpr UINT WM_APP_UPDATE_PROGRESS = WM_APP + 7;
+constexpr UINT WM_APP_UPDATE_STAGED = WM_APP + 8;
 #ifndef BAKUGAN_VERSION
 #define BAKUGAN_VERSION "0.0.0"
 #endif
@@ -83,29 +104,7 @@ constexpr wchar_t CURRENT_VERSION[] = BAKUGAN_WIDE(BAKUGAN_VERSION);
 constexpr wchar_t RELEASE_HOST[] = L"github.com";
 constexpr wchar_t RELEASE_LATEST_PATH[] = L"/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/latest";
 constexpr wchar_t RELEASE_TAG_BASE[] = L"https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/";
-/* Keep in sync with prepare.options in recomplauncher.json. The pack lives in
- * the separate mods repository, never in this one. */
-constexpr wchar_t HD_PACK_URL[] =
-    L"https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/"
-    L"hd-textures-2.0/bakugan-hd-textures-2.0.zip";
-constexpr wchar_t HD_PACK_SHA256[] =
-    L"bec6605ee970df262bc4ec34735c059ca0cb5e2c36f881f6185cda1e8247a5a7";
-constexpr wchar_t HD_PACK_PAGE[] =
-    L"https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/hd-textures-2.0";
-constexpr wchar_t DS_MUSIC_PACK_URL[] =
-    L"https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/"
-    L"ds-music-1.0/bakugan-ds-music-1.0.zip";
-constexpr wchar_t DS_MUSIC_PACK_SHA256[] =
-    L"1d6458e490c1a5602d7493ffd229afb40a21868a20bdb5c16a389ecd494eb126";
-constexpr wchar_t DS_MUSIC_PACK_PAGE[] =
-    L"https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/ds-music-1.0";
-constexpr wchar_t SAVE_EDITOR_PACK_URL[] =
-    L"https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/"
-    L"save-editor-1.1/bakugan-save-editor-1.1.zip";
-constexpr wchar_t SAVE_EDITOR_PACK_SHA256[] =
-    L"2f9c502238beb999b5683a2db61b2409541690f94f06de48a6abc674dee50752";
-constexpr wchar_t SAVE_EDITOR_PACK_PAGE[] =
-    L"https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/save-editor-1.1";
+constexpr wchar_t RELEASE_DOWNLOAD_BASE[] = L"https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/download/";
 constexpr int MAP_KEYBOARD = static_cast<int>(GamepadProfile::Count);
 constexpr DWORD WINDOW_STYLE = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
 constexpr int CANVAS_WIDTH = 628, CANVAS_HEIGHT = 364;
@@ -118,6 +117,7 @@ struct Control {
 };
 std::vector<Control> controls;
 LauncherTab active_tab = LauncherTab::Settings;
+bool g_recomp_managed = false;
 int current_build_tab = -1;
 HWND window = nullptr, status = nullptr, gamepad_canvas = nullptr;
 bool fullscreen = false;
@@ -136,10 +136,16 @@ bool capture_armed = false;
 int mapping_to_edit = -1;
 ULONGLONG capture_start = 0;
 bool ui_english = false;
-bool hd_busy = false;
-std::wstring hd_detail;
-bool ds_music_busy = false;
-bool save_editor_busy = false;
+std::vector<bakugan::mods::ModEntry> mod_catalog = bakugan::mods::builtin_catalog();
+std::vector<std::string> session_new_mod_ids;
+bool mod_catalog_checking = false;
+bool mod_catalog_loaded_remote = false;
+bool mod_busy = false;
+std::string busy_mod_id;
+int selected_mod_index = 0;
+bool update_busy = false;
+std::wstring update_detail;
+std::wstring update_staging_dir;
 std::wstring available_update_tag;
 const wchar_t *S(const wchar_t *es, const wchar_t *en) { return ui_english ? en : es; }
 
@@ -198,6 +204,7 @@ const wchar_t *const *active_languages(size_t &count) {
     return languages_eu;
 }
 
+constexpr const wchar_t *kChallengeValues[] = {L"normal", L"hard", L"nuzlocke", L"randomlock"};
 const wchar_t *button_prompt_values[] = {L"auto", L"playstation", L"xbox", L"nintendo", L"keyboard_mouse"};
 const wchar_t *lod_bias_values[] = {L"0", L"-0.25", L"-0.5", L"-1"};
 const wchar_t *grade_values[] = {L"off", L"vivid", L"anime"};
@@ -251,8 +258,9 @@ void update_prompt_style_label() {
 int selected(int id) { return (int)SendMessageW(GetDlgItem(window, id), CB_GETCURSEL, 0, 0); }
 void message(const std::wstring &text) { SetWindowTextW(status, text.c_str()); }
 void update_hd_button();
-void update_ds_music_status();
-void update_save_editor_status();
+void refresh_mods_list();
+void refresh_selected_mod_ui();
+void update_mods_tab_badge();
 void set_active_tab(LauncherTab tab);
 void finish_capture(Binding binding, bool cancelled);
 std::filesystem::path game_executable(bool us);
@@ -457,7 +465,15 @@ void read_controls() {
     config.pc_controls = checked(ID_PC_CONTROLS);
     config.toggle_steer_rolling = selected(ID_TOGGLE_STEER) == 1;
     config.hd_textures = checked(ID_HD_TEX);
-    config.ds_music = checked(ID_DS_MUSIC);
+    config.skip_intro = checked(ID_SKIP_INTRO);
+    {
+        config.challenge_mode = kChallengeValues[index(ID_CHALLENGE_MODE, static_cast<int>(std::size(kChallengeValues)))];
+        wchar_t seed_buf[32]{};
+        GetWindowTextW(GetDlgItem(window, ID_CHALLENGE_SEED), seed_buf, 32);
+        wchar_t *end = nullptr;
+        unsigned long sv = wcstoul(seed_buf, &end, 10);
+        config.challenge_seed = (end && end != seed_buf && !*end) ? static_cast<uint32_t>(sv) : 0u;
+    }
     read_device();
 }
 
@@ -498,235 +514,142 @@ void fill_controls() {
     check(ID_PC_CONTROLS, config.pc_controls);
     choose(ID_TOGGLE_STEER, config.toggle_steer_rolling ? 1 : 0);
     check(ID_HD_TEX, config.hd_textures);
-    check(ID_DS_MUSIC, config.ds_music);
+    check(ID_SKIP_INTRO, config.skip_intro);
+    {
+        choose(ID_CHALLENGE_MODE, kChallengeValues, config.challenge_mode);
+        SetWindowTextW(GetDlgItem(window, ID_CHALLENGE_SEED),
+                       std::to_wstring(config.challenge_seed).c_str());
+    }
     update_hd_button();
-    update_ds_music_status();
-    update_save_editor_status();
+    refresh_mods_list();
+    refresh_selected_mod_ui();
+    update_mods_tab_badge();
     sync_mapping_modes();
     refresh_devices(true);
 }
 
+std::filesystem::path mods_root_dir() {
+    return std::filesystem::path(path).parent_path() / L"mods";
+}
+
+std::filesystem::path find_mod_dir(const std::wstring &folder, const std::wstring &alt_folder = L"") {
+    std::error_code ec;
+    const auto check_root = [&](const std::filesystem::path &base) -> std::filesystem::path {
+        if (base.empty()) return {};
+        const auto p1 = base / L"mods" / folder;
+        if (std::filesystem::is_directory(p1, ec)) return p1;
+        if (!alt_folder.empty()) {
+            const auto p2 = base / L"mods" / alt_folder;
+            if (std::filesystem::is_directory(p2, ec)) return p2;
+        }
+        return {};
+    };
+    if (auto p = check_root(std::filesystem::path(path).parent_path()); !p.empty()) return p;
+    if (auto p = check_root(std::filesystem::path(directory)); !p.empty()) return p;
+    if (auto p = check_root(std::filesystem::path(directory).parent_path()); !p.empty()) return p;
+    if (auto p = check_root(std::filesystem::path(directory).parent_path().parent_path()); !p.empty()) return p;
+    return mods_root_dir() / folder;
+}
+
 std::wstring hd_texture_directory() {
-    return (std::filesystem::path(path).parent_path() / L"mods" / L"hd_textures").wstring();
+    return (mods_root_dir() / L"hd_textures").wstring();
 }
 
 std::wstring legacy_hd_texture_directory() {
     return (std::filesystem::path(directory) / L"assets" / L"hd_textures").wstring();
 }
 
-bool hd_dir_has_pack(const std::wstring &dir) {
+bool dir_has_extension(const std::wstring &dir, const wchar_t *ext) {
     std::error_code ec;
     std::filesystem::directory_iterator it(dir, ec);
     if (ec)
         return false;
     for (const auto &entry : it)
-        if (entry.path().extension() == L".dds")
+        if (_wcsicmp(entry.path().extension().c_str(), ext) == 0)
             return true;
     return false;
+}
+
+bool hd_dir_has_pack(const std::wstring &dir) {
+    return dir_has_extension(dir, L".dds");
 }
 
 bool hd_pack_installed() {
     return hd_dir_has_pack(hd_texture_directory()) || hd_dir_has_pack(legacy_hd_texture_directory());
 }
 
-void update_hd_button() {
-    HWND button = GetDlgItem(window, ID_HD_INSTALL);
-    if (!button)
-        return;
-    SetWindowTextW(button, hd_pack_installed() ? S(L"Quitar", L"Remove")
-                                               : S(L"Instalar", L"Install"));
+std::filesystem::path pack_meta_path(const std::string &id) {
+    return mods_root_dir() / L".packs" / (player::utf8_wide(id) + L".meta");
 }
 
-std::wstring ds_music_directory() {
-    const auto profile_dir = std::filesystem::path(path).parent_path() / L"mods" / L"ds_music";
-    std::error_code ec;
-    if (std::filesystem::is_directory(profile_dir, ec))
-        return profile_dir.wstring();
-    const auto local_dir = std::filesystem::path(directory) / L"mods" / L"ds_music";
-    if (std::filesystem::is_directory(local_dir, ec))
-        return local_dir.wstring();
-    const auto parent_dir = std::filesystem::path(directory).parent_path() / L"mods" / L"ds_music";
-    if (std::filesystem::is_directory(parent_dir, ec))
-        return parent_dir.wstring();
-    const auto grand_dir = std::filesystem::path(directory).parent_path().parent_path() / L"mods" / L"ds_music";
-    if (std::filesystem::is_directory(grand_dir, ec))
-        return grand_dir.wstring();
-    return profile_dir.wstring();
+struct PackMeta {
+    bool exists = false;
+    std::string version;
+    std::string sha256;
+    std::vector<std::string> files;
+};
+
+PackMeta read_pack_meta(const std::string &id) {
+    PackMeta pm;
+    const auto p = pack_meta_path(id);
+    std::ifstream in(p, std::ios::binary);
+    if (!in)
+        return pm;
+    pm.exists = true;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (line.rfind("version=", 0) == 0)
+            pm.version = line.substr(8);
+        else if (line.rfind("sha256=", 0) == 0)
+            pm.sha256 = line.substr(7);
+        else if (line.rfind("file=", 0) == 0)
+            pm.files.push_back(line.substr(5));
+    }
+    return pm;
 }
 
-size_t ds_music_track_count(const std::wstring &dir) {
+bool write_pack_meta(const std::string &id, const std::string &version, const std::string &sha256,
+                     const std::vector<std::string> &files) {
     std::error_code ec;
-    std::filesystem::directory_iterator it(dir, ec);
+    const auto p = pack_meta_path(id);
+    std::filesystem::create_directories(p.parent_path(), ec);
     if (ec)
-        return 0;
-    size_t count = 0;
-    for (const auto &entry : it) {
-        if (!entry.is_regular_file(ec))
+        return false;
+    std::ofstream out(p, std::ios::binary | std::ios::trunc);
+    if (!out)
+        return false;
+    out << "version=" << version << "\n";
+    out << "sha256=" << sha256 << "\n";
+    for (const auto &f : files)
+        out << "file=" << f << "\n";
+    return out.good();
+}
+
+void remove_pack_files(const std::string &id) {
+    const auto pm = read_pack_meta(id);
+    const auto ct_root = mods_root_dir() / L"custom_textures";
+    std::error_code ec;
+    for (const auto &rel : pm.files) {
+        if (rel.empty() || rel.find("..") != std::string::npos)
             continue;
-        auto ext = entry.path().extension().wstring();
-        std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
-        if (ext == L".past")
-            ++count;
+        std::filesystem::remove(ct_root / player::utf8_wide(rel), ec);
     }
-    return count;
+    std::filesystem::remove(pack_meta_path(id), ec);
 }
 
-void update_ds_music_status() {
-    const std::wstring dir = ds_music_directory();
-    const size_t count = ds_music_track_count(dir);
-    if (HWND button = GetDlgItem(window, ID_DS_MUSIC_INSTALL); button && !ds_music_busy) {
-        SetWindowTextW(button, count > 0 ? S(L"Quitar", L"Remove")
-                                         : S(L"Instalar", L"Install"));
+std::filesystem::path mod_entry_dir(const bakugan::mods::ModEntry &entry) {
+    if (entry.kind == "custom_textures")
+        return mods_root_dir() / L"custom_textures";
+    if (bakugan::mods::bundled_kind(entry.kind)) {
+        const auto pack = player::pal_pack(mods_root_dir().parent_path().wstring(), entry.kind == "white_naga");
+        return pack.empty() ? mods_root_dir() / player::utf8_wide(entry.install_dir) : std::filesystem::path(pack);
     }
-    HWND lbl = GetDlgItem(window, ID_DS_MUSIC_STATUS);
-    if (!lbl)
-        return;
-    const auto text = count > 0
-        ? S(L"Banda sonora instalada.", L"Soundtrack installed.")
-        : S(L"Sin instalar. Pulsa Instalar para descargar (~265 MB).",
-            L"Not installed. Press Install to download (~265 MB).");
-    SetWindowTextW(lbl, text);
+    return find_mod_dir(player::utf8_wide(entry.install_dir));
 }
 
-std::wstring ds_music_progress_text(const std::wstring &line) {
-    if (line.find(L"Downloading") != std::wstring::npos) {
-        const int percent = (int)std::lround(wcstod(line.c_str() + 9, nullptr) * 100.0);
-        return S(L"Descargando música de DS… ", L"Downloading DS soundtrack… ") + std::to_wstring(percent) + L" %";
-    }
-    if (line.find(L"Installing") != std::wstring::npos)
-        return S(L"Instalando música de DS…", L"Installing DS soundtrack…");
-    if (line.find(L"ready") != std::wstring::npos || line.find(L"already installed") != std::wstring::npos)
-        return S(L"Música de DS preparada.", L"DS soundtrack ready.");
-    return S(L"Preparando la instalación…", L"Preparing installation…");
-}
-
-void start_ds_music_install() {
-    if (ds_music_busy)
-        return;
-    std::filesystem::path setup;
-    for (const auto &candidate : {std::filesystem::path(directory) / L"BakuganSetup.exe",
-                                  std::filesystem::path(directory) / L"../BakuganSetup.exe",
-                                  std::filesystem::path(directory) / L"../../BakuganSetup.exe"}) {
-        if (std::filesystem::exists(candidate)) {
-            setup = candidate;
-            break;
-        }
-    }
-    if (setup.empty()) {
-        ShellExecuteW(window, L"open", DS_MUSIC_PACK_PAGE, nullptr, nullptr, SW_SHOWNORMAL);
-        message(S(L"No se encontró el instalador. Se abrirá la página de descarga.",
-                  L"The installer is missing. Opening the download page."));
-        return;
-    }
-    const std::wstring install_dir =
-        (std::filesystem::path(path).parent_path() / L"mods" / L"ds_music").wstring();
-    std::wstring exe = std::filesystem::absolute(setup).wstring();
-    std::wstring command = L"\"" + exe + L"\" --prepare \"--ds-music=" + DS_MUSIC_PACK_URL +
-                           L"\" \"--ds-music-sha256=" + DS_MUSIC_PACK_SHA256 +
-                           L"\" \"--ds-music-dir=" + install_dir + L"\"";
-    HWND target = window;
-    ds_music_busy = true;
-    EnableWindow(GetDlgItem(window, ID_DS_MUSIC_INSTALL), FALSE);
-    EnableWindow(GetDlgItem(window, ID_DS_MUSIC), FALSE);
-    SetWindowTextW(GetDlgItem(window, ID_DS_MUSIC_INSTALL), S(L"Instalando…", L"Installing…"));
-    message(S(L"Descargando música de Nintendo DS…", L"Downloading Nintendo DS soundtrack…"));
-    std::thread([command, exe, target] {
-        HANDLE read_pipe = nullptr, write_pipe = nullptr;
-        SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-        if (!CreatePipe(&read_pipe, &write_pipe, &sa, 0)) {
-            PostMessageW(target, WM_APP_DS_MUSIC_DONE, 1, 0);
-            return;
-        }
-        SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
-        STARTUPINFOW startup{sizeof(startup)};
-        startup.dwFlags = STARTF_USESTDHANDLES;
-        startup.hStdOutput = write_pipe;
-        startup.hStdError = write_pipe;
-        startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-        PROCESS_INFORMATION process{};
-        std::wstring mutable_command = command;
-        BOOL ok = CreateProcessW(exe.c_str(), mutable_command.data(), nullptr, nullptr, TRUE,
-                                 CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process);
-        CloseHandle(write_pipe);
-        DWORD code = 1;
-        if (ok) {
-            CloseHandle(process.hThread);
-            const auto post = [target](std::wstring &&line) {
-                auto *text = new std::wstring(std::move(line));
-                if (!PostMessageW(target, WM_APP_DS_MUSIC_PROGRESS, 0, reinterpret_cast<LPARAM>(text)))
-                    delete text;
-            };
-            std::string pending;
-            char buffer[1024];
-            DWORD read = 0;
-            while (ReadFile(read_pipe, buffer, sizeof(buffer), &read, nullptr) && read) {
-                pending.append(buffer, read);
-                size_t end;
-                while ((end = pending.find('\n')) != std::string::npos) {
-                    std::string line = pending.substr(0, end);
-                    pending.erase(0, end + 1);
-                    if (!line.empty() && line.back() == '\r')
-                        line.pop_back();
-                    if (!line.empty())
-                        post(player::utf8_wide(line));
-                }
-            }
-            if (!pending.empty())
-                post(player::utf8_wide(pending));
-            WaitForSingleObject(process.hProcess, INFINITE);
-            GetExitCodeProcess(process.hProcess, &code);
-            CloseHandle(process.hProcess);
-        }
-        CloseHandle(read_pipe);
-        PostMessageW(target, WM_APP_DS_MUSIC_DONE, (WPARAM)code, 0);
-    }).detach();
-}
-
-void toggle_ds_music_pack() {
-    if (ds_music_busy)
-        return;
-    const std::wstring dir = ds_music_directory();
-    if (ds_music_track_count(dir) == 0) {
-        start_ds_music_install();
-        return;
-    }
-    std::error_code ec;
-    std::filesystem::remove_all(dir, ec);
-    update_ds_music_status();
-    if (ec)
-        message(S(L"No se pudo quitar la música de DS. Cierra el juego e inténtalo de nuevo.",
-                  L"Could not remove the DS soundtrack. Close the game and try again."));
-    else
-        message(S(L"Mod de música de DS eliminado. Se usará la banda sonora original de PS3.",
-                  L"DS soundtrack mod removed. The original PS3 soundtrack will be used."));
-}
-
-void open_mods_folder() {
-    const auto dir = std::filesystem::path(ds_music_directory()).parent_path();
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
-    ShellExecuteW(window, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-}
-
-std::wstring save_editor_directory() {
-    const auto profile_dir = std::filesystem::path(path).parent_path() / L"mods" / L"save_editor";
-    std::error_code ec;
-    if (std::filesystem::is_directory(profile_dir, ec))
-        return profile_dir.wstring();
-    const auto local_dir = std::filesystem::path(directory) / L"mods" / L"save_editor";
-    if (std::filesystem::is_directory(local_dir, ec))
-        return local_dir.wstring();
-    const auto parent_dir = std::filesystem::path(directory).parent_path() / L"mods" / L"save_editor";
-    if (std::filesystem::is_directory(parent_dir, ec))
-        return parent_dir.wstring();
-    const auto grand_dir = std::filesystem::path(directory).parent_path().parent_path() / L"mods" / L"save_editor";
-    if (std::filesystem::is_directory(grand_dir, ec))
-        return grand_dir.wstring();
-    return profile_dir.wstring();
-}
-
-std::filesystem::path find_save_editor_exe() {
-    const std::filesystem::path base(save_editor_directory());
+std::filesystem::path find_save_editor_exe(const std::filesystem::path &base) {
     std::error_code ec;
     for (const auto &cand : {base / L"BakuganSaveEditor" / L"BakuganSaveEditor.exe",
                              base / L"BakuganSaveEditor.exe"}) {
@@ -736,269 +659,1166 @@ std::filesystem::path find_save_editor_exe() {
     return {};
 }
 
-void update_save_editor_status() {
-    const auto exe = find_save_editor_exe();
-    const bool installed = !exe.empty();
-    if (HWND btn_install = GetDlgItem(window, ID_SAVE_EDITOR_INSTALL); btn_install && !save_editor_busy) {
-        SetWindowTextW(btn_install, installed ? S(L"Quitar", L"Remove")
-                                              : S(L"Instalar", L"Install"));
-    }
-    if (HWND btn_launch = GetDlgItem(window, ID_SAVE_EDITOR_LAUNCH); btn_launch && !save_editor_busy) {
-        EnableWindow(btn_launch, installed ? TRUE : FALSE);
-    }
-    HWND lbl = GetDlgItem(window, ID_SAVE_EDITOR_STATUS);
-    if (!lbl)
-        return;
-    const auto text = installed
-        ? S(L"Editor instalado.", L"Save editor installed.")
-        : S(L"Sin instalar. Pulsa Instalar para descargar (~11 MB).",
-            L"Not installed. Press Install to download (~11 MB).");
-    SetWindowTextW(lbl, text);
-}
-
-std::wstring save_editor_progress_text(const std::wstring &line) {
-    if (line.find(L"Downloading") != std::wstring::npos) {
-        const int percent = (int)std::lround(wcstod(line.c_str() + 9, nullptr) * 100.0);
-        return S(L"Descargando editor de partidas… ", L"Downloading save editor… ") + std::to_wstring(percent) + L" %";
-    }
-    if (line.find(L"Installing") != std::wstring::npos)
-        return S(L"Instalando editor de partidas…", L"Installing save editor…");
-    if (line.find(L"ready") != std::wstring::npos || line.find(L"already installed") != std::wstring::npos)
-        return S(L"Editor de partidas preparado.", L"Save editor ready.");
-    return S(L"Preparando la instalación…", L"Preparing installation…");
-}
-
-void start_save_editor_install() {
-    if (save_editor_busy)
-        return;
-    std::filesystem::path setup;
-    for (const auto &candidate : {std::filesystem::path(directory) / L"BakuganSetup.exe",
-                                  std::filesystem::path(directory) / L"../BakuganSetup.exe",
-                                  std::filesystem::path(directory) / L"../../BakuganSetup.exe"}) {
-        if (std::filesystem::exists(candidate)) {
-            setup = candidate;
-            break;
+bool dir_has_any_file(const std::filesystem::path &dir) {
+    std::error_code ec;
+    if (!std::filesystem::is_directory(dir, ec))
+        return false;
+    for (const auto &it : std::filesystem::directory_iterator(dir, ec)) {
+        if (it.is_regular_file(ec) || it.is_directory(ec)) {
+            const auto name = it.path().filename().wstring();
+            if (name != L".mod_version" && name != L".installed")
+                return true;
         }
     }
-    if (setup.empty()) {
-        ShellExecuteW(window, L"open", SAVE_EDITOR_PACK_PAGE, nullptr, nullptr, SW_SHOWNORMAL);
-        message(S(L"No se encontró el instalador. Se abrirá la página de descarga.",
-                  L"The installer is missing. Opening the download page."));
+    return false;
+}
+
+bakugan::mods::InstalledMeta inspect_mod_state(const bakugan::mods::ModEntry &entry) {
+    if (entry.id == "challenge_mode") {
+        const auto dir = mod_entry_dir(entry);
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(dir / L"BakuganChallenge.dll", ec)) {
+            auto meta = bakugan::mods::read_installed_meta(dir);
+            meta.installed = true;
+            if (meta.version.empty())
+                meta.version = "1.0";
+            return meta;
+        }
+        return {true, "1.0", {}};
+    }
+    if (entry.id == "anime_cards")
+        return {!card_pack(1).empty() || !card_pack(2).empty(), entry.version, {}};
+    if (entry.kind == "custom_textures") {
+        const auto pm = read_pack_meta(entry.id);
+        return {pm.exists, pm.version, pm.sha256};
+    }
+    const auto dir = mod_entry_dir(entry);
+    auto meta = bakugan::mods::read_installed_meta(dir);
+    std::error_code ec;
+    if (entry.kind == "hd_textures") {
+        meta.installed = hd_pack_installed();
+        if (meta.installed && !meta.version.size() && !meta.sha256.size())
+            meta = bakugan::mods::read_installed_meta(legacy_hd_texture_directory());
+        meta.installed = hd_pack_installed();
+    } else if (entry.kind == "ds_music") {
+        meta.installed = dir_has_extension(dir.wstring(), L".past");
+    } else if (entry.kind == "save_editor") {
+        meta.installed = !find_save_editor_exe(dir).empty();
+    } else if (entry.kind == "white_naga") {
+        meta.installed = std::filesystem::is_regular_file(dir / L"811.bin", ec) &&
+                         std::filesystem::is_regular_file(dir / L"4016.bin", ec);
+    } else if (entry.kind == "extra_players") {
+        meta.installed = std::filesystem::is_regular_file(dir / L"battle_slots.bin", ec);
+    } else if (entry.kind == "online_multiplayer") {
+        const auto oi = bakugan::online_mod::inspect_mod(dir.wstring());
+        meta.installed = oi.installed;
+        if (meta.version.empty()) meta.version = oi.version;
+    } else {
+        meta.installed = dir_has_any_file(dir);
+    }
+    return meta;
+}
+
+bool is_mod_toggleable(const bakugan::mods::ModEntry &entry) {
+    return entry.kind == "hd_textures" || entry.kind == "ds_music" ||
+           entry.kind == "white_naga" || entry.kind == "extra_players" ||
+           entry.kind == "online_multiplayer";
+}
+
+bool get_mod_enabled(const bakugan::mods::ModEntry &entry) {
+    if (entry.kind == "hd_textures") return config.hd_textures;
+    if (entry.kind == "ds_music") return config.ds_music;
+    if (entry.kind == "white_naga") return config.white_naga;
+    if (entry.kind == "extra_players") return config.extra_players;
+    if (entry.kind == "online_multiplayer") return config.online_multiplayer;
+    return false;
+}
+
+void set_mod_enabled(const bakugan::mods::ModEntry &entry, bool on) {
+    if (entry.kind == "hd_textures") {
+        config.hd_textures = on;
+        check(ID_HD_TEX, on);
+    } else if (entry.kind == "ds_music") {
+        config.ds_music = on;
+    } else if (entry.kind == "white_naga") {
+        config.white_naga = on;
+    } else if (entry.kind == "extra_players") {
+        config.extra_players = on;
+    } else if (entry.kind == "online_multiplayer") {
+        config.online_multiplayer = on;
+    }
+}
+
+bool is_session_new_mod(const std::string &id) {
+    return std::find(session_new_mod_ids.begin(), session_new_mod_ids.end(), id) != session_new_mod_ids.end();
+}
+
+const bakugan::mods::ModEntry *find_catalog_entry(std::string_view id) {
+    for (const auto &m : mod_catalog)
+        if (m.id == id)
+            return &m;
+    return nullptr;
+}
+
+std::wstring mod_display_name(const bakugan::mods::ModEntry &entry) {
+    const std::string &raw = ui_english ? (entry.name_en.empty() ? entry.name_es : entry.name_en)
+                                        : (entry.name_es.empty() ? entry.name_en : entry.name_es);
+    return player::utf8_wide(raw.empty() ? entry.id : raw);
+}
+
+std::wstring mod_display_desc(const bakugan::mods::ModEntry &entry) {
+    const std::string &raw = ui_english ? (entry.desc_en.empty() ? entry.desc_es : entry.desc_en)
+                                        : (entry.desc_es.empty() ? entry.desc_en : entry.desc_es);
+    return player::utf8_wide(raw);
+}
+
+bool can_direct_install_kind(std::string_view kind) {
+    // Allow any catalog mod with a valid GitHub URL (including future mods) to install directly.
+    return !kind.empty() && kind != "anime_cards";
+}
+
+void update_hd_button() {
+    HWND button = GetDlgItem(window, ID_HD_INSTALL);
+    if (!button)
+        return;
+    if (mod_busy && busy_mod_id == "hd_textures") {
+        SetWindowTextW(button, S(L"Instalando…", L"Installing…"));
+        EnableWindow(button, FALSE);
         return;
     }
-    const std::wstring install_dir =
-        (std::filesystem::path(path).parent_path() / L"mods" / L"save_editor").wstring();
-    std::wstring exe = std::filesystem::absolute(setup).wstring();
-    std::wstring command = L"\"" + exe + L"\" --prepare \"--save-editor=" + SAVE_EDITOR_PACK_URL +
-                           L"\" \"--save-editor-sha256=" + SAVE_EDITOR_PACK_SHA256 +
-                           L"\" \"--save-editor-dir=" + install_dir + L"\"";
-    HWND target = window;
-    save_editor_busy = true;
-    EnableWindow(GetDlgItem(window, ID_SAVE_EDITOR_INSTALL), FALSE);
-    EnableWindow(GetDlgItem(window, ID_SAVE_EDITOR_LAUNCH), FALSE);
-    SetWindowTextW(GetDlgItem(window, ID_SAVE_EDITOR_INSTALL), S(L"Instalando…", L"Installing…"));
-    message(S(L"Descargando editor de partidas…", L"Downloading save editor…"));
-    std::thread([command, exe, target] {
-        HANDLE read_pipe = nullptr, write_pipe = nullptr;
-        SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-        if (!CreatePipe(&read_pipe, &write_pipe, &sa, 0)) {
-            PostMessageW(target, WM_APP_SAVE_EDITOR_DONE, 1, 0);
+    EnableWindow(button, !mod_busy ? TRUE : FALSE);
+    const auto *hd = find_catalog_entry("hd_textures");
+    if (hd) {
+        const auto st = inspect_mod_state(*hd);
+        if (bakugan::mods::has_update(*hd, st)) {
+            SetWindowTextW(button, S(L"Actualizar", L"Update"));
             return;
         }
-        SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
-        STARTUPINFOW startup{sizeof(startup)};
-        startup.dwFlags = STARTF_USESTDHANDLES;
-        startup.hStdOutput = write_pipe;
-        startup.hStdError = write_pipe;
-        startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-        PROCESS_INFORMATION process{};
-        std::wstring mutable_command = command;
-        BOOL ok = CreateProcessW(exe.c_str(), mutable_command.data(), nullptr, nullptr, TRUE,
-                                 CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process);
-        CloseHandle(write_pipe);
-        DWORD code = 1;
-        if (ok) {
-            CloseHandle(process.hThread);
-            const auto post = [target](std::wstring &&line) {
-                auto *text = new std::wstring(std::move(line));
-                if (!PostMessageW(target, WM_APP_SAVE_EDITOR_PROGRESS, 0, reinterpret_cast<LPARAM>(text)))
-                    delete text;
-            };
-            std::string pending;
-            char buffer[1024];
-            DWORD read = 0;
-            while (ReadFile(read_pipe, buffer, sizeof(buffer), &read, nullptr) && read) {
-                pending.append(buffer, read);
-                size_t end;
-                while ((end = pending.find('\n')) != std::string::npos) {
-                    std::string line = pending.substr(0, end);
-                    pending.erase(0, end + 1);
-                    if (!line.empty() && line.back() == '\r')
-                        line.pop_back();
-                    if (!line.empty())
-                        post(player::utf8_wide(line));
-                }
-            }
-            if (!pending.empty())
-                post(player::utf8_wide(pending));
-            WaitForSingleObject(process.hProcess, INFINITE);
-            GetExitCodeProcess(process.hProcess, &code);
-            CloseHandle(process.hProcess);
-        }
-        CloseHandle(read_pipe);
-        PostMessageW(target, WM_APP_SAVE_EDITOR_DONE, (WPARAM)code, 0);
-    }).detach();
+    }
+    SetWindowTextW(button, hd_pack_installed() ? S(L"Quitar", L"Remove")
+                                               : S(L"Instalar", L"Install"));
 }
 
-void toggle_save_editor_pack() {
-    if (save_editor_busy)
+void count_mod_alerts(int &updates, int &new_mods) {
+    updates = 0;
+    new_mods = 0;
+    for (const auto &entry : mod_catalog) {
+        if (entry.pal_only && region_is_ntscu())
+            continue;
+        if (is_session_new_mod(entry.id))
+            ++new_mods;
+        if (bakugan::mods::has_update(entry, inspect_mod_state(entry)))
+            ++updates;
+    }
+}
+
+void update_mods_tab_badge() {
+    HWND tab = GetDlgItem(window, ID_TAB_MODS);
+    if (!tab)
         return;
-    if (find_save_editor_exe().empty()) {
-        start_save_editor_install();
+    int updates = 0, new_mods = 0;
+    count_mod_alerts(updates, new_mods);
+    const int total = updates + new_mods;
+    std::wstring label = total > 0 ? (L"Mods (" + std::to_wstring(total) + L")") : std::wstring(L"Mods");
+    SetWindowTextW(tab, label.c_str());
+
+    HWND summary = GetDlgItem(window, ID_MODS_SUMMARY);
+    if (summary) {
+        std::wstring text;
+        if (mod_catalog_checking) {
+            text = S(L"Comprobando catálogo de mods…", L"Checking mod catalog…");
+        } else if (total > 0) {
+            if (updates > 0) {
+                text += std::to_wstring(updates) + (updates == 1
+                    ? S(L" actualización", L" update")
+                    : S(L" actualizaciones", L" updates"));
+            }
+            if (updates > 0 && new_mods > 0)
+                text += L" · ";
+            if (new_mods > 0) {
+                text += std::to_wstring(new_mods) + (new_mods == 1
+                    ? S(L" mod nuevo disponible", L" new mod available")
+                    : S(L" mods nuevos disponibles", L" new mods available"));
+            }
+        } else if (mod_catalog_loaded_remote) {
+            text = S(L"Catálogo al día · ", L"Catalog up to date · ") +
+                   std::to_wstring(mod_catalog.size()) + S(L" mods.", L" mods.");
+        } else {
+            text = S(L"Catálogo local (sin conexión o sin publicar).",
+                     L"Local catalog (offline or not yet published).");
+        }
+        SetWindowTextW(summary, text.c_str());
+    }
+}
+
+bool is_mod_remotely_disabled(const bakugan::mods::ModEntry &entry) {
+    if (entry.enabled)
+        return false;
+    if (entry.kind == "online_multiplayer" &&
+        GetEnvironmentVariableW(L"BAKUGAN_FORK_ROOT", nullptr, 0) != 0)
+        return false;
+    return true;
+}
+
+void refresh_mods_list() {
+    HWND list = GetDlgItem(window, ID_MODS_LIST);
+    if (!list)
         return;
+    if (mod_catalog.empty()) {
+        selected_mod_index = -1;
+        SendMessageW(list, LB_RESETCONTENT, 0, 0);
+        return;
+    }
+    selected_mod_index = std::clamp(selected_mod_index, 0, static_cast<int>(mod_catalog.size()) - 1);
+    SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    for (const auto &entry : mod_catalog) {
+        const auto st = inspect_mod_state(entry);
+        const bool disabled_remote = is_mod_remotely_disabled(entry);
+        std::wstring prefix;
+        if (disabled_remote) {
+            prefix = L"[—] ";
+        } else if (st.installed) {
+            if (entry.id == "challenge_mode")
+                prefix = config.challenge_mode == L"normal" ? L"[OFF] " : L"[ON] ";
+            else if ((entry.id == "anime_cards" && config.card_style) ||
+                (is_mod_toggleable(entry) && get_mod_enabled(entry)))
+                prefix = L"[ON] ";
+            else
+                prefix = L"[OK] ";
+        } else {
+            prefix = L"[—] ";
+        }
+        std::wstring line = prefix + mod_display_name(entry);
+        if (disabled_remote)
+            line += ui_english ? L"  [COMING SOON]" : L"  [PRÓXIMAMENTE]";
+        else if (bakugan::mods::has_update(entry, st) && !entry.version.empty())
+            line += L"  [↑ v" + player::utf8_wide(entry.version) + L"]";
+        if (!disabled_remote && is_session_new_mod(entry.id))
+            line += ui_english ? L"  [NEW]" : L"  [NUEVO]";
+        SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(line.c_str()));
+    }
+    SendMessageW(list, LB_SETCURSEL, selected_mod_index, 0);
+}
+
+void clean_online_firewall_rules() {
+    static const wchar_t kDelParams[] =
+        L"/c netsh advfirewall firewall delete rule name=\"Bakugan Admission TCP\" >nul 2>&1 & "
+        L"netsh advfirewall firewall delete rule name=\"Bakugan Sunshine TCP\" >nul 2>&1 & "
+        L"netsh advfirewall firewall delete rule name=\"Bakugan Sunshine UDP\" >nul 2>&1";
+    SHELLEXECUTEINFOW sei{};
+    sei.cbSize = sizeof sei;
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+    sei.lpVerb = L"runas";
+    sei.lpFile = L"cmd.exe";
+    sei.lpParameters = kDelParams;
+    sei.nShow = SW_HIDE;
+    if (!ShellExecuteExW(&sei)) {
+        message(S(L"Limpieza de Firewall cancelada.", L"Firewall cleanup cancelled."));
+        return;
+    }
+    if (sei.hProcess) {
+        WaitForSingleObject(sei.hProcess, 8000);
+        CloseHandle(sei.hProcess);
     }
     std::error_code ec;
-    std::filesystem::remove_all(save_editor_directory(), ec);
-    update_save_editor_status();
-    if (ec)
-        message(S(L"No se pudo quitar el editor. Ciérralo e inténtalo de nuevo.",
-                  L"Could not remove the save editor. Close it and try again."));
-    else
-        message(S(L"Editor de partidas eliminado.", L"Save editor removed."));
+    std::filesystem::remove(std::filesystem::path(path).parent_path() / L"online_firewall.cfg", ec);
+    message(S(L"Reglas de Firewall del mod online eliminadas.",
+              L"Online mod Firewall rules removed."));
 }
 
-void launch_save_editor() {
-    const auto exe = find_save_editor_exe();
-    if (exe.empty()) {
-        message(S(L"El editor de partidas aún no está instalado. Pulsa Instalar primero.",
-                  L"The save editor is not installed yet. Press Install first."));
+void refresh_selected_mod_ui() {
+    const bool on_mods = (active_tab == LauncherTab::Mods);
+    HWND title_w = GetDlgItem(window, ID_MOD_TITLE);
+    HWND desc_w = GetDlgItem(window, ID_MOD_DESC);
+    HWND status_w = GetDlgItem(window, ID_MOD_STATUS);
+    HWND enable_w = GetDlgItem(window, ID_MOD_ENABLE);
+    HWND action_w = GetDlgItem(window, ID_MOD_ACTION);
+    HWND remove_w = GetDlgItem(window, ID_MOD_REMOVE);
+    HWND extra_w = GetDlgItem(window, ID_MOD_EXTRA);
+    HWND hint_w = GetDlgItem(window, ID_MOD_HINT);
+    if (!title_w || selected_mod_index < 0 ||
+        selected_mod_index >= static_cast<int>(mod_catalog.size())) {
         return;
     }
-    const std::wstring work_dir = exe.parent_path().wstring();
-    HINSTANCE res = ShellExecuteW(window, L"open", exe.c_str(), nullptr, work_dir.c_str(), SW_SHOWNORMAL);
-    if (reinterpret_cast<INT_PTR>(res) <= 32) {
-        message(S(L"No se pudo abrir el editor de partidas.", L"Could not open the save editor."));
+
+    const auto &entry = mod_catalog[selected_mod_index];
+    const auto st = inspect_mod_state(entry);
+    const bool has_upd = bakugan::mods::has_update(entry, st);
+    const bool port_ok = bakugan::mods::is_port_compatible(entry, BAKUGAN_VERSION);
+    const bool region_blocked = entry.pal_only && region_is_ntscu();
+    const bool is_this_busy = mod_busy && busy_mod_id == entry.id;
+
+    std::wstring title = mod_display_name(entry);
+    if (!entry.version.empty())
+        title += L"  v" + player::utf8_wide(entry.version);
+    if (entry.size_mb > 0)
+        title += L"  (~" + std::to_wstring(entry.size_mb) + L" MB)";
+    SetWindowTextW(title_w, title.c_str());
+    const bool challenge = entry.id == "challenge_mode";
+    const bool cards = entry.id == "anime_cards";
+    for (int id = ID_CHALLENGE_LABEL; id <= ID_CHALLENGE_SEED; ++id)
+        ShowWindow(GetDlgItem(window, id), challenge && on_mods ? SW_SHOW : SW_HIDE);
+    for (int id = ID_CARD_ORIGINAL; id <= ID_CARD_INFO; ++id)
+        ShowWindow(GetDlgItem(window, id), cards && on_mods ? SW_SHOW : SW_HIDE);
+    for (HWND control : {desc_w, status_w, hint_w})
+        ShowWindow(control, !cards && on_mods ? SW_SHOW : SW_HIDE);
+    if (cards || challenge) {
+        for (HWND control : {enable_w, action_w, remove_w, extra_w})
+            ShowWindow(control, SW_HIDE);
+    }
+    if (challenge) {
+        SetWindowTextW(desc_w, mod_display_desc(entry).c_str());
+        const auto &mode = config.challenge_mode;
+        const bool random = mode == L"randomlock";
+        const bool active = mode != L"normal";
+        const bool can_update = !entry.url.empty() && port_ok && has_upd;
+        if (can_update) {
+            const std::wstring upd_st =
+                S(L"Actualización disponible: v", L"Update available: v") +
+                player::utf8_wide(st.version.empty() ? "1.0" : st.version) +
+                L" → v" + player::utf8_wide(entry.version);
+            SetWindowTextW(status_w, upd_st.c_str());
+        } else {
+            SetWindowTextW(status_w, active ? S(L"Reto activado", L"Challenge enabled")
+                                           : S(L"Desactivado · Reglas originales", L"Off · Original rules"));
+        }
+        if (is_this_busy) {
+            SetWindowTextW(action_w, S(L"Instalando…", L"Installing…"));
+            EnableWindow(action_w, FALSE);
+            ShowWindow(action_w, on_mods ? SW_SHOW : SW_HIDE);
+        } else if (can_update) {
+            SetWindowTextW(action_w, S(L"Actualizar", L"Update"));
+            EnableWindow(action_w, !mod_busy ? TRUE : FALSE);
+            ShowWindow(action_w, on_mods ? SW_SHOW : SW_HIDE);
+        }
+        EnableWindow(GetDlgItem(window, ID_CHALLENGE_SEED), random);
+        const wchar_t *hint = S(L"Elige una dificultad y pulsa Guardar o Jugar.",
+                                L"Choose a difficulty and press Save or Play.");
+        if (mode == L"hard")
+            hint = S(L"Precios dobles, mejoras hasta el nivel 5, rivales más fuertes y la mitad de BP de combate.",
+                     L"Double prices, upgrades capped at level 5, stronger opponents and half the battle BP.");
+        else if (mode == L"nuzlocke")
+            hint = S(L"Incluye Hard. La tienda ofrece un atributo por especie y bloquea la recompra de Bakugan perdidos.",
+                     L"Includes Hard. The shop offers one attribute per species and blocks repurchases of lost Bakugan.");
+        else if (random)
+            hint = S(L"Incluye Nuzlocke. La semilla determina los atributos aleatorios y las cartas adicionales. Usa 0 para elegirla automáticamente.",
+                     L"Includes Nuzlocke. The seed determines random attributes and bonus cards. Use 0 for automatic selection.");
+        SetWindowTextW(hint_w, hint);
+        return;
+    }
+    if (cards) {
+        bool complete = true;
+        for (int style = 0; style <= 2; ++style) {
+            HWND button = GetDlgItem(window, ID_CARD_ORIGINAL + style);
+            const bool available = !style || launcher_theme::card_image(style, card_pack(style));
+            complete = complete && available;
+            EnableWindow(button, available);
+            InvalidateRect(button, nullptr, FALSE);
+        }
+        SetWindowTextW(GetDlgItem(window, ID_CARD_INFO), complete ? mod_display_desc(entry).c_str() :
+            S(L"Faltan archivos de cartas. Vuelve a instalar el paquete del launcher.",
+              L"Missing card files. Reinstall the launcher package."));
+        return;
+    }
+    SetWindowTextW(desc_w, mod_display_desc(entry).c_str());
+
+    const bool disabled_remote = is_mod_remotely_disabled(entry);
+    std::wstring st_text;
+    if (disabled_remote) {
+        st_text = S(L"Próximamente. Se habilitará automáticamente al publicarse en GitHub.",
+                    L"Coming soon. It will enable automatically once published on GitHub.");
+        if (entry.kind == "online_multiplayer" && config.online_multiplayer)
+            config.online_multiplayer = false;
+    } else if (region_blocked) {
+        st_text = S(L"No disponible en NTSC-U (BLUS30356). Requiere copia PAL BLES00758.",
+                    L"Unavailable on NTSC-U (BLUS30356). Requires PAL BLES00758.");
+    } else if (!port_ok) {
+        st_text = S(L"Requiere una versión más nueva del juego (≥ v",
+                    L"Requires a newer port version (≥ v") +
+                  player::utf8_wide(entry.min_port_version) + L").";
+    } else if (entry.kind == "online_multiplayer" && st.installed) {
+        const auto oi = bakugan::online_mod::inspect_mod(mod_entry_dir(entry).wstring());
+        if (!oi.api_compatible) {
+            st_text = S(L"Incompatible (API v", L"Incompatible (API v") +
+                      std::to_wstring(oi.api_version) + S(L", requiere v", L", requires v") +
+                      std::to_wstring(bakugan::online_mod::kApiVersion) + L").";
+        } else {
+            st_text = S(L"Instalado (v", L"Installed (v") +
+                      player::utf8_wide(oi.version.empty() ? "test" : oi.version) +
+                      L" · API v" + std::to_wstring(oi.api_version) + L")";
+        }
+    } else if (st.installed && has_upd) {
+        st_text = S(L"Actualización disponible: ", L"Update available: v") +
+                  (st.version.empty() ? std::wstring(S(L"anterior", L"older"))
+                                      : player::utf8_wide(st.version)) +
+                  L" → v" + player::utf8_wide(entry.version);
+    } else if (st.installed) {
+        st_text = S(L"Instalado", L"Installed");
+        if (!st.version.empty())
+            st_text += L" (v" + player::utf8_wide(st.version) + L")";
+        st_text += S(L" · Al día.", L" · Up to date.");
+    } else if (entry.url.empty() && entry.kind == "online_multiplayer") {
+        st_text = S(L"No instalado (pruebas internas: instala el ZIP del mod).",
+                    L"Not installed (internal test: install the mod ZIP).");
     } else {
-        message(S(L"Abriendo editor de partidas… (cierra el juego antes de guardar cambios).",
-                  L"Opening save editor… (close the game before saving changes)."));
+        st_text = S(L"Sin instalar.", L"Not installed.");
     }
+    SetWindowTextW(status_w, st_text.c_str());
+
+    const bool show_enable = on_mods && is_mod_toggleable(entry);
+    ShowWindow(enable_w, show_enable ? SW_SHOW : SW_HIDE);
+    if (show_enable) {
+        bool can_enable = !disabled_remote && st.installed && !region_blocked && port_ok && !mod_busy;
+        if (entry.kind == "online_multiplayer" && st.installed) {
+            const auto oi = bakugan::online_mod::inspect_mod(mod_entry_dir(entry).wstring());
+            can_enable = can_enable && oi.api_compatible;
+            if ((!oi.api_compatible || disabled_remote) && config.online_multiplayer)
+                config.online_multiplayer = false;
+        }
+        SetWindowTextW(enable_w, S(L"Activar este mod", L"Enable this mod"));
+        check(ID_MOD_ENABLE, get_mod_enabled(entry));
+        EnableWindow(enable_w, can_enable ? TRUE : FALSE);
+    }
+
+    const bool bundled = bakugan::mods::bundled_kind(entry.kind);
+    const bool direct = can_direct_install_kind(entry.kind) && !entry.url.empty();
+    if (disabled_remote) {
+        ShowWindow(action_w, SW_HIDE);
+    } else if (is_this_busy) {
+        SetWindowTextW(action_w, S(L"Instalando…", L"Installing…"));
+        EnableWindow(action_w, FALSE);
+        ShowWindow(action_w, on_mods ? SW_SHOW : SW_HIDE);
+    } else if (bundled && st.installed && !has_upd) {
+        ShowWindow(action_w, SW_HIDE);
+    } else if (!port_ok && !entry.page.empty()) {
+        SetWindowTextW(action_w, S(L"Ver en GitHub", L"View on GitHub"));
+        EnableWindow(action_w, TRUE);
+        ShowWindow(action_w, on_mods ? SW_SHOW : SW_HIDE);
+    } else if (entry.kind == "online_multiplayer" && entry.url.empty()) {
+        SetWindowTextW(action_w, S(L"Instalar ZIP…", L"Install ZIP…"));
+        EnableWindow(action_w, !mod_busy ? TRUE : FALSE);
+        ShowWindow(action_w, on_mods ? SW_SHOW : SW_HIDE);
+    } else if (direct) {
+        if (has_upd)
+            SetWindowTextW(action_w, S(L"Actualizar", L"Update"));
+        else if (!st.installed)
+            SetWindowTextW(action_w, S(L"Instalar", L"Install"));
+        else
+            SetWindowTextW(action_w, S(L"Reinstalar", L"Reinstall"));
+        EnableWindow(action_w, (!mod_busy && !region_blocked && port_ok) ? TRUE : FALSE);
+        ShowWindow(action_w, on_mods ? SW_SHOW : SW_HIDE);
+    } else if (!entry.page.empty()) {
+        SetWindowTextW(action_w, S(L"Abrir página", L"Open page"));
+        EnableWindow(action_w, TRUE);
+        ShowWindow(action_w, on_mods ? SW_SHOW : SW_HIDE);
+    } else {
+        ShowWindow(action_w, SW_HIDE);
+    }
+
+    const bool show_remove = on_mods && st.installed && !bakugan::mods::bundled_kind(entry.kind);
+    ShowWindow(remove_w, show_remove ? SW_SHOW : SW_HIDE);
+    if (show_remove) {
+        SetWindowTextW(remove_w, S(L"Quitar", L"Remove"));
+        EnableWindow(remove_w, !mod_busy ? TRUE : FALSE);
+    }
+
+    bool show_extra = false;
+    if (on_mods) {
+        if (entry.kind == "save_editor") {
+            SetWindowTextW(extra_w, S(L"Abrir editor", L"Open editor"));
+            EnableWindow(extra_w, st.installed && !mod_busy ? TRUE : FALSE);
+            show_extra = true;
+        } else if (entry.kind == "online_multiplayer" && !disabled_remote) {
+            SetWindowTextW(extra_w, S(L"Limpiar Firewall", L"Clean Firewall"));
+            EnableWindow(extra_w, !mod_busy ? TRUE : FALSE);
+            show_extra = true;
+        } else if (!entry.page.empty()) {
+            SetWindowTextW(extra_w, S(L"Ver en GitHub", L"View on GitHub"));
+            EnableWindow(extra_w, TRUE);
+            show_extra = true;
+        }
+    }
+    ShowWindow(extra_w, show_extra ? SW_SHOW : SW_HIDE);
+
+    std::wstring hint;
+    if (entry.kind == "custom_textures") {
+        hint = S(L"Se instala en mods\\custom_textures y funciona aunque Texturas HD esté desactivado.",
+                 L"Installs into mods\\custom_textures and works even when HD Textures is off.");
+    } else if (!entry.builtin && !can_direct_install_kind(entry.kind)) {
+        hint = S(L"Mod nuevo detectado en el catálogo. Pulsa «Abrir página» para ver sus instrucciones o si requiere actualizar el juego.",
+                 L"New mod detected in catalog. Click \"Open page\" to read its instructions or check if a port update is required.");
+    } else if (entry.kind == "hd_textures") {
+        hint = S(L"También puedes activar o quitar este pack desde la pestaña Ajustes.",
+                 L"You can also toggle or remove this pack from the Settings tab.");
+    } else if (entry.kind == "white_naga" || entry.kind == "extra_players") {
+        hint = S(L"Compatible con la edición PAL BLES00758. Pulsa Guardar o Jugar tras activarlo.",
+                 L"Compatible with PAL BLES00758. Press Save or Play after enabling it.");
+    }
+    SetWindowTextW(hint_w, hint.c_str());
+    InvalidateRect(action_w, nullptr, FALSE);
 }
 
-std::wstring hd_progress_text(const std::wstring &line) {
-    if (line.find(L"Downloading") != std::wstring::npos) {
-        const int percent = (int)std::lround(wcstod(line.c_str() + 9, nullptr) * 100.0);
-        return S(L"Descargando pack HD… ", L"Downloading HD pack… ") + std::to_wstring(percent) + L" %";
+std::string sha256_bytes_hex(const uint8_t digest[32]) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out(64, '0');
+    for (int i = 0; i < 32; ++i) {
+        out[i * 2] = kHex[(digest[i] >> 4) & 0xF];
+        out[i * 2 + 1] = kHex[digest[i] & 0xF];
     }
-    if (line.find(L"Installing") != std::wstring::npos)
-        return S(L"Instalando pack HD…", L"Installing HD pack…");
-    if (line.find(L"ready") != std::wstring::npos || line.find(L"already installed") != std::wstring::npos)
-        return S(L"Pack HD preparado.", L"HD pack ready.");
-    return line;
+    return out;
 }
 
-/* The download and the ZIP handling live in BakuganSetup.exe, which the portable
- * release ships next to the launcher. Reusing it keeps one implementation of the
- * SHA-256 check and the path validation. */
-void start_hd_install() {
-    if (hd_busy)
-        return;
-    std::filesystem::path setup;
-    for (const auto &candidate : {std::filesystem::path(directory) / L"BakuganSetup.exe",
-                                  std::filesystem::path(directory) / L"../BakuganSetup.exe",
-                                  std::filesystem::path(directory) / L"../../BakuganSetup.exe"}) {
-        if (std::filesystem::exists(candidate)) {
-            setup = candidate;
+bool winhttp_download_file(const std::wstring &url, const std::filesystem::path &dest,
+                           std::string &out_sha256, std::wstring &out_error,
+                           const std::function<void(int)> &on_progress) {
+    URL_COMPONENTS uc{};
+    uc.dwStructSize = sizeof(uc);
+    wchar_t host[256]{};
+    wchar_t path_buf[2048]{};
+    uc.lpszHostName = host;
+    uc.dwHostNameLength = static_cast<DWORD>(std::size(host));
+    uc.lpszUrlPath = path_buf;
+    uc.dwUrlPathLength = static_cast<DWORD>(std::size(path_buf));
+    if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc) ||
+        uc.nScheme != INTERNET_SCHEME_HTTPS || uc.dwHostNameLength == 0) {
+        out_error = L"URL inválida";
+        return false;
+    }
+
+    struct WinHttpHandle {
+        HINTERNET h = nullptr;
+        ~WinHttpHandle() { if (h) WinHttpCloseHandle(h); }
+    };
+    WinHttpHandle session{WinHttpOpen(L"BakuganLauncher", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
+    if (!session.h) {
+        out_error = L"WinHTTP init error";
+        return false;
+    }
+    WinHttpSetTimeouts(session.h, 10000, 15000, 30000, 120000);
+    DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+    WinHttpSetOption(session.h, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy));
+
+    WinHttpHandle connect{WinHttpConnect(session.h, host, uc.nPort ? uc.nPort : INTERNET_DEFAULT_HTTPS_PORT, 0)};
+    if (!connect.h) {
+        out_error = L"No se pudo conectar a GitHub";
+        return false;
+    }
+    WinHttpHandle request{WinHttpOpenRequest(connect.h, L"GET", path_buf, nullptr,
+                                             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                             WINHTTP_FLAG_SECURE)};
+    if (!request.h) {
+        out_error = L"No se pudo abrir la petición HTTP";
+        return false;
+    }
+    if (!WinHttpSendRequest(request.h, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                            WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(request.h, nullptr)) {
+        out_error = L"Error de red al descargar (¿release no publicada aún?)";
+        return false;
+    }
+    DWORD status_code = 0, status_size = sizeof(status_code);
+    if (!WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             WINHTTP_HEADER_NAME_BY_INDEX, &status_code, &status_size,
+                             WINHTTP_NO_HEADER_INDEX) || status_code != 200) {
+        out_error = L"HTTP " + std::to_wstring(status_code);
+        return false;
+    }
+    uint64_t total = 0;
+    wchar_t cl_buf[64]{};
+    DWORD cl_size = sizeof(cl_buf);
+    if (WinHttpQueryHeaders(request.h, WINHTTP_QUERY_CONTENT_LENGTH,
+                            WINHTTP_HEADER_NAME_BY_INDEX, cl_buf, &cl_size,
+                            WINHTTP_NO_HEADER_INDEX)) {
+        total = wcstoull(cl_buf, nullptr, 10);
+    }
+
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0 ||
+        BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0) != 0) {
+        if (hash) BCryptDestroyHash(hash);
+        if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+        out_error = L"BCrypt SHA-256 error";
+        return false;
+    }
+
+    std::error_code ec;
+    std::filesystem::create_directories(dest.parent_path(), ec);
+    std::ofstream out(dest, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        BCryptDestroyHash(hash);
+        BCryptCloseAlgorithmProvider(alg, 0);
+        out_error = L"No se pudo crear el archivo temporal";
+        return false;
+    }
+
+    std::vector<uint8_t> buf(65536);
+    uint64_t done = 0;
+    int last_pct = -1;
+    bool ok = true;
+    for (;;) {
+        DWORD read = 0;
+        if (!WinHttpReadData(request.h, buf.data(), static_cast<DWORD>(buf.size()), &read)) {
+            out_error = L"Error leyendo la descarga";
+            ok = false;
             break;
         }
+        if (read == 0)
+            break;
+        out.write(reinterpret_cast<const char *>(buf.data()), static_cast<std::streamsize>(read));
+        if (!out.good()) {
+            out_error = L"Error escribiendo en disco";
+            ok = false;
+            break;
+        }
+        BCryptHashData(hash, buf.data(), read, 0);
+        done += read;
+        if (total > 0 && on_progress) {
+            const int pct = static_cast<int>(std::min<uint64_t>(100, (done * 100) / total));
+            if (pct != last_pct) {
+                last_pct = pct;
+                on_progress(pct);
+            }
+        }
     }
-    if (setup.empty()) {
-        ShellExecuteW(window, L"open", HD_PACK_PAGE, nullptr, nullptr, SW_SHOWNORMAL);
-        message(S(L"No se encontró BakuganSetup.exe. Abriendo la página del pack HD: descárgalo y "
-                  L"extráelo en assets\\hd_textures.",
-                  L"BakuganSetup.exe was not found. Opening the HD pack page: download it and extract "
-                  L"it into assets\\hd_textures."));
+    out.close();
+
+    uint8_t digest[32]{};
+    if (ok && BCryptFinishHash(hash, digest, sizeof(digest), 0) == 0) {
+        out_sha256 = sha256_bytes_hex(digest);
+    } else if (ok) {
+        out_error = L"Error finalizando SHA-256";
+        ok = false;
+    }
+    BCryptDestroyHash(hash);
+    BCryptCloseAlgorithmProvider(alg, 0);
+    if (!ok)
+        std::filesystem::remove(dest, ec);
+    return ok;
+}
+
+bool winhttp_fetch_text(const wchar_t *host, const wchar_t *path_w, std::string &out_text) {
+    out_text.clear();
+    struct WinHttpHandle {
+        HINTERNET h = nullptr;
+        ~WinHttpHandle() { if (h) WinHttpCloseHandle(h); }
+    };
+    WinHttpHandle session{WinHttpOpen(L"BakuganLauncher", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
+    if (!session.h)
+        return false;
+    WinHttpSetTimeouts(session.h, 4000, 4000, 4000, 5000);
+    DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+    WinHttpSetOption(session.h, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy));
+    WinHttpHandle connect{WinHttpConnect(session.h, host, INTERNET_DEFAULT_HTTPS_PORT, 0)};
+    if (!connect.h)
+        return false;
+    WinHttpHandle request{WinHttpOpenRequest(connect.h, L"GET", path_w, nullptr,
+                                             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                             WINHTTP_FLAG_SECURE)};
+    if (!request.h)
+        return false;
+    if (!WinHttpSendRequest(request.h, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                            WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(request.h, nullptr))
+        return false;
+    DWORD status_code = 0, status_size = sizeof(status_code);
+    if (!WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             WINHTTP_HEADER_NAME_BY_INDEX, &status_code, &status_size,
+                             WINHTTP_NO_HEADER_INDEX) || status_code != 200)
+        return false;
+    char buf[4096];
+    DWORD read = 0;
+    while (WinHttpReadData(request.h, buf, sizeof(buf), &read) && read > 0) {
+        if (out_text.size() + read > 256 * 1024)
+            return false;
+        out_text.append(buf, read);
+    }
+    return !out_text.empty();
+}
+
+bool extract_zip_safe(const std::filesystem::path &zip_file, const std::filesystem::path &dest_dir,
+                      const std::string &zip_prefix) {
+    auto ps_escape = [](const std::wstring &s) {
+        std::wstring out;
+        for (wchar_t c : s) {
+            if (c == L'\'') out += L"''";
+            else out.push_back(c);
+        }
+        return out;
+    };
+    std::error_code ec;
+    std::filesystem::remove_all(dest_dir, ec);
+    std::filesystem::create_directories(dest_dir, ec);
+
+    const std::wstring prefix_w = player::utf8_wide(zip_prefix);
+    std::wstring script =
+        L"$ErrorActionPreference='Stop';"
+        L"Add-Type -AssemblyName System.IO.Compression.FileSystem;"
+        L"$zip='" + ps_escape(zip_file.wstring()) + L"';"
+        L"$dst=[IO.Path]::GetFullPath('" + ps_escape(dest_dir.wstring()) + L"').TrimEnd('\\','/')+'\\';"
+        L"$pfx='" + ps_escape(prefix_w) + L"';"
+        L"$arc=[IO.Compression.ZipFile]::OpenRead($zip);"
+        L"try{"
+        L"$hasPfx=$false;"
+        L"if($pfx.Length -gt 0){foreach($e in $arc.Entries){if($e.Name -ne '' -and $e.FullName.Replace('\\','/').StartsWith($pfx,[StringComparison]::OrdinalIgnoreCase)){$hasPfx=$true;break}}}"
+        L"$common='';"
+        L"if(-not $hasPfx){$roots=@{};foreach($e in $arc.Entries){if($e.Name -eq ''){continue};$n=$e.FullName.Replace('\\','/').TrimStart('/');$i=$n.IndexOf('/');if($i -lt 0){$common='';$roots=@{};break};$roots[$n.Substring(0,$i+1)]=$true};if($roots.Count -eq 1){$common=@($roots.Keys)[0]}}"
+        L"foreach($e in $arc.Entries){"
+        L"if($e.Name -eq ''){continue};"
+        L"$n=$e.FullName.Replace('\\','/').TrimStart('/');"
+        L"if($hasPfx){if($n.StartsWith($pfx,[StringComparison]::OrdinalIgnoreCase)){$n=$n.Substring($pfx.Length)}elseif($n.IndexOf('/') -ge 0){continue}}"
+        L"elseif($common.Length -gt 0 -and $n.StartsWith($common,[StringComparison]::OrdinalIgnoreCase)){$n=$n.Substring($common.Length)}"
+        L"$n=$n.TrimStart('/');if($n.Length -eq 0){continue};"
+        L"$out=[IO.Path]::GetFullPath([IO.Path]::Combine($dst,$n));"
+        L"if(-not $out.StartsWith($dst,[StringComparison]::OrdinalIgnoreCase)){throw 'Invalid path'}"
+        L"$dir=[IO.Path]::GetDirectoryName($out);if(-not [IO.Directory]::Exists($dir)){[void][IO.Directory]::CreateDirectory($dir)}"
+        L"$in=$e.Open();try{$fs=[IO.File]::Create($out);try{$in.CopyTo($fs)}finally{$fs.Dispose()}}finally{$in.Dispose()}"
+        L"}}finally{$arc.Dispose()}";
+
+    std::wstring cmd = L"powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \"" + script + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    DWORD code = 1;
+    if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE,
+                       CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, 300000);
+        GetExitCodeProcess(pi.hProcess, &code);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    return code == 0;
+}
+
+struct ModDonePayload {
+    std::string id;
+    bool ok = false;
+    std::wstring error;
+};
+
+struct CatalogReadyPayload {
+    bool fetched_remote = false;
+    bool user_initiated = false;
+    std::vector<bakugan::mods::ModEntry> catalog;
+    std::vector<std::string> new_ids;
+};
+
+void start_mod_catalog_check(HWND target, bool user_initiated) {
+    if (mod_catalog_checking)
+        return;
+    mod_catalog_checking = true;
+    update_mods_tab_badge();
+    const auto seen = bakugan::mods::split_seen_ids(
+        [&]() {
+            std::string out;
+            for (wchar_t c : config.seen_mod_ids)
+                out.push_back(c < 128 ? static_cast<char>(c) : '?');
+            return out;
+        }());
+    std::thread([target, user_initiated, seen] {
+        auto *payload = new CatalogReadyPayload();
+        payload->user_initiated = user_initiated;
+        std::string json;
+        wchar_t local_env[1024]{};
+        const DWORD n = GetEnvironmentVariableW(L"BAKUGAN_MODS_CATALOG_FILE", local_env,
+                                                static_cast<DWORD>(std::size(local_env)));
+        if (n > 0 && n < std::size(local_env)) {
+            std::ifstream in(std::filesystem::path(local_env), std::ios::binary);
+            if (in)
+                json.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        } else {
+            winhttp_fetch_text(bakugan::mods::kCatalogHost, bakugan::mods::kCatalogPath, json);
+        }
+        std::vector<bakugan::mods::ModEntry> remote;
+        if (!json.empty() && bakugan::mods::parse_catalog_json(json, remote)) {
+            payload->fetched_remote = true;
+            payload->catalog = bakugan::mods::merge_catalog(remote);
+        } else {
+            payload->catalog = bakugan::mods::builtin_catalog();
+        }
+        for (const auto &entry : payload->catalog) {
+            if (bakugan::mods::is_new_mod(entry, seen))
+                payload->new_ids.push_back(entry.id);
+        }
+        if (!PostMessageW(target, WM_APP_MOD_CATALOG_READY, 0, reinterpret_cast<LPARAM>(payload)))
+            delete payload;
+    }).detach();
+}
+
+void mark_new_mods_as_seen() {
+    if (session_new_mod_ids.empty())
+        return;
+    std::string cur;
+    for (wchar_t c : config.seen_mod_ids)
+        cur.push_back(c < 128 ? static_cast<char>(c) : '?');
+    auto seen = bakugan::mods::split_seen_ids(cur);
+    bool changed = false;
+    for (const auto &id : session_new_mod_ids) {
+        if (std::find(seen.begin(), seen.end(), id) == seen.end()) {
+            seen.push_back(id);
+            changed = true;
+        }
+    }
+    if (changed) {
+        config.seen_mod_ids = player::utf8_wide(bakugan::mods::join_seen_ids(seen));
+        std::wstring err;
+        player::save(config, path, &err);
+    }
+}
+
+void start_mod_download(const bakugan::mods::ModEntry &entry) {
+    if (mod_busy)
+        return;
+    if (bakugan::mods::bundled_kind(entry.kind) &&
+        (region_is_ntscu() || entry.sha256.empty() || entry.version.empty() ||
+         entry.install_dir != (entry.kind == "white_naga" ? "white_naga" : "alice_hal_g"))) {
+        message(S(L"Paquete PAL incompatible o incompleto.", L"Incompatible or incomplete PAL package."));
         return;
     }
-    std::wstring exe = std::filesystem::absolute(setup).wstring();
-    std::wstring command = L"\"" + exe + L"\" --prepare \"--hd-textures=" + HD_PACK_URL +
-                           L"\" \"--hd-textures-sha256=" + HD_PACK_SHA256 +
-                           L"\" \"--hd-textures-dir=" + hd_texture_directory() + L"\"";
+    if (!bakugan::mods::is_safe_id(entry.id) || !bakugan::mods::is_safe_id(entry.install_dir) ||
+        !bakugan::mods::is_safe_zip_prefix(entry.zip_prefix) ||
+        entry.url.empty() || !bakugan::mods::is_safe_github_url(entry.url) ||
+        !bakugan::mods::is_valid_sha256(entry.sha256)) {
+        message(S(L"Entrada de mod inválida en el catálogo.", L"Invalid mod entry in catalog."));
+        return;
+    }
+    mod_busy = true;
+    busy_mod_id = entry.id;
+    update_hd_button();
+    refresh_selected_mod_ui();
+    const std::wstring mod_name = mod_display_name(entry);
+    message(S(L"Descargando ", L"Downloading ") + mod_name + L"…");
+
     HWND target = window;
-    hd_busy = true;
-    hd_detail.clear();
-    EnableWindow(GetDlgItem(window, ID_HD_INSTALL), FALSE);
-    EnableWindow(GetDlgItem(window, ID_HD_TEX), FALSE);
-    SetWindowTextW(GetDlgItem(window, ID_HD_INSTALL), S(L"Instalando…", L"Installing…"));
-    message(S(L"Descargando pack HD…", L"Downloading HD pack…"));
-    std::thread([command, exe, target] {
-        HANDLE read_pipe = nullptr, write_pipe = nullptr;
-        SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-        if (!CreatePipe(&read_pipe, &write_pipe, &sa, 0)) {
-            PostMessageW(target, WM_APP_HD_DONE, 1, 0);
+    const auto root = mods_root_dir();
+    std::thread([entry, mod_name, root, target] {
+        auto *res = new ModDonePayload{entry.id, false, {}};
+        const auto tmp_zip = root / (L"_tmp_" + player::utf8_wide(entry.id) + L".zip.part");
+        const auto tmp_dir = root / (L"_tmp_extract_" + player::utf8_wide(entry.id));
+        std::error_code ec;
+        std::string actual_sha;
+        const bool en = ui_english;
+        const bool dl_ok = winhttp_download_file(
+            player::utf8_wide(entry.url), tmp_zip, actual_sha, res->error,
+            [target, mod_name, en](int pct) {
+                auto *line = new std::wstring(
+                    (en ? L"Downloading " : L"Descargando ") + mod_name + L"… " +
+                    std::to_wstring(pct) + L" %");
+                if (!PostMessageW(target, WM_APP_MOD_PROGRESS, 0, reinterpret_cast<LPARAM>(line)))
+                    delete line;
+            });
+        if (!dl_ok) {
+            if (!PostMessageW(target, WM_APP_MOD_DONE, 0, reinterpret_cast<LPARAM>(res)))
+                delete res;
             return;
         }
-        SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
-        STARTUPINFOW startup{sizeof(startup)};
-        startup.dwFlags = STARTF_USESTDHANDLES;
-        startup.hStdOutput = write_pipe;
-        startup.hStdError = write_pipe;
-        startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-        PROCESS_INFORMATION process{};
-        std::wstring mutable_command = command;
-        BOOL ok = CreateProcessW(exe.c_str(), mutable_command.data(), nullptr, nullptr, TRUE,
-                                 CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process);
-        CloseHandle(write_pipe);
-        DWORD code = 1;
-        if (ok) {
-            CloseHandle(process.hThread);
-            const auto post = [target](std::wstring &&line) {
-                auto *text = new std::wstring(std::move(line));
-                if (!PostMessageW(target, WM_APP_HD_PROGRESS, 0, reinterpret_cast<LPARAM>(text)))
-                    delete text;
-            };
-            std::string pending;
-            char buffer[1024];
-            DWORD read = 0;
-            while (ReadFile(read_pipe, buffer, sizeof(buffer), &read, nullptr) && read) {
-                pending.append(buffer, read);
-                size_t end;
-                while ((end = pending.find('\n')) != std::string::npos) {
-                    std::string line = pending.substr(0, end);
-                    pending.erase(0, end + 1);
-                    if (!line.empty() && line.back() == '\r')
-                        line.pop_back();
-                    if (!line.empty())
-                        post(player::utf8_wide(line));
+        if (!entry.sha256.empty() && !bakugan::mods::detail::iequals(actual_sha, entry.sha256)) {
+            std::filesystem::remove(tmp_zip, ec);
+            res->error = en ? L"SHA-256 mismatch (corrupted download)"
+                            : L"SHA-256 no coincide (descarga dañada)";
+            if (!PostMessageW(target, WM_APP_MOD_DONE, 0, reinterpret_cast<LPARAM>(res)))
+                delete res;
+            return;
+        }
+        {
+            auto *line = new std::wstring(
+                (en ? L"Installing " : L"Instalando ") + mod_name + L"…");
+            if (!PostMessageW(target, WM_APP_MOD_PROGRESS, 0, reinterpret_cast<LPARAM>(line)))
+                delete line;
+        }
+        if (!extract_zip_safe(tmp_zip, tmp_dir, entry.zip_prefix)) {
+            std::filesystem::remove(tmp_zip, ec);
+            std::filesystem::remove_all(tmp_dir, ec);
+            res->error = en ? L"ZIP extraction failed" : L"Error al extraer el ZIP";
+            if (!PostMessageW(target, WM_APP_MOD_DONE, 0, reinterpret_cast<LPARAM>(res)))
+                delete res;
+            return;
+        }
+        std::filesystem::remove(tmp_zip, ec);
+
+        if (entry.kind == "custom_textures") {
+            remove_pack_files(entry.id);
+            const auto ct_root = root / L"custom_textures";
+            std::filesystem::create_directories(ct_root, ec);
+            std::vector<std::string> files;
+            for (const auto &it : std::filesystem::recursive_directory_iterator(tmp_dir, ec)) {
+                if (!it.is_regular_file(ec))
+                    continue;
+                const auto rel = std::filesystem::relative(it.path(), tmp_dir, ec);
+                const auto dest = ct_root / rel;
+                std::filesystem::create_directories(dest.parent_path(), ec);
+                std::filesystem::copy_file(it.path(), dest,
+                                           std::filesystem::copy_options::overwrite_existing, ec);
+                if (!ec) {
+                    std::string rel_s = rel.generic_string();
+                    files.push_back(std::move(rel_s));
                 }
             }
-            if (!pending.empty())
-                post(player::utf8_wide(pending));
-            WaitForSingleObject(process.hProcess, INFINITE);
-            GetExitCodeProcess(process.hProcess, &code);
-            CloseHandle(process.hProcess);
+            write_pack_meta(entry.id, entry.version, actual_sha, files);
+            std::filesystem::remove_all(tmp_dir, ec);
+            res->ok = !ec;
+        } else if (bakugan::mods::bundled_kind(entry.kind)) {
+            const auto dst = root / player::utf8_wide(entry.install_dir);
+            res->ok = bakugan::mods::install_pack(tmp_dir, dst, entry, actual_sha);
+            if (!res->ok) {
+                res->error = en ? L"Could not install PAL package" : L"No se pudo instalar el paquete PAL";
+                std::filesystem::remove_all(tmp_dir, ec);
+            }
+        } else {
+            const auto dst = root / player::utf8_wide(entry.install_dir);
+            std::filesystem::remove_all(dst, ec);
+            ec.clear();
+            std::filesystem::create_directories(dst.parent_path(), ec);
+            std::filesystem::rename(tmp_dir, dst, ec);
+            if (ec) {
+                ec.clear();
+                std::filesystem::copy(tmp_dir, dst,
+                                      std::filesystem::copy_options::recursive |
+                                          std::filesystem::copy_options::overwrite_existing,
+                                      ec);
+                std::filesystem::remove_all(tmp_dir, ec);
+            }
+            if (!ec) {
+                bakugan::mods::write_installed_meta(dst, entry.version, actual_sha);
+                res->ok = true;
+            } else {
+                res->error = player::utf8_wide(ec.message());
+            }
         }
-        CloseHandle(read_pipe);
-        PostMessageW(target, WM_APP_HD_DONE, (WPARAM)code, 0);
+        if (!PostMessageW(target, WM_APP_MOD_DONE, 0, reinterpret_cast<LPARAM>(res)))
+            delete res;
     }).detach();
+}
+
+void install_online_mod_from_zip() {
+    if (mod_busy)
+        return;
+    wchar_t zip_buf[MAX_PATH]{};
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof ofn;
+    ofn.hwndOwner = window;
+    ofn.lpstrFilter = L"ZIP (*.zip)\0*.zip\0";
+    ofn.lpstrFile = zip_buf;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    ofn.lpstrTitle = S(L"Selecciona el ZIP del mod de Multijugador Online",
+                       L"Select the Online Multiplayer mod ZIP");
+    if (!GetOpenFileNameW(&ofn))
+        return;
+    const std::filesystem::path zip_file(zip_buf);
+    const std::filesystem::path dst = mods_root_dir() / L"online_multiplayer";
+    const std::filesystem::path tmp = mods_root_dir() / L"_online_mod_extract_tmp";
+    HWND target = window;
+    mod_busy = true;
+    busy_mod_id = "online_multiplayer";
+    refresh_selected_mod_ui();
+    message(S(L"Extrayendo mod de Multijugador Online…", L"Extracting Online Multiplayer mod…"));
+
+    std::thread([zip_file, dst, tmp, target] {
+        DWORD code = extract_zip_safe(zip_file, tmp, "") ? 0 : 1;
+        std::error_code ec;
+        if (code == 0) {
+            std::filesystem::remove_all(dst, ec);
+            ec.clear();
+            std::filesystem::create_directories(dst.parent_path(), ec);
+            std::filesystem::rename(tmp, dst, ec);
+            if (ec) {
+                ec.clear();
+                std::filesystem::copy(tmp, dst,
+                                      std::filesystem::copy_options::recursive |
+                                          std::filesystem::copy_options::overwrite_existing,
+                                      ec);
+            }
+            if (ec) code = 2;
+        }
+        std::filesystem::remove_all(tmp, ec);
+        PostMessageW(target, WM_APP_ONLINE_MOD_DONE, static_cast<WPARAM>(code), 0);
+    }).detach();
+}
+
+void remove_mod_entry(const bakugan::mods::ModEntry &entry) {
+    if (mod_busy)
+        return;
+    if (bakugan::mods::bundled_kind(entry.kind)) return;
+    const std::wstring msg = S(L"¿Quitar ", L"Remove ") + mod_display_name(entry) + L"?";
+    if (MessageBoxW(window, msg.c_str(), L"Bakugan: Battle Brawlers",
+                    MB_YESNO | MB_ICONQUESTION) != IDYES)
+        return;
+    std::error_code ec;
+    if (entry.kind == "custom_textures") {
+        remove_pack_files(entry.id);
+    } else if (entry.kind == "hd_textures") {
+        std::filesystem::remove_all(hd_texture_directory(), ec);
+        std::error_code legacy_ec;
+        if (!dir_has_extension(legacy_hd_texture_directory(), L".hdp"))
+            std::filesystem::remove_all(legacy_hd_texture_directory(), legacy_ec);
+    } else {
+        std::filesystem::remove_all(mod_entry_dir(entry), ec);
+    }
+    if (ec) {
+        message(S(L"No se pudo quitar el mod. Cierra el juego e inténtalo de nuevo.",
+                  L"Could not remove the mod. Close the game and try again."));
+    } else {
+        if (is_mod_toggleable(entry))
+            set_mod_enabled(entry, false);
+        if (entry.kind == "online_multiplayer") {
+            if (MessageBoxW(window,
+                            S(L"¿Quieres eliminar también las reglas de Firewall creadas para este mod?",
+                              L"Do you also want to remove the Windows Firewall rules created for this mod?"),
+                            S(L"Limpiar Firewall", L"Clean Firewall"),
+                            MB_YESNO | MB_ICONQUESTION) == IDYES) {
+                clean_online_firewall_rules();
+            }
+        }
+        message(mod_display_name(entry) + S(L" eliminado.", L" removed."));
+    }
+    update_hd_button();
+    refresh_mods_list();
+    refresh_selected_mod_ui();
+    update_mods_tab_badge();
+}
+
+void trigger_selected_mod_action() {
+    if (selected_mod_index < 0 || selected_mod_index >= static_cast<int>(mod_catalog.size()))
+        return;
+    const auto &entry = mod_catalog[selected_mod_index];
+    if (is_mod_remotely_disabled(entry))
+        return;
+    const bool port_ok = bakugan::mods::is_port_compatible(entry, BAKUGAN_VERSION);
+    if (!port_ok && !entry.page.empty()) {
+        ShellExecuteW(window, L"open", player::utf8_wide(entry.page).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        return;
+    }
+    if (entry.kind == "online_multiplayer" && entry.url.empty()) {
+        install_online_mod_from_zip();
+        return;
+    }
+    if (can_direct_install_kind(entry.kind) && !entry.url.empty()) {
+        start_mod_download(entry);
+        return;
+    }
+    if (!entry.page.empty()) {
+        ShellExecuteW(window, L"open", player::utf8_wide(entry.page).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        return;
+    }
+    ShellExecuteW(window, L"open", bakugan::mods::kModsRepoReleasesPage, nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+void trigger_selected_mod_extra() {
+    if (selected_mod_index < 0 || selected_mod_index >= static_cast<int>(mod_catalog.size()))
+        return;
+    const auto &entry = mod_catalog[selected_mod_index];
+    if (is_mod_remotely_disabled(entry))
+        return;
+    if (entry.kind == "save_editor") {
+        const auto exe = find_save_editor_exe(mod_entry_dir(entry));
+        if (exe.empty()) {
+            message(S(L"El editor de partidas aún no está instalado. Pulsa Instalar primero.",
+                      L"The save editor is not installed yet. Press Install first."));
+            return;
+        }
+        const std::wstring work_dir = exe.parent_path().wstring();
+        HINSTANCE res = ShellExecuteW(window, L"open", exe.c_str(), nullptr, work_dir.c_str(), SW_SHOWNORMAL);
+        if (reinterpret_cast<INT_PTR>(res) <= 32)
+            message(S(L"No se pudo abrir el editor de partidas.", L"Could not open the save editor."));
+        else
+            message(S(L"Abriendo editor de partidas… (cierra el juego antes de guardar cambios).",
+                      L"Opening save editor… (close the game before saving changes)."));
+    } else if (entry.kind == "online_multiplayer") {
+        clean_online_firewall_rules();
+    } else if (!entry.page.empty()) {
+        ShellExecuteW(window, L"open", player::utf8_wide(entry.page).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
 }
 
 void toggle_hd_pack() {
-    if (hd_busy)
+    if (mod_busy)
         return;
-    if (!hd_pack_installed()) {
-        start_hd_install();
+    const auto *hd = find_catalog_entry("hd_textures");
+    if (!hd)
+        return;
+    const auto st = inspect_mod_state(*hd);
+    if (!hd_pack_installed() || bakugan::mods::has_update(*hd, st)) {
+        start_mod_download(*hd);
         return;
     }
+    remove_mod_entry(*hd);
+}
+
+void open_mods_folder() {
+    const auto dir = mods_root_dir();
     std::error_code ec;
-    std::filesystem::remove_all(hd_texture_directory(), ec);
-    std::error_code legacy_ec;
-    std::filesystem::remove_all(legacy_hd_texture_directory(), legacy_ec);
-    update_hd_button();
-    if (ec)
-        message(S(L"No se pudo borrar el pack HD: ", L"Could not remove the HD pack: ") + player::utf8_wide(ec.message()));
-    else
-        message(S(L"Pack HD eliminado. Se usarán las texturas originales.",
-                  L"HD pack removed. The original textures will be used."));
+    std::filesystem::create_directories(dir, ec);
+    ShellExecuteW(window, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+void choose_data_folder() {
+    if (g_recomp_managed)
+        return;
+    HRESULT hr_init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    IFileOpenDialog *dialog = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(&dialog));
+    std::wstring chosen;
+    if (SUCCEEDED(hr) && dialog) {
+        DWORD opts = 0;
+        if (SUCCEEDED(dialog->GetOptions(&opts)))
+            dialog->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR);
+        dialog->SetTitle(S(L"Elegir carpeta de datos de Bakugan", L"Choose Bakugan data folder"));
+        if (SUCCEEDED(dialog->Show(window))) {
+            IShellItem *item = nullptr;
+            if (SUCCEEDED(dialog->GetResult(&item)) && item) {
+                PWSTR fs_path = nullptr;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &fs_path)) && fs_path) {
+                    chosen = fs_path;
+                    CoTaskMemFree(fs_path);
+                }
+                item->Release();
+            }
+        }
+        dialog->Release();
+    }
+    if (SUCCEEDED(hr_init))
+        CoUninitialize();
+    if (chosen.empty())
+        return;
+    const std::filesystem::path old_root = std::filesystem::path(path).parent_path();
+    const std::filesystem::path new_root = std::filesystem::absolute(chosen).lexically_normal();
+    if (_wcsicmp(old_root.c_str(), new_root.c_str()) == 0)
+        return;
+    const int answer = MessageBoxW(
+        window,
+        S(L"¿Copiar los datos existentes (partidas, ajustes y mods) a la nueva carpeta?\nLa carpeta anterior no se borrará.",
+          L"Copy existing data (saves, settings and mods) to the new folder?\nThe previous folder will not be deleted."),
+        L"Bakugan: Battle Brawlers",
+        MB_YESNOCANCEL | MB_ICONQUESTION);
+    if (answer == IDCANCEL)
+        return;
+    std::error_code ec;
+    std::filesystem::create_directories(new_root, ec);
+    if (answer == IDYES && std::filesystem::is_directory(old_root, ec)) {
+        std::filesystem::copy(old_root, new_root,
+                              std::filesystem::copy_options::recursive |
+                                  std::filesystem::copy_options::skip_existing,
+                              ec);
+        if (ec) {
+            message(S(L"Error al copiar datos: ", L"Error copying data: ") + player::utf8_wide(ec.message()));
+            return;
+        }
+    }
+    std::wstring error;
+    if (!player::save_data_root(new_root.wstring(), &error)) {
+        message(localized(error));
+        return;
+    }
+    path = player::config_path();
+    player::load(config, path, &error);
+    fill_controls();
+    message(S(L"Carpeta de datos actualizada: ", L"Data folder updated: ") + new_root.wstring());
 }
 
 bool is_safe_release_tag(std::wstring_view tag) {
@@ -1125,11 +1945,135 @@ void start_update_check(HWND target) {
     }).detach();
 }
 
+/* Only self-update when BakuganSetup.exe sits directly beside the running launcher
+ * (installed or portable payload layout), never from a source build tree. */
+std::filesystem::path find_local_setup_for_update() {
+    const auto candidate = std::filesystem::path(directory) / L"BakuganSetup.exe";
+    std::error_code ec;
+    return std::filesystem::is_regular_file(candidate, ec) ? candidate : std::filesystem::path{};
+}
+
+void cleanup_old_update_staging() {
+    std::error_code ec;
+    const auto temp = std::filesystem::temp_directory_path(ec);
+    if (ec)
+        return;
+    for (const auto &entry : std::filesystem::directory_iterator(temp, ec)) {
+        if (!entry.is_directory(ec))
+            continue;
+        const std::wstring name = entry.path().filename().wstring();
+        if (name.rfind(L"BakuganUpdate-", 0) == 0)
+            std::filesystem::remove_all(entry.path(), ec);
+    }
+}
+
+std::wstring release_version_from_tag(std::wstring_view tag) {
+    if (!tag.empty() && (tag.front() == L'v' || tag.front() == L'V'))
+        tag.remove_prefix(1);
+    return std::wstring(tag);
+}
+
 void open_update_page() {
     if (available_update_tag.empty())
         return;
     const std::wstring url = std::wstring(RELEASE_TAG_BASE) + available_update_tag;
     ShellExecuteW(window, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+std::wstring update_progress_text(const std::wstring &line) {
+    if (line.find(L"Verifying") != std::wstring::npos)
+        return S(L"Verificando actualización…", L"Verifying update…");
+    if (line.find(L"Downloading") != std::wstring::npos) {
+        const int percent = (int)std::lround(wcstod(line.c_str() + 9, nullptr) * 100.0);
+        return S(L"Descargando actualización… ", L"Downloading update… ") + std::to_wstring(percent) + L" %";
+    }
+    if (line.find(L"Extracting") != std::wstring::npos)
+        return S(L"Extrayendo actualización…", L"Extracting update…");
+    if (line.find(L"ready") != std::wstring::npos)
+        return S(L"Aplicando actualización…", L"Applying update…");
+    return line;
+}
+
+void start_game_update() {
+    if (update_busy || available_update_tag.empty() || g_recomp_managed)
+        return;
+    const auto setup = find_local_setup_for_update();
+    if (setup.empty()) {
+        open_update_page();
+        return;
+    }
+    std::error_code ec;
+    const auto temp = std::filesystem::temp_directory_path(ec);
+    if (ec) {
+        open_update_page();
+        return;
+    }
+    const std::wstring ver = release_version_from_tag(available_update_tag);
+    const std::wstring zip_url = std::wstring(RELEASE_DOWNLOAD_BASE) + available_update_tag +
+                                 L"/Bakugan-Battle-Brawlers-Recomp-" + ver + L"-win64.zip";
+    const std::wstring sha_url = zip_url + L".sha256";
+    update_staging_dir = (temp / (L"BakuganUpdate-" + ver)).wstring();
+    update_detail.clear();
+    update_busy = true;
+    EnableWindow(GetDlgItem(window, ID_UPDATE_OPEN), FALSE);
+    EnableWindow(GetDlgItem(window, ID_PLAY), FALSE);
+    SetWindowTextW(GetDlgItem(window, ID_UPDATE_OPEN), S(L"Actualizando…", L"Updating…"));
+    message(S(L"Descargando actualización ", L"Downloading update ") + available_update_tag + L"…");
+    std::wstring exe = std::filesystem::absolute(setup).wstring();
+    std::wstring command = L"\"" + exe + L"\" \"--stage-update=" + zip_url +
+                           L"\" \"--stage-update-sha256=" + sha_url +
+                           L"\" \"--out=" + update_staging_dir + L"\"";
+    HWND target = window;
+    std::thread([exe = std::move(exe), command = std::move(command), target] {
+        HANDLE read_pipe = nullptr, write_pipe = nullptr;
+        SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+        if (!CreatePipe(&read_pipe, &write_pipe, &sa, 0)) {
+            PostMessageW(target, WM_APP_UPDATE_STAGED, 1, 0);
+            return;
+        }
+        SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
+        STARTUPINFOW startup{sizeof(startup)};
+        startup.dwFlags = STARTF_USESTDHANDLES;
+        startup.hStdOutput = write_pipe;
+        startup.hStdError = write_pipe;
+        startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+        PROCESS_INFORMATION process{};
+        std::wstring mutable_command = command;
+        BOOL ok = CreateProcessW(exe.c_str(), mutable_command.data(), nullptr, nullptr, TRUE,
+                                 CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process);
+        CloseHandle(write_pipe);
+        DWORD code = 1;
+        if (ok) {
+            CloseHandle(process.hThread);
+            const auto post = [target](std::wstring &&line) {
+                auto *text = new std::wstring(std::move(line));
+                if (!PostMessageW(target, WM_APP_UPDATE_PROGRESS, 0, reinterpret_cast<LPARAM>(text)))
+                    delete text;
+            };
+            std::string pending;
+            char buffer[1024];
+            DWORD read = 0;
+            while (ReadFile(read_pipe, buffer, sizeof(buffer), &read, nullptr) && read) {
+                pending.append(buffer, read);
+                size_t end;
+                while ((end = pending.find('\n')) != std::string::npos) {
+                    std::string line = pending.substr(0, end);
+                    pending.erase(0, end + 1);
+                    if (!line.empty() && line.back() == '\r')
+                        line.pop_back();
+                    if (!line.empty())
+                        post(player::utf8_wide(line));
+                }
+            }
+            if (!pending.empty())
+                post(player::utf8_wide(pending));
+            WaitForSingleObject(process.hProcess, INFINITE);
+            GetExitCodeProcess(process.hProcess, &code);
+            CloseHandle(process.hProcess);
+        }
+        CloseHandle(read_pipe);
+        PostMessageW(target, WM_APP_UPDATE_STAGED, (WPARAM)code, 0);
+    }).detach();
 }
 
 void sync_update_notice() {
@@ -1143,6 +2087,11 @@ void sync_update_notice() {
             S(L"Nueva actualización disponible: ", L"New update available: ") + available_update_tag +
             S(L"\nVersión actual: v", L"\nCurrent version: v") + CURRENT_VERSION;
         SetWindowTextW(info, text.c_str());
+        if (!update_busy) {
+            const bool can_auto = !find_local_setup_for_update().empty();
+            SetWindowTextW(button, can_auto ? S(L"Actualizar ahora", L"Update now")
+                                            : S(L"Descargar actualización", L"Download update"));
+        }
     }
     ShowWindow(info, visible ? SW_SHOW : SW_HIDE);
     ShowWindow(button, visible ? SW_SHOW : SW_HIDE);
@@ -1158,14 +2107,20 @@ void set_active_tab(LauncherTab tab) {
             continue;
         if (c.hwnd == GetDlgItem(window, ID_UPDATE_INFO) || c.hwnd == GetDlgItem(window, ID_UPDATE_OPEN))
             continue;
+        if (c.hwnd == GetDlgItem(window, ID_DATA_DIR) && g_recomp_managed) {
+            ShowWindow(c.hwnd, SW_HIDE);
+            continue;
+        }
         ShowWindow(c.hwnd, c.tab_group == target ? SW_SHOW : SW_HIDE);
     }
     sync_update_notice();
     if (tab == LauncherTab::Mods) {
-        update_ds_music_status();
-        update_save_editor_status();
-        message(S(L"Desmarca la música de Nintendo DS para volver a la banda sonora original de PS3.",
-                  L"Uncheck Nintendo DS music to switch back to the original PS3 soundtrack."));
+        refresh_mods_list();
+        refresh_selected_mod_ui();
+        update_mods_tab_badge();
+        mark_new_mods_as_seen();
+        message(S(L"Selecciona un mod para instalar, actualizar, activar o quitar.",
+                  L"Select a mod to install, update, enable or remove."));
     } else {
         message(S(L"Haz clic en un botón del mando para editar su asignación.",
                   L"Click a controller button to edit its binding."));
@@ -1193,9 +2148,14 @@ void layout() {
     emphasis_font = create_font(FW_SEMIBOLD);
     const HWND pc_controls = GetDlgItem(window, ID_PC_CONTROLS);
     const HWND update_info = GetDlgItem(window, ID_UPDATE_INFO);
+    const HWND mod_title = GetDlgItem(window, ID_MOD_TITLE);
+    const HWND mods_summary = GetDlgItem(window, ID_MODS_SUMMARY);
     for (const auto &c : controls) {
         const HFONT control_font =
-            (c.hwnd == pc_controls || c.hwnd == update_info) && emphasis_font ? emphasis_font : font;
+            (c.hwnd == pc_controls || c.hwnd == update_info ||
+             c.hwnd == mod_title || c.hwnd == mods_summary) && emphasis_font
+                ? emphasis_font
+                : font;
         SendMessageW(c.hwnd, WM_SETFONT, (WPARAM)control_font, FALSE);
         SetWindowPos(c.hwnd, nullptr, x + (int)std::lround(c.x * scale), y + (int)std::lround(c.y * scale),
                      (int)std::lround(c.w * scale), (int)std::lround(c.h * scale),
@@ -1291,12 +2251,23 @@ void launch() {
     std::filesystem::path elf;
     wchar_t vfs[32768];
     DWORD n = GetEnvironmentVariableW(L"PS3_VFS_ROOT", vfs, 32768);
+    auto is_valid_elf = [](const std::filesystem::path &p) {
+        return !p.empty() && std::filesystem::exists(p) &&
+               p.parent_path().filename() == L"USRDIR" &&
+               p.parent_path().parent_path().filename() == L"PS3_GAME";
+    };
     if (n && n < 32768)
         elf = std::filesystem::path(vfs) / L"PS3_GAME/USRDIR/EBOOT.elf";
+    if (!is_valid_elf(elf) && !config.game_path.empty()) {
+        std::filesystem::path saved = config.game_path;
+        if (is_valid_elf(saved))
+            elf = saved;
+    }
     for (const auto &candidate : {std::filesystem::path(directory) / L"../../game/PS3_GAME/USRDIR/EBOOT.elf",
                                   std::filesystem::path(directory) / L"game/PS3_GAME/USRDIR/EBOOT.elf"})
         if (!std::filesystem::exists(elf) && std::filesystem::exists(candidate))
             elf = candidate;
+    bool picked_from_dialog = false;
     if (!std::filesystem::exists(elf)) {
         wchar_t file[32768]{};
         OPENFILENAMEW dialog{sizeof(dialog)};
@@ -1311,6 +2282,7 @@ void launch() {
             return;
         }
         elf = file;
+        picked_from_dialog = true;
     }
     elf = std::filesystem::absolute(elf).lexically_normal();
     if (elf.parent_path().filename() != L"USRDIR" ||
@@ -1318,6 +2290,11 @@ void launch() {
         message(S(L"EBOOT.elf debe estar dentro de PS3_GAME/USRDIR.",
                   L"EBOOT.elf must be inside PS3_GAME/USRDIR."));
         return;
+    }
+    if (picked_from_dialog && config.game_path != elf.wstring()) {
+        config.game_path = elf.wstring();
+        std::wstring save_err;
+        save(config, path, &save_err);
     }
     /* Payload ships both builds; an installed copy keeps the regional one. */
     const std::filesystem::path exe =
@@ -1327,12 +2304,14 @@ void launch() {
                   L"The game executable was not found next to the launcher."));
         return;
     }
-    apply_environment(config, path);
+    apply_environment(config, path, !region_is_ntscu());
     SetEnvironmentVariableW(L"PS3_WINDOW_MONITOR", L"primary");
     SetEnvironmentVariableW(L"PS3_PLAYER_CONFIG", path.c_str());
     SetEnvironmentVariableW(L"PS3_VFS_ROOT", elf.parent_path().parent_path().parent_path().c_str());
     SetEnvironmentVariableW(L"PS3_TITLE", L"Bakugan: Battle Brawlers");
-    std::wstring command = L"\"" + exe.wstring() + L"\" \"" + elf.wstring() + L"\"";
+    const std::wstring active_data_root = std::filesystem::path(path).parent_path().wstring();
+    std::wstring command = L"\"" + exe.wstring() + L"\" \"" + elf.wstring() +
+                           L"\" --data \"" + active_data_root + L"\"";
     std::wstring log_path = (std::filesystem::path(path).parent_path() / L"BakuganRecomp.log").wstring();
     std::error_code log_ec;
     std::filesystem::create_directories(std::filesystem::path(path).parent_path(), log_ec);
@@ -1989,6 +2968,8 @@ void create_controls() {
 
     add(L"STATIC", L"", ID_UPDATE_INFO, 32, 620, 268, 54);
     add(L"BUTTON", S(L"Descargar actualización", L"Download update"), ID_UPDATE_OPEN, 32, 682, 268, 36, WS_TABSTOP);
+    add(L"BUTTON", S(L"Saltar vídeos de inicio", L"Skip startup videos"),
+        ID_SKIP_INTRO, 32, 728, 268, 24, BS_AUTOCHECKBOX | WS_TABSTOP);
 
     label(S(L"Controles", L"Controls"), 348, 136, 136);
     label(S(L"Alternar R2", L"Toggle R2"), 348, 173, 112);
@@ -2040,30 +3021,38 @@ void create_controls() {
                         static_cast<int>(LauncherTab::Settings)});
 
     current_build_tab = static_cast<int>(LauncherTab::Mods);
-    label(S(L"Mods de audio y contenido", L"Audio and content mods"), 36, 140, 420);
-    add(L"BUTTON", S(L"Usar música de Nintendo DS", L"Use Nintendo DS music"),
-        ID_DS_MUSIC, 36, 194, 660, 28, BS_AUTOCHECKBOX | WS_TABSTOP);
-    add(L"STATIC",
-        S(L"Escucha las versiones de Nintendo DS en los menús, el mapa, la tienda, el parque, Mi habitación y las arenas.\n"
-          L"El tema de los menús se reproduce completo. Las voces y los efectos de sonido se mantienen.",
-          L"Play Nintendo DS music in the menus, on the map and in the shop, park, My Room and battle arenas.\n"
-          L"The full menu theme plays on repeat. Voices and sound effects stay the same."),
-        0, 36, 234, 928, 48);
-    add(L"STATIC", L"", ID_DS_MUSIC_STATUS, 36, 294, 928, 24);
-    add(L"BUTTON", S(L"Instalar", L"Install"), ID_DS_MUSIC_INSTALL, 36, 330, 144, 34, WS_TABSTOP);
+    label(S(L"Gestor de mods", L"Mods manager"), 36, 132, 220);
+    add(L"STATIC", L"", ID_MODS_SUMMARY, 250, 132, 480, 22);
+    add(L"BUTTON", S(L"Buscar actualizaciones", L"Check updates"), ID_MODS_REFRESH, 748, 128, 212, 30, WS_TABSTOP);
 
-    label(S(L"Editor de partidas", L"Save Editor"), 36, 418, 420);
-    add(L"STATIC",
-        S(L"Modifica tus BP, Bakugan, estadísticas, cartas y desbloqueos. El editor crea una copia de seguridad automática.\n"
-          L"Cierra el juego antes de guardar los cambios.",
-          L"Edit your BP, Bakugan, stats, cards and unlocks. The editor backs up your save automatically.\n"
-          L"Close the game before saving changes."),
-        0, 36, 454, 928, 48);
-    add(L"STATIC", L"", ID_SAVE_EDITOR_STATUS, 36, 514, 928, 24);
-    add(L"BUTTON", S(L"Instalar", L"Install"), ID_SAVE_EDITOR_INSTALL, 36, 550, 144, 34, WS_TABSTOP);
-    add(L"BUTTON", S(L"Abrir editor", L"Open editor"), ID_SAVE_EDITOR_LAUNCH, 194, 550, 168, 34, WS_TABSTOP);
+    add(L"LISTBOX", L"", ID_MODS_LIST, 36, 174, 344, 412,
+        WS_VSCROLL | WS_BORDER | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_TABSTOP);
 
-    add(L"BUTTON", S(L"Abrir carpeta de mods", L"Open mods folder"), ID_MODS_OPEN_DIR, 36, 686, 220, 34, WS_TABSTOP);
+    add(L"STATIC", L"", ID_MOD_TITLE, 404, 178, 556, 26);
+    add(L"STATIC", L"", ID_MOD_DESC, 404, 212, 556, 108);
+    add(L"STATIC", L"", ID_MOD_STATUS, 404, 330, 556, 24);
+    add(L"BUTTON", S(L"Activar este mod", L"Enable this mod"), ID_MOD_ENABLE, 404, 362, 556, 26,
+        BS_AUTOCHECKBOX | WS_TABSTOP);
+    add(L"BUTTON", S(L"Instalar", L"Install"), ID_MOD_ACTION, 404, 402, 168, 34, WS_TABSTOP);
+    add(L"BUTTON", S(L"Quitar", L"Remove"), ID_MOD_REMOVE, 586, 402, 136, 34, WS_TABSTOP);
+    add(L"BUTTON", L"", ID_MOD_EXTRA, 736, 402, 190, 34, WS_TABSTOP);
+    add(L"STATIC", L"", ID_MOD_HINT, 404, 452, 556, 92);
+    add(L"STATIC", L"", ID_CARD_INFO, 404, 212, 556, 50);
+    add(L"BUTTON", L"Anime", ID_CARD_ANIME, 404, 270, 268, 248, WS_TABSTOP);
+    add(L"BUTTON", L"Anime HD", ID_CARD_HD, 692, 270, 268, 248, WS_TABSTOP);
+    add(L"BUTTON", S(L"Usar cartas originales", L"Use original cards"),
+        ID_CARD_ORIGINAL, 404, 536, 556, 38, WS_TABSTOP);
+
+    add(L"STATIC", S(L"Dificultad", L"Difficulty"), ID_CHALLENGE_LABEL, 404, 362, 240, 24);
+    combo(ID_CHALLENGE_MODE, 404, 390, 240,
+          {L"Normal", L"Hard", L"Nuzlocke", L"Randomlock"});
+    add(L"STATIC", S(L"Semilla (0 = auto)", L"Seed (0 = auto)"), ID_CHALLENGE_SEED_LABEL,
+        674, 362, 266, 24);
+    add(L"EDIT", L"0", ID_CHALLENGE_SEED, 674, 390, 266, 28,
+        WS_BORDER | ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP);
+
+    add(L"BUTTON", S(L"Abrir carpeta de mods", L"Open mods folder"), ID_MODS_OPEN_DIR, 36, 694, 220, 34, WS_TABSTOP);
+    add(L"BUTTON", S(L"Carpeta de datos…", L"Data folder…"), ID_DATA_DIR, 270, 694, 220, 34, WS_TABSTOP);
 
     current_build_tab = -1;
     status = add(L"STATIC", L"", 0, 24, 806, 608, 42);
@@ -2102,6 +3091,12 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         HBRUSH brush = launcher_theme::control_color((HWND)lp, (HDC)wp, (HWND)lp == status);
         if (msg == WM_CTLCOLORSTATIC && (HWND)lp == GetDlgItem(window, ID_UPDATE_INFO))
             SetTextColor((HDC)wp, RGB(237, 191, 113));
+        if (msg == WM_CTLCOLORSTATIC && (HWND)lp == GetDlgItem(window, ID_MODS_SUMMARY)) {
+            int upd = 0, nw = 0;
+            count_mod_alerts(upd, nw);
+            if (upd + nw > 0)
+                SetTextColor((HDC)wp, RGB(237, 191, 113));
+        }
         return (LRESULT)brush;
     }
     case WM_MEASUREITEM:
@@ -2113,8 +3108,20 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DRAWITEM: {
         const auto &item = *reinterpret_cast<DRAWITEMSTRUCT *>(lp);
         if (item.CtlType == ODT_BUTTON) {
+            if (wp >= ID_CARD_ORIGINAL && wp <= ID_CARD_HD) {
+                const int style = static_cast<int>(wp) - ID_CARD_ORIGINAL;
+                auto *preview = style ? launcher_theme::card_image(style, card_pack(style)) : nullptr;
+                launcher_theme::draw_button(item, config.card_style == style, preview);
+                return TRUE;
+            }
+            bool action_primary = false;
+            if (wp == ID_MOD_ACTION && selected_mod_index >= 0 &&
+                selected_mod_index < static_cast<int>(mod_catalog.size())) {
+                const auto &e = mod_catalog[selected_mod_index];
+                action_primary = bakugan::mods::has_update(e, inspect_mod_state(e));
+            }
             const bool is_primary =
-                wp == ID_PLAY || wp == ID_UPDATE_OPEN ||
+                wp == ID_PLAY || wp == ID_UPDATE_OPEN || action_primary ||
                 (wp == ID_TAB_SETTINGS && active_tab == LauncherTab::Settings) ||
                 (wp == ID_TAB_MODS && active_tab == LauncherTab::Mods);
             launcher_theme::draw_button(item, is_primary);
@@ -2242,28 +3249,58 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             set_active_tab(LauncherTab::Settings);
         else if (id == ID_TAB_MODS)
             set_active_tab(LauncherTab::Mods);
-        else if (id == ID_DS_MUSIC && HIWORD(wp) == BN_CLICKED) {
-            config.ds_music = checked(ID_DS_MUSIC);
-            update_ds_music_status();
-            if (!config.ds_music)
-                message(S(L"Banda sonora original de PS3 seleccionada. Pulsa Guardar o Jugar para aplicarlo.",
-                          L"Original PS3 soundtrack selected. Press Save or Play to apply it."));
-            else if (ds_music_track_count(ds_music_directory()) == 0)
-                message(S(L"El mod de música de DS aún no está instalado: pulsa Instalar para descargarlo.",
-                          L"The DS soundtrack mod is not installed yet: press Install to download it."));
-            else
-                message(S(L"Banda sonora de Nintendo DS activada. Pulsa Guardar o Jugar para aplicarlo.",
-                          L"Nintendo DS soundtrack enabled. Press Save or Play to apply it."));
-        } else if (id == ID_DS_MUSIC_INSTALL)
-            toggle_ds_music_pack();
-        else if (id == ID_SAVE_EDITOR_INSTALL)
-            toggle_save_editor_pack();
-        else if (id == ID_SAVE_EDITOR_LAUNCH)
-            launch_save_editor();
+        else if (id == ID_MODS_REFRESH)
+            start_mod_catalog_check(window, true);
+        else if (id == ID_MODS_LIST && HIWORD(wp) == LBN_SELCHANGE) {
+            const int sel = static_cast<int>(SendMessageW(GetDlgItem(window, ID_MODS_LIST), LB_GETCURSEL, 0, 0));
+            if (sel >= 0 && sel < static_cast<int>(mod_catalog.size())) {
+                selected_mod_index = sel;
+                refresh_selected_mod_ui();
+            }
+        } else if (id >= ID_CARD_ORIGINAL && id <= ID_CARD_HD && HIWORD(wp) == BN_CLICKED) {
+            config.card_style = id - ID_CARD_ORIGINAL;
+            refresh_mods_list();
+            refresh_selected_mod_ui();
+            message(S(L"Selección de cartas lista. Pulsa Guardar o Jugar para aplicarla.",
+                      L"Card style selected. Press Save or Play to apply it."));
+        } else if (id == ID_MOD_ENABLE && HIWORD(wp) == BN_CLICKED) {
+            if (selected_mod_index >= 0 && selected_mod_index < static_cast<int>(mod_catalog.size())) {
+                const auto &entry = mod_catalog[selected_mod_index];
+                if (is_mod_toggleable(entry)) {
+                    const bool on = checked(ID_MOD_ENABLE);
+                    set_mod_enabled(entry, on);
+                    refresh_mods_list();
+                    refresh_selected_mod_ui();
+                    message(mod_display_name(entry) +
+                            (on ? S(L" activado. Pulsa Guardar o Jugar para aplicarlo.",
+                                    L" enabled. Press Save or Play to apply it.")
+                                : S(L" desactivado. Pulsa Guardar o Jugar para aplicarlo.",
+                                    L" disabled. Press Save or Play to apply it.")));
+                }
+            }
+        } else if (id == ID_MOD_ACTION)
+            trigger_selected_mod_action();
+        else if (id == ID_MOD_REMOVE) {
+            if (selected_mod_index >= 0 && selected_mod_index < static_cast<int>(mod_catalog.size()))
+                remove_mod_entry(mod_catalog[selected_mod_index]);
+        } else if (id == ID_MOD_EXTRA)
+            trigger_selected_mod_extra();
         else if (id == ID_MODS_OPEN_DIR)
             open_mods_folder();
+        else if (id == ID_DATA_DIR)
+            choose_data_folder();
+        else if (id == ID_SKIP_INTRO && HIWORD(wp) == BN_CLICKED)
+            config.skip_intro = checked(ID_SKIP_INTRO);
+        else if (id == ID_CHALLENGE_MODE && HIWORD(wp) == CBN_SELCHANGE) {
+            const int mode = selected(ID_CHALLENGE_MODE);
+            if (mode >= 0 && mode < static_cast<int>(std::size(kChallengeValues))) {
+                config.challenge_mode = kChallengeValues[mode];
+                refresh_mods_list();
+                refresh_selected_mod_ui();
+            }
+        }
         else if (id == ID_UPDATE_OPEN)
-            open_update_page();
+            start_game_update();
         else if (id == ID_UI_LANG && HIWORD(wp) == CBN_SELCHANGE) {
             read_controls();
             PostMessageW(window, WM_APP_REBUILD, 0, 0);
@@ -2284,78 +3321,70 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP_REBUILD:
         rebuild_controls();
         return 0;
-    case WM_APP_HD_PROGRESS: {
-        std::unique_ptr<std::wstring> line(reinterpret_cast<std::wstring *>(lp));
-        if (line) {
-            const bool progress = line->rfind(L"progress ", 0) == 0;
-            if (!progress)
-                hd_detail = *line;
-            message(progress ? hd_progress_text(*line) : *line);
+    case WM_APP_MOD_CATALOG_READY: {
+        std::unique_ptr<CatalogReadyPayload> payload(reinterpret_cast<CatalogReadyPayload *>(lp));
+        mod_catalog_checking = false;
+        if (payload) {
+            mod_catalog_loaded_remote = payload->fetched_remote;
+            mod_catalog = std::move(payload->catalog);
+            session_new_mod_ids = std::move(payload->new_ids);
+            refresh_mods_list();
+            refresh_selected_mod_ui();
+            update_hd_button();
+            update_mods_tab_badge();
+            if (active_tab == LauncherTab::Mods)
+                mark_new_mods_as_seen();
+            if (payload->user_initiated) {
+                int upd = 0, nw = 0;
+                count_mod_alerts(upd, nw);
+                if (!payload->fetched_remote)
+                    message(S(L"No se pudo conectar al catálogo online. Mostrando catálogo local.",
+                              L"Could not reach the online catalog. Showing local catalog."));
+                else if (upd + nw > 0)
+                    message(S(L"Catálogo actualizado: hay actualizaciones o mods nuevos.",
+                              L"Catalog updated: updates or new mods are available."));
+                else
+                    message(S(L"Catálogo comprobado: todos los mods están al día.",
+                              L"Catalog checked: all mods are up to date."));
+            }
         }
         return 0;
     }
-    case WM_APP_HD_DONE: {
-        const int code = (int)wp;
-        hd_busy = false;
-        EnableWindow(GetDlgItem(window, ID_HD_INSTALL), TRUE);
-        EnableWindow(GetDlgItem(window, ID_HD_TEX), TRUE);
+    case WM_APP_MOD_PROGRESS: {
+        std::unique_ptr<std::wstring> line(reinterpret_cast<std::wstring *>(lp));
+        if (line)
+            message(*line);
+        return 0;
+    }
+    case WM_APP_MOD_DONE: {
+        std::unique_ptr<ModDonePayload> res(reinterpret_cast<ModDonePayload *>(lp));
+        mod_busy = false;
+        busy_mod_id.clear();
+        if (res && res->ok) {
+            if (const auto *entry = find_catalog_entry(res->id)) {
+                if (entry->kind == "hd_textures") {
+                    std::error_code legacy_ec;
+                    if (!dir_has_extension(legacy_hd_texture_directory(), L".hdp"))
+                        std::filesystem::remove_all(legacy_hd_texture_directory(), legacy_ec);
+                }
+                if (is_mod_toggleable(*entry) && !bakugan::mods::bundled_kind(entry->kind))
+                    set_mod_enabled(*entry, true);
+                message(mod_display_name(*entry) +
+                        S(L" instalado correctamente. Pulsa Guardar o Jugar.",
+                          L" installed successfully. Press Save or Play."));
+            } else {
+                message(S(L"Mod instalado correctamente.", L"Mod installed successfully."));
+            }
+        } else {
+            const std::wstring err = (res && !res->error.empty())
+                ? res->error
+                : std::wstring(S(L"error desconocido", L"unknown error"));
+            message(S(L"No se pudo instalar el mod: ", L"Could not install the mod: ") + err);
+        }
         update_hd_button();
-        if (code == 0) {
-            /* Consolidate: the pack now lives under the profile's mods folder. */
-            std::error_code legacy_ec;
-            std::filesystem::remove_all(legacy_hd_texture_directory(), legacy_ec);
-            check(ID_HD_TEX, true);
-            config.hd_textures = true;
-            message(S(L"Pack HD instalado. Marca «Texturas HD» y pulsa Jugar.",
-                      L"HD pack installed. Tick \"HD textures\" and press Play."));
-        } else {
-            const std::wstring detail =
-                hd_detail.empty() ? std::wstring(S(L"error desconocido", L"unknown error")) : hd_detail;
-            message(S(L"No se pudo instalar el pack HD: ", L"Could not install the HD pack: ") + detail);
-        }
-        return 0;
-    }
-    case WM_APP_DS_MUSIC_PROGRESS: {
-        std::unique_ptr<std::wstring> line(reinterpret_cast<std::wstring *>(lp));
-        if (line && line->rfind(L"progress ", 0) == 0)
-            message(ds_music_progress_text(*line));
-        return 0;
-    }
-    case WM_APP_DS_MUSIC_DONE: {
-        const int code = (int)wp;
-        ds_music_busy = false;
-        EnableWindow(GetDlgItem(window, ID_DS_MUSIC_INSTALL), TRUE);
-        EnableWindow(GetDlgItem(window, ID_DS_MUSIC), TRUE);
-        update_ds_music_status();
-        if (code == 0) {
-            check(ID_DS_MUSIC, true);
-            config.ds_music = true;
-            message(S(L"Mod de música de DS instalado. Pulsa Guardar o Jugar para usarlo.",
-                      L"DS soundtrack mod installed. Press Save or Play to use it."));
-        } else {
-            message(S(L"No se pudo instalar la música de DS. Vuelve a intentarlo.",
-                      L"Could not install the DS soundtrack. Please try again."));
-        }
-        return 0;
-    }
-    case WM_APP_SAVE_EDITOR_PROGRESS: {
-        std::unique_ptr<std::wstring> line(reinterpret_cast<std::wstring *>(lp));
-        if (line && line->rfind(L"progress ", 0) == 0)
-            message(save_editor_progress_text(*line));
-        return 0;
-    }
-    case WM_APP_SAVE_EDITOR_DONE: {
-        const int code = (int)wp;
-        save_editor_busy = false;
-        EnableWindow(GetDlgItem(window, ID_SAVE_EDITOR_INSTALL), TRUE);
-        update_save_editor_status();
-        if (code == 0) {
-            message(S(L"Editor de partidas instalado. Pulsa «Abrir editor» para iniciarlo.",
-                      L"Save editor installed. Press \"Open editor\" to launch it."));
-        } else {
-            message(S(L"No se pudo instalar el editor. Vuelve a intentarlo.",
-                      L"Could not install the save editor. Please try again."));
-        }
+        refresh_mods_list();
+        refresh_selected_mod_ui();
+        update_mods_tab_badge();
         return 0;
     }
     case WM_APP_UPDATE_AVAILABLE: {
@@ -2364,16 +3393,78 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         available_update_tag = *tag;
         sync_update_notice();
+        const bool can_auto = !find_local_setup_for_update().empty();
         const std::wstring prompt =
             S(L"Hay una nueva actualización disponible (", L"A new update is available (") +
             available_update_tag + S(L", actual v", L", current v") + CURRENT_VERSION +
-            S(L").\n\n¿Quieres abrir la página de descarga en GitHub?",
-              L").\n\nDo you want to open the download page on GitHub?");
+            (can_auto
+                 ? S(L").\n\n¿Quieres descargarla e instalarla ahora?",
+                     L").\n\nDo you want to download and install it now?")
+                 : S(L").\n\n¿Quieres abrir la página de descarga en GitHub?",
+                     L").\n\nDo you want to open the download page on GitHub?"));
         if (MessageBoxW(window, prompt.c_str(),
                         S(L"Actualización disponible", L"Update available"),
                         MB_YESNO | MB_ICONINFORMATION) == IDYES) {
-            open_update_page();
+            start_game_update();
         }
+        return 0;
+    }
+    case WM_APP_UPDATE_PROGRESS: {
+        std::unique_ptr<std::wstring> line(reinterpret_cast<std::wstring *>(lp));
+        if (line) {
+            const bool progress = line->rfind(L"progress ", 0) == 0;
+            if (!progress)
+                update_detail = *line;
+            message(progress ? update_progress_text(*line) : *line);
+        }
+        return 0;
+    }
+    case WM_APP_UPDATE_STAGED: {
+        const int code = (int)wp;
+        if (code == 0 && !update_staging_dir.empty()) {
+            const auto staged_setup = std::filesystem::path(update_staging_dir) / L"BakuganSetup.exe";
+            std::wstring exe = staged_setup.wstring();
+            std::wstring command = L"\"" + exe + L"\" --apply-update \"--dir=" + directory +
+                                   L"\" --wait-pid=" + std::to_wstring(GetCurrentProcessId()) + L" --relaunch";
+            STARTUPINFOW startup{sizeof(startup)};
+            PROCESS_INFORMATION process{};
+            std::wstring mutable_command = command;
+            if (CreateProcessW(exe.c_str(), mutable_command.data(), nullptr, nullptr, FALSE,
+                               CREATE_NO_WINDOW, nullptr, update_staging_dir.c_str(), &startup, &process)) {
+                CloseHandle(process.hThread);
+                CloseHandle(process.hProcess);
+                PostMessageW(window, WM_CLOSE, 0, 0);
+                return 0;
+            }
+            update_detail = S(L"No se pudo iniciar el actualizador.", L"Could not start the updater.");
+        }
+        update_busy = false;
+        EnableWindow(GetDlgItem(window, ID_UPDATE_OPEN), TRUE);
+        EnableWindow(GetDlgItem(window, ID_PLAY), TRUE);
+        sync_update_notice();
+        const std::wstring detail =
+            update_detail.empty() ? std::wstring(S(L"error desconocido", L"unknown error")) : update_detail;
+        message(S(L"No se pudo actualizar: ", L"Could not update: ") + detail);
+        return 0;
+    }
+    case WM_APP_ONLINE_MOD_DONE: {
+        mod_busy = false;
+        busy_mod_id.clear();
+        const auto info = bakugan::online_mod::inspect_mod(find_mod_dir(L"online_multiplayer").wstring());
+        if (wp == 0 && info.api_compatible) {
+            config.online_multiplayer = true;
+            message(S(L"Mod de Multijugador Online instalado y activado. Pulsa Guardar o Jugar.",
+                      L"Online Multiplayer mod installed and enabled. Press Save or Play."));
+        } else if (wp == 0 && info.installed && !info.api_compatible) {
+            message(S(L"Mod instalado pero incompatible con esta versión del juego.",
+                      L"Mod installed but incompatible with this game version."));
+        } else {
+            message(S(L"No se pudo instalar el ZIP del mod online.",
+                      L"Could not install the online mod ZIP."));
+        }
+        refresh_mods_list();
+        refresh_selected_mod_ui();
+        update_mods_tab_badge();
         return 0;
     }
     case WM_CLOSE:
@@ -2450,7 +3541,7 @@ int play_headless(int argc, wchar_t **argv, const std::wstring &game_arg) {
         log << "The game executable is missing: " << exe.string() << "\n";
         return 2;
     }
-    apply_environment(config, path);
+    apply_environment(config, path, !region_is_ntscu());
     SetEnvironmentVariableW(L"PS3_WINDOW_MONITOR", L"primary");
     SetEnvironmentVariableW(L"PS3_PLAYER_CONFIG", path.c_str());
     SetEnvironmentVariableW(L"PS3_TITLE", L"Bakugan: Battle Brawlers");
@@ -2534,7 +3625,10 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
                 game_arg = arg.substr(7);
         }
     }
-    const bool recomp_managed = !data_arg.empty() || GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", nullptr, 0) != 0;
+    const bool recomp_managed = !data_arg.empty() ||
+                                GetEnvironmentVariableW(L"RECOMPLAUNCHER", nullptr, 0) != 0 ||
+                                GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", nullptr, 0) != 0;
+    g_recomp_managed = recomp_managed;
     /* RecompLauncher passes --data; resolve player.ini inside that profile. */
     if (!data_arg.empty())
         _wputenv_s(L"RECOMPLAUNCHER_DATA", data_arg.c_str());
@@ -2575,8 +3669,11 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
     }
     fit_window(GetDpiForWindow(hwnd));
     ShowWindow(hwnd, show);
-    if (!recomp_managed)
+    if (!recomp_managed) {
+        cleanup_old_update_staging();
         start_update_check(hwnd);
+    }
+    start_mod_catalog_check(hwnd, false);
     if (!error.empty())
         message(localized(error));
     else if (!input_error.empty())

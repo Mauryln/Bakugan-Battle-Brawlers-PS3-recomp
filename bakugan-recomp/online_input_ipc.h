@@ -46,10 +46,24 @@ struct Motors {
 
 // One writer. Readers never wait for the transport or for another reader.
 class PublishedPad {
+#ifdef BAKUGAN_NO_ONLINE_IPC
+    mutable std::mutex guard;
+    Snapshot state{};
+public:
+    void publish(const Snapshot& value) {
+        std::scoped_lock lock(guard);
+        state = value;
+    }
+    Snapshot read() const {
+        std::scoped_lock lock(guard);
+        return state;
+    }
+#else
     std::atomic<uint64_t> version{}, controls{}, sensors{}, flags{};
 public:
     void publish(const Snapshot& value);
     Snapshot read() const;
+#endif
 };
 
 namespace wire {
@@ -75,6 +89,15 @@ class Server {
     void serve(std::stop_token stop, void* pipe, const Ticket& ticket, uint32_t peer_pid,
                bool require_profile);
 public:
+#ifdef BAKUGAN_NO_ONLINE_IPC
+    ~Server() = default;
+    bool start(uint8_t, uint8_t, uint32_t, uint32_t, Ticket&, bool = false, uint64_t = 0) { return false; }
+    void stop() {}
+    bool connected() const { return false; }
+    InputFrame snapshot() const { return {}; }
+    InputFrame sample() { return {}; }
+    void rumble(uint16_t, uint16_t) {}
+#else
     ~Server();
     bool start(uint8_t slot, uint8_t port, uint32_t generation, uint32_t peer_pid, Ticket& ticket,
                bool require_profile = false, uint64_t session = 0);
@@ -83,6 +106,7 @@ public:
     InputFrame snapshot() const;
     InputFrame sample();
     void rumble(uint16_t low, uint16_t high);
+#endif
 };
 
 // Reservations are configured by the host before installing the guest callbacks.
@@ -132,7 +156,11 @@ public:
 
 // The lab child receives its ticket once via an inherited anonymous pipe.
 enum class Source { Keyboard, Probe, SwitchPro, SwitchCheck };
+#ifdef BAKUGAN_NO_ONLINE_IPC
+inline bool start_simulator(Room&, Family, Source = Source::Keyboard) { return false; }
+#else
 bool start_simulator(Room& room, Family family, Source source = Source::Keyboard);
+#endif
 bool read_ticket(uintptr_t handle, Ticket& ticket);
 bool write_ticket(uintptr_t handle, const Ticket& ticket);
 int run_simulator(uintptr_t handle, Family family, bool probe);

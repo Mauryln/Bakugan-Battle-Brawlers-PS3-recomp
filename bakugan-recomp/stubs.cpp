@@ -27,27 +27,40 @@
 #include "cutscene_pacing.h"
 #include "arena_effects.h"
 #include "port_region.h"
-#ifdef BAKUGAN_LAN_BUILD
 #include "bakugan_ui_assets.h"
-#include "online_overlay.h"
+#include "extra_players.h"
 #include "rsx_d3d12_backend.h"
+#ifdef BAKUGAN_LAN_BUILD
+#include "online_mod.h"
+#include "online_overlay.h"
 #endif
 #include "cellPad.h"
 #include "input_bridge.h"
 #include "input_context.h"
 #include "portrait_patch.h"
 #include "store_patch.h"
+#include "challenge_mode.h"
 
 /* BLUS30356 moved every function after the recompiled 0x2B412C function down
  * by 0x70 bytes, so the US lift names them func_<US VA>. Alias the EU names
  * used by the hooks below; docs/NTSCU_BLUS30356.md has the verified map. */
 #if BAKUGAN_REGION_IS_NTSCU
+#  define func_002B5F90 func_002B5F20
+#  define func_002BBAE8 func_002BBA78
+#  define func_002BBAE8_orig func_002BBA78_orig
+#  define func_002BCF28 func_002BCEB8
+#  define func_002BCF28_orig func_002BCEB8_orig
 #  define func_002E3930 func_002E38C0
 #  define func_002EFB10 func_002EFAA0
 #  define func_003FED28 func_003FECB8
+#  define func_0040B3B8 func_0040B348
 #  define func_0040FF88 func_0040FF18
 #  define func_004439C8 func_00443958
 #  define func_0047F2B4 func_0047F244
+#  define func_0047FC98 func_0047FC28
+#  define func_00482D60 func_00482CF0
+#  define func_00483B00 func_00483A90
+#  define func_0048423C func_004841CC
 #  define func_004FFDB0 func_004FFD40
 #endif
 
@@ -64,6 +77,10 @@ extern "C" uint64_t ppu_guest_call(uint32_t, uint64_t, uint64_t, uint64_t, uint6
 extern "C" uint64_t ppu_guest_call_ct(uint32_t, uint32_t, uint64_t, uint64_t, uint64_t, uint64_t,
                                      uint64_t, uint64_t, uint64_t, uint64_t);
 
+static int pause_trace_on();
+static std::atomic<uint32_t> s_cached_pad_state[CELL_PAD_MAX_PORT_NUM]{};
+static std::atomic<bool> s_cached_pad_valid[CELL_PAD_MAX_PORT_NUM]{};
+
 static void trace_pad_report(ppu_context* ctx)
 {
     const auto port = static_cast<u32>(ctx->gpr[3]);
@@ -74,6 +91,19 @@ static void trace_pad_report(ppu_context* ctx)
         return;
 
     const u32 len = vm_read32(data + offsetof(CellPadData, len));
+    if (len > 0) {
+        const u16 d1 = vm_read16(data + offsetof(CellPadData, button) + CELL_PAD_BTN_OFFSET_DIGITAL1 * sizeof(u16));
+        const u16 lx = vm_read16(data + offsetof(CellPadData, button) + CELL_PAD_BTN_OFFSET_ANALOG_LEFT_X * sizeof(u16));
+        const u16 ly = vm_read16(data + offsetof(CellPadData, button) + CELL_PAD_BTN_OFFSET_ANALOG_LEFT_Y * sizeof(u16));
+        const uint32_t packed = static_cast<uint32_t>(d1) |
+                                ((static_cast<uint32_t>(lx) & 0xFFu) << 16) |
+                                ((static_cast<uint32_t>(ly) & 0xFFu) << 24);
+        s_cached_pad_state[port].store(packed, std::memory_order_relaxed);
+        s_cached_pad_valid[port].store(true, std::memory_order_relaxed);
+    }
+    if (!pause_trace_on())
+        return;
+
     const u16 buttons = vm_read16(data + offsetof(CellPadData, button) + CELL_PAD_BTN_OFFSET_DIGITAL1 * sizeof(u16)) &
                         (CELL_PAD_CTRL_START | CELL_PAD_CTRL_SELECT);
     static thread_local u16 previous[CELL_PAD_MAX_PORT_NUM][2]{};
@@ -237,8 +267,6 @@ void bakugan_install_pause_trace()
 {
     ppu_register_function(bakugan::port_va(0x002E3930u), pad_update_start_pressed);
     ppu_register_function(0x00114CB4, trace_pause_task);
-    if (!pause_trace_on())
-        return;
     ps3_hle_register_ctx(0x8B72CDA1, "cellPadGetData", trace_pad_report);
 }
 
@@ -258,8 +286,13 @@ static uint32_t lookup_model_obj_attr(uint32_t obj_va)
         {
             std::lock_guard<std::mutex> lock(s_model_attr_mtx);
             auto it = s_model_obj_attr.find(obj_va);
-            if (it != s_model_obj_attr.end() && it->second < 6u)
-                return it->second;
+            if (it != s_model_obj_attr.end())
+                return (it->second < 6u) ? static_cast<uint32_t>(it->second) : 0xFFu;
+        }
+        /* Naga (species 66) uses pre-colored White One / Silent Naga assets. */
+        if (vm_base && static_cast<uint64_t>(obj_va) + 0xB4u <= 0x100000000ULL &&
+            vm_read32(obj_va + 0xB0u) == 66u) {
+            return 0xFFu;
         }
         /* Fallback: func_0004F2BC/func_0004F4BC store "_FI"/"_WA"/... at obj + 0x122. */
         if (vm_base && static_cast<uint64_t>(obj_va) + 0x126u <= 0x100000000ULL) {
@@ -284,11 +317,12 @@ static void hook_model_load_start(ppu_context* ctx)
         std::fprintf(stderr, "[modeltrace] start obj=%08X attr=%u g4=%u g5=%u\n",
                      obj_va, attr, sel4, attr);
     }
-    if (obj_va >= 0x10000u && obj_va < 0xF0000000u && attr < 6u) {
+    if (obj_va >= 0x10000u && obj_va < 0xF0000000u && (sel4 == 66u || attr < 6u)) {
         std::lock_guard<std::mutex> lock(s_model_attr_mtx);
         if (s_model_obj_attr.size() > 1024u)
             s_model_obj_attr.clear();
-        s_model_obj_attr[obj_va] = static_cast<uint8_t>(attr);
+        /* Sentinel 0xFE prevents attribute recoloring for Naga's pre-colored assets. */
+        s_model_obj_attr[obj_va] = (sel4 == 66u) ? 0xFEu : static_cast<uint8_t>(attr);
     }
     Orig(ctx);
     if (model_trace_on() && obj_va >= 0x10000u && obj_va < 0xF0000000u) {
@@ -441,25 +475,677 @@ static void hook_portrait_obj_complete_0007A864(ppu_context* ctx)
     ctx->cr = saved_cr;
 }
 
-/* CBattleTask (func_00118034) enters state 0x28 right after spawning CMenuRouletteTask
- * (Preyas Attribute Roulette). Populate 0x604B34[0..2] before CMenuRouletteTask runs its
- * state-0 init so slot 0 (left) is Preyas's current attribute and slots 1..2 are two
- * distinct random other attributes. */
+/* Preyas 6-attribute deterministic roulette state (2 rows x 3 columns):
+ * row 0 (original): Aquos (1), Subterra (2), Darkus (4)
+ * row 1 (added):    Pyrus (0), Ventus (5), Haos (3) */
+struct PreyasRouletteState {
+    uint32_t task_va = 0;
+    uint32_t selected_idx = 0;
+    uint32_t initial_attr = 1;
+    uint32_t baku_id = 0xFFu;
+    int port = -1;
+    uint16_t prev_dpad = 0;
+    bool prev_lx_left = false;
+    bool prev_lx_right = false;
+    bool prev_ly_up = false;
+    bool prev_ly_down = false;
+    bool confirmed = false;
+    bool initialized = false;
+    bool is_naga = false;
+};
+static PreyasRouletteState s_preyas_roulette;
+static std::array<uint8_t, 64> s_naga_gained_attr = [] {
+    std::array<uint8_t, 64> a{};
+    a.fill(0xFFu);
+    return a;
+}();
+
+static constexpr uint32_t kModuleToc = 0x006BF858u;
+static bool valid_guest_ptr(uint32_t addr);
+
+static uint32_t preyas_roulette_read_pad_confirm(ppu_context* ctx, int port)
+{
+    const uint32_t mgr_ptr_va = vm_read32(kModuleToc - 0x5068u);
+    if (!valid_guest_ptr(mgr_ptr_va))
+        return 0u;
+    const uint32_t mgr = vm_read32(mgr_ptr_va);
+    if (!valid_guest_ptr(mgr))
+        return 0u;
+    const uint32_t vt = vm_read32(mgr);
+    if (!valid_guest_ptr(vt))
+        return 0u;
+    const uint32_t opd = vm_read32(vt + 0x24u);
+    if (!valid_guest_ptr(opd))
+        return 0u;
+    const uint32_t fn = vm_read32(opd);
+    const uint32_t fn_toc = vm_read32(opd + 4u);
+    const uint64_t saved_r2 = ctx->gpr[2];
+    const uint64_t saved_r3 = ctx->gpr[3];
+    const uint64_t saved_r4 = ctx->gpr[4];
+    const uint64_t saved_lr = ctx->lr;
+    const uint32_t saved_cr = ctx->cr;
+    const uint64_t raw = ppu_guest_call_ct(
+        fn, fn_toc, mgr, static_cast<uint64_t>(port), 0, 0, 0, 0, 0, 0);
+    ctx->gpr[2] = saved_r2;
+    ctx->gpr[3] = saved_r3;
+    ctx->gpr[4] = saved_r4;
+    ctx->lr = saved_lr;
+    ctx->cr = saved_cr;
+    return static_cast<uint32_t>(raw);
+}
+
+static void draw_preyas_roulette_item_two_rows(ppu_context* ctx, bool is_icon_item, bool is_frame_item)
+{
+    const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+    const uint32_t draw_list = static_cast<uint32_t>(ctx->gpr[4]);
+    auto call_orig = [&]() {
+        if (is_icon_item) func_000C4B28(ctx);
+        else if (is_frame_item) func_000C4E50(ctx);
+        else func_000C4A58(ctx);
+    };
+    if (ctx->gpr[2] != kModuleToc || !valid_guest_ptr(self) || !valid_guest_ptr(draw_list)) {
+        call_orig();
+        return;
+    }
+
+    const uint32_t groups_vec = vm_read32(draw_list + 0xCu);
+    const uint32_t groups_begin = valid_guest_ptr(groups_vec) ? vm_read32(groups_vec + 0x4u) : 0u;
+    if (!valid_guest_ptr(groups_begin)) {
+        ctx->gpr[3] = 0;
+        return;
+    }
+    const uint32_t work = vm_read32(groups_begin + static_cast<uint32_t>(vm_read16(self + 0xAu)) * 4u);
+    const uint32_t task = (valid_guest_ptr(work) && work > 0x20u) ? (work - 0x20u) : 0u;
+    if (!valid_guest_ptr(task) || !s_preyas_roulette.initialized || s_preyas_roulette.task_va != task) {
+        call_orig();
+        return;
+    }
+
+    const uint32_t col = is_frame_item ? vm_read32(self + 0xFCu) : vm_read32(self + 0xF8u);
+    if (col >= 3u) {
+        call_orig();
+        return;
+    }
+
+    const bool confirmed = (vm_read8(task + 0x38u) != 0u);
+    if (is_frame_item) {
+        // Mirror func_000C4E50's native timeline progression before func_00042430 so
+        // confirm finishes and releases work+4; never restore self+0x18 afterwards.
+        const uint32_t app_slot = vm_read32(kModuleToc - 0x5038u);
+        const uint32_t app = valid_guest_ptr(app_slot) ? vm_read32(app_slot) : 0u;
+        const float dt = valid_guest_ptr(app)
+                             ? std::bit_cast<float>(vm_read32(app + 0xF30u))
+                             : (1.0f / 30.0f);
+        if (!confirmed) {
+            if (vm_read32(self + 0x14u) != 2u) {
+                const float cur = std::bit_cast<float>(vm_read32(self + 0x18u));
+                vm_write32(self + 0x18u, std::bit_cast<uint32_t>(cur + dt));
+            }
+        } else if (vm_read32(task + 0x34u) != col) {
+            vm_write32(self + 0x18u, 0u);
+        } else {
+            const float confirm_start = std::bit_cast<float>(vm_read32(kModuleToc - 0x5030u));
+            const float cur = std::bit_cast<float>(vm_read32(self + 0x18u));
+            if (cur < confirm_start) {
+                vm_write32(self + 0x18u, std::bit_cast<uint32_t>(confirm_start));
+                vm_write32(work + 4u, 1u);
+                vm_write32(draw_list + 0x10u, 1u);
+            } else if (vm_read32(self + 0x14u) != 2u) {
+                vm_write32(self + 0x18u, std::bit_cast<uint32_t>(cur + dt));
+                vm_write32(work + 4u, 1u);
+                vm_write32(draw_list + 0x10u, 1u);
+            }
+        }
+    }
+
+    // Advance the item timeline once per frame with task+0x34 intact.
+    const uint64_t ok = ppu_guest_call_ct(
+        0x00042430u, kModuleToc,
+        self + 0xDCu, draw_list, self, work, work + 8u, self + 0x30u, self + 0xB0u, 0);
+    if ((ok & 0xFFu) == 0u) {
+        ctx->gpr[3] = 0;
+        return;
+    }
+
+    // For Naga, hide the mini-Preyas holding-frame sprite while still invoking 0x002BCF28
+    // once at zero scale/alpha so the native confirm animation reaches self+0x14 == 2 and
+    // releases work+4 cleanly instead of stalling in CMenuRouletteTask state 4.
+    if (is_frame_item && s_preyas_roulette.is_naga) {
+        float saved_mat[16]{};
+        for (uint32_t i = 0; i < 16u; ++i)
+            saved_mat[i] = std::bit_cast<float>(vm_read32(self + 0x30u + i * 4u));
+        const uint32_t saved_alpha = vm_read32(self + 0xBCu);
+        for (uint32_t i = 0; i < 3u; ++i) {
+            vm_write32(self + 0x30u + i * 4u, 0u);
+            vm_write32(self + 0x30u + (4u + i) * 4u, 0u);
+        }
+        vm_write32(self + 0xBCu, 0u);
+        ppu_guest_call_ct(bakugan::port_va(0x002BCF28u), kModuleToc, self, draw_list, 1, 1, 0, 0, 0, 0);
+        for (uint32_t i = 0; i < 16u; ++i)
+            vm_write32(self + 0x30u + i * 4u, std::bit_cast<uint32_t>(saved_mat[i]));
+        vm_write32(self + 0xBCu, saved_alpha);
+        ctx->gpr[3] = 0;
+        return;
+    }
+
+    float base_mat[16]{};
+    for (uint32_t i = 0; i < 16u; ++i)
+        base_mat[i] = std::bit_cast<float>(vm_read32(self + 0x30u + i * 4u));
+    float base_col[4]{};
+    for (uint32_t i = 0; i < 4u; ++i)
+        base_col[i] = std::bit_cast<float>(vm_read32(self + 0xB0u + i * 4u));
+    const uint32_t saved_icon_frame = is_icon_item ? vm_read32(self + 0x18u) : 0u;
+
+    for (uint32_t row = 0; row < 2u; ++row) {
+        const uint32_t idx = row * 3u + col;
+        const bool selected = (s_preyas_roulette.selected_idx == idx);
+        const float scale = s_preyas_roulette.is_naga
+                                ? (selected ? (confirmed ? 0.90f : 0.84f) : 0.64f)
+                                : (selected ? (confirmed ? 0.80f : 0.74f) : 0.58f);
+        const float tint = selected ? 1.0f : (confirmed ? 0.35f : 0.45f);
+        const float offset_y = (row == 0u) ? -36.0f : 40.0f;
+
+        float mat[16]{};
+        for (uint32_t i = 0; i < 16u; ++i)
+            mat[i] = base_mat[i];
+        for (uint32_t i = 0; i < 3u; ++i) {
+            mat[i] *= scale;
+            mat[4u + i] *= scale;
+        }
+        mat[13] = base_mat[13] + offset_y;
+        for (uint32_t i = 0; i < 16u; ++i)
+            vm_write32(self + 0x30u + i * 4u, std::bit_cast<uint32_t>(mat[i]));
+
+        for (uint32_t i = 0; i < 3u; ++i)
+            vm_write32(self + 0xB0u + i * 4u, std::bit_cast<uint32_t>(base_col[i] * tint));
+        vm_write32(self + 0xBCu, std::bit_cast<uint32_t>(base_col[3]));
+
+        if (is_icon_item) {
+            const float attr_frame = static_cast<float>(bakugan::kPreyasAllRouletteAttrs[idx]);
+            vm_write32(self + 0x18u, std::bit_cast<uint32_t>(attr_frame));
+        }
+        ppu_guest_call_ct(bakugan::port_va(0x002BCF28u), kModuleToc, self, draw_list, 1, 1, 0, 0, 0, 0);
+    }
+
+    for (uint32_t i = 0; i < 16u; ++i)
+        vm_write32(self + 0x30u + i * 4u, std::bit_cast<uint32_t>(base_mat[i]));
+    for (uint32_t i = 0; i < 4u; ++i)
+        vm_write32(self + 0xB0u + i * 4u, std::bit_cast<uint32_t>(base_col[i]));
+    if (is_icon_item)
+        vm_write32(self + 0x18u, saved_icon_frame);
+    ctx->gpr[3] = 0;
+}
+
+static void hook_roulette_icon_000C4B28(ppu_context* ctx)
+{
+    draw_preyas_roulette_item_two_rows(ctx, true, false);
+}
+
+static void hook_roulette_glow_000C4A58(ppu_context* ctx)
+{
+    draw_preyas_roulette_item_two_rows(ctx, false, false);
+}
+
+static void hook_roulette_frame_000C4E50(ppu_context* ctx)
+{
+    draw_preyas_roulette_item_two_rows(ctx, false, true);
+}
+
+static void hook_challenge_upgrade_0002DC9C(ppu_context* ctx)
+{
+    const uint32_t entry = static_cast<uint32_t>(ctx->gpr[3]);
+    if (const auto *plug = bakugan::challenge_loaded_plugin(); plug && plug->on_upgrade_check) {
+        if (plug->on_upgrade_check(entry) != 0) {
+            ctx->gpr[3] = 0;
+            return;
+        }
+        func_0002DC9C(ctx);
+        return;
+    }
+    if (bakugan::is_hard_rules(bakugan::challenge_active_mode()) &&
+        valid_guest_ptr(entry) &&
+        vm_read8(entry + 0x10u) >= static_cast<uint8_t>(bakugan::kChallengeUpgradeCap)) {
+        ctx->gpr[3] = 0;
+        return;
+    }
+    func_0002DC9C(ctx);
+}
+
+static void hook_challenge_store_tx_00251D84(ppu_context* ctx)
+{
+    const uint32_t mode_task = static_cast<uint32_t>(ctx->gpr[3]);
+    if (const auto *plug = bakugan::challenge_loaded_plugin(); plug && plug->on_store_tx) {
+        if (plug->on_store_tx(ctx, mode_task) != 0)
+            return;
+        func_00251D84(ctx);
+        return;
+    }
+    const bakugan::ChallengeMode cm = bakugan::challenge_active_mode();
+    if (!bakugan::is_nuzlocke_rules(cm) || !valid_guest_ptr(mode_task)) {
+        func_00251D84(ctx);
+        return;
+    }
+
+    const uint32_t save_ptr_va = vm_read32(kModuleToc + 0x1004u);
+    const uint32_t save = valid_guest_ptr(save_ptr_va) ? vm_read32(save_ptr_va) : 0u;
+    const uint32_t tx_type = vm_read32(mode_task + 0x20u);
+
+    // Block re-buying lost Bakugan in Nuzlocke (case 0 = buy Bakugan).
+    if (tx_type == 0u && valid_guest_ptr(save)) {
+        const uint32_t buy_idx = vm_read8(mode_task + 0x37Bu);
+        const uint32_t entry_va = bakugan::kStoreTableBaseVa + (buy_idx < 39u ? buy_idx : 0u) * 20u;
+        const uint32_t sp = vm_read32(entry_va);
+        // Check against lost list for the active attribute.
+        for (uint32_t a = 0; a < 6u; ++a) {
+            if (vm_read8(entry_va + 12u + a) != 0u &&
+                bakugan::challenge_tracker().is_lost(sp, a)) {
+                fprintf(stderr, "[challenge] blocked re-purchase of lost sp=%u attr=%u\n", sp, a);
+                ctx->gpr[3] = 0;
+                return;
+            }
+        }
+    }
+
+    func_00251D84(ctx);
+
+    // In Randomlock, randomize acquired card count slot or log transaction.
+    if (bakugan::is_randomlock_rules(cm) && valid_guest_ptr(save) && tx_type == 1u) {
+        static uint32_t s_card_rng = 0;
+        if (s_card_rng == 0u)
+            s_card_rng = bakugan::challenge_active_seed() ^ 0xA3C59AC3u;
+        const uint32_t rand_card = bakugan::splitmix32(s_card_rng) % 100u;
+        const uint32_t count_va = save + 0x2704u + rand_card;
+        const uint8_t cur = vm_read8(count_va);
+        if (cur < 99u)
+            vm_write8(count_va, static_cast<uint8_t>(cur + 1u));
+        fprintf(stderr, "[challenge] randomlock bonus/random card_id=%u\n", rand_card);
+    }
+}
+
+/* Battle attribute bitmask getter (func_0009575C): Angelo returns Aquos|Haos (0x0A),
+ * Diablo returns Pyrus|Aquos (0x03). Give Naga (species 66) the same dual-attribute
+ * behavior: Darkus (base) OR the attribute chosen in Attribute Roulette for this battle.
+ * On EU builds, CMake renames the lifted definitions of func_0009575C and func_002BBAE8
+ * to *_orig so direct C++ calls from other TUs (Gate Card max bonus, Arena bonus,
+ * Shooting Battle, Ability Cards, STAND card) hit these wrappers. */
+void func_0009575C_orig(ppu_context* ctx);
+void func_000AFC88_orig(ppu_context* ctx);
+void func_002BBAE8_orig(ppu_context* ctx);
+void func_002BCF28_orig(ppu_context* ctx);
+static thread_local uint8_t s_naga_dual_hud_badge_attr = 0xFFu;
+
+static uint8_t naga_gained_attr_for_battle_slot(uint32_t slot)
+{
+    if (slot >= 2u)
+        return 0xFFu;
+    const uint32_t app_ptr_va = vm_read32(kModuleToc - 0x59F0u);
+    if (!valid_guest_ptr(app_ptr_va))
+        return 0xFFu;
+    const uint32_t app_raw = vm_read32(app_ptr_va);
+    if (!valid_guest_ptr(app_raw))
+        return 0xFFu;
+    const uint32_t app_base = app_raw + 0x20u;
+    const uint32_t baku_table = vm_read32(app_base + 0x1B54u);
+    const uint32_t battle_baku = vm_read32(app_base + 0x2160u + slot * 16u + 4u);
+    if (!valid_guest_ptr(baku_table) || !valid_guest_ptr(battle_baku))
+        return 0xFFu;
+    const uint32_t baku_id = vm_read8(battle_baku + 0x18u);
+    if (baku_id >= s_naga_gained_attr.size())
+        return 0xFFu;
+    if (vm_read32(baku_table + baku_id * 20u) != 66u)
+        return 0xFFu;
+    const uint8_t gained = s_naga_gained_attr[baku_id];
+    return (gained < 6u) ? gained : 0xFFu;
+}
+
+static uint32_t battle_slot_for_hud_side(uint32_t hud_side)
+{
+    const uint32_t app_ptr_va = vm_read32(kModuleToc - 0x59F0u);
+    if (!valid_guest_ptr(app_ptr_va))
+        return hud_side;
+    const uint32_t app_raw = vm_read32(app_ptr_va);
+    if (!valid_guest_ptr(app_raw))
+        return hud_side;
+    const uint32_t b0 = vm_read32(app_raw + 0x2184u);
+    const uint32_t b1 = vm_read32(app_raw + 0x2194u);
+    if (!valid_guest_ptr(b0) || !valid_guest_ptr(b1))
+        return hud_side;
+    const uint8_t owner0 = vm_read8(b0 + 0x19u);
+    const uint8_t owner1 = vm_read8(b1 + 0x19u);
+    if (hud_side == 0u)
+        return (owner0 < owner1) ? 0u : 1u;
+    return (owner0 < owner1) ? 1u : 0u;
+}
+
+static uint8_t naga_gained_attr_any_active()
+{
+    if (s_preyas_roulette.baku_id < s_naga_gained_attr.size()) {
+        const uint8_t g = s_naga_gained_attr[s_preyas_roulette.baku_id];
+        if (g < 6u && g != 4u)
+            return g;
+    }
+    for (uint32_t s = 0; s < 2u; ++s) {
+        const uint8_t g = naga_gained_attr_for_battle_slot(s);
+        if (g < 6u && g != 4u)
+            return g;
+    }
+    for (uint8_t g : s_naga_gained_attr) {
+        if (g < 6u && g != 4u)
+            return g;
+    }
+    return 0xFFu;
+}
+
+void func_0009575C(ppu_context* ctx)
+{
+    const uint32_t slot = static_cast<uint32_t>(ctx->gpr[3]);
+    func_0009575C_orig(ctx);
+    if (static_cast<uint32_t>(ctx->gpr[2]) != kModuleToc)
+        return;
+    const uint8_t gained = naga_gained_attr_for_battle_slot(slot);
+    if (gained < 6u) {
+        const uint32_t mask = static_cast<uint32_t>(ctx->gpr[3]) | (1u << gained);
+        ctx->gpr[3] = static_cast<int64_t>(mask);
+    }
+}
+
+/* Tray/preview card attribute icon draw (func_002BBAE8 from func_000BB758 LR=0x000BBDF0):
+ * gate strictly on species == 66 (r15=app_base, r16=baku_id*20) so only Naga gets the
+ * Preyas-Angelo-style dual-attribute badge and never other Darkus Bakugan (2P/CPU). */
+void func_002BBAE8(ppu_context* ctx)
+{
+    const uint32_t lr = static_cast<uint32_t>(ctx->lr);
+    const uint32_t spr_id = static_cast<uint32_t>(ctx->gpr[7]);
+    const uint32_t mat_ptr = static_cast<uint32_t>(ctx->gpr[8]);
+    const double saved_f1 = ctx->fpr[1];
+    uint8_t gained = 0xFFu;
+    if (lr == 0x000BBDF0u && spr_id == 0xDu && static_cast<float>(saved_f1) == 4.0f &&
+        valid_guest_ptr(mat_ptr)) {
+        const uint32_t app_base = static_cast<uint32_t>(ctx->gpr[15]);
+        const uint32_t off = static_cast<uint32_t>(ctx->gpr[16]);
+        if (valid_guest_ptr(app_base) && (off % 20u) == 0u) {
+            const uint32_t baku_id = off / 20u;
+            const uint32_t baku_table = vm_read32(app_base + 0x1B54u);
+            if (baku_id < s_naga_gained_attr.size() && valid_guest_ptr(baku_table) &&
+                vm_read32(baku_table + off) == 66u) {
+                gained = s_naga_gained_attr[baku_id];
+            }
+        }
+    }
+    if (gained >= 6u || gained == 4u) {
+        func_002BBAE8_orig(ctx);
+        return;
+    }
+
+    const uint64_t saved_r3 = ctx->gpr[3];
+    const uint64_t saved_r4 = ctx->gpr[4];
+    const uint64_t saved_r5 = ctx->gpr[5];
+    const uint64_t saved_r6 = ctx->gpr[6];
+    const uint64_t saved_r7 = ctx->gpr[7];
+    const uint64_t saved_r8 = ctx->gpr[8];
+    const uint64_t saved_r9 = ctx->gpr[9];
+    const uint64_t saved_r10 = ctx->gpr[10];
+
+    float base_mat[16]{};
+    for (uint32_t i = 0; i < 16u; ++i)
+        base_mat[i] = std::bit_cast<float>(vm_read32(mat_ptr + i * 4u));
+
+    auto draw_mini = [&](uint32_t attr_id, float dx, float dy) {
+        float mat[16]{};
+        for (uint32_t i = 0; i < 16u; ++i)
+            mat[i] = base_mat[i];
+        constexpr float kMiniScale = 0.60f;
+        for (uint32_t i = 0; i < 3u; ++i) {
+            mat[i] *= kMiniScale;
+            mat[4u + i] *= kMiniScale;
+        }
+        mat[12] += dx;
+        mat[13] += dy;
+        for (uint32_t i = 0; i < 16u; ++i)
+            vm_write32(mat_ptr + i * 4u, std::bit_cast<uint32_t>(mat[i]));
+        ctx->gpr[3] = saved_r3;
+        ctx->gpr[4] = saved_r4;
+        ctx->gpr[5] = saved_r5;
+        ctx->gpr[6] = saved_r6;
+        ctx->gpr[7] = saved_r7;
+        ctx->gpr[8] = saved_r8;
+        ctx->gpr[9] = saved_r9;
+        ctx->gpr[10] = saved_r10;
+        ctx->fpr[1] = static_cast<double>(attr_id);
+        func_002BBAE8_orig(ctx);
+    };
+
+    draw_mini(gained, 9.0f, -8.0f);
+    draw_mini(4u, -8.0f, 8.0f);
+
+    for (uint32_t i = 0; i < 16u; ++i)
+        vm_write32(mat_ptr + i * 4u, std::bit_cast<uint32_t>(base_mat[i]));
+    ctx->fpr[1] = saved_f1;
+}
+
+/* Battle G-Power bar icon setup (func_000AFC88, called by Gate Card func_00150E58 and
+ * Shooting Battle func_0015BC60): encode Naga's gained attribute as sentinel 10 + gained
+ * so func_000A35E0/func_000A4090 pass it straight to func_002BCF28 for the dual badge. */
+void func_000AFC88(ppu_context* ctx)
+{
+    const uint32_t side = static_cast<uint32_t>(ctx->gpr[4]);
+    const uint32_t app_ptr_va = vm_read32(kModuleToc - 0x5644u);
+    const uint32_t app_raw = valid_guest_ptr(app_ptr_va) ? vm_read32(app_ptr_va) : 0u;
+    const uint32_t baku_table = valid_guest_ptr(app_raw) ? vm_read32(app_raw + 0x1B74u) : 0u;
+    const uint32_t obj0 = valid_guest_ptr(app_raw) ? vm_read32(app_raw + 0x2184u) : 0u;
+    const uint32_t obj1 = valid_guest_ptr(app_raw) ? vm_read32(app_raw + 0x2194u) : 0u;
+    if (side < 2u && valid_guest_ptr(baku_table) && valid_guest_ptr(obj0) && valid_guest_ptr(obj1)) {
+        const uint8_t p0 = vm_read8(obj0 + 0x19u);
+        const uint8_t p1 = vm_read8(obj1 + 0x19u);
+        const uint32_t slot = (side == 0u) ? ((p0 < p1) ? 0u : 1u) : ((p0 > p1) ? 0u : 1u);
+        const uint32_t baku_obj = (slot == 0u) ? obj0 : obj1;
+        const uint32_t baku_id = vm_read8(baku_obj + 0x18u);
+        if (baku_id < s_naga_gained_attr.size() && vm_read32(baku_table + baku_id * 20u) == 66u) {
+            const uint8_t gained = s_naga_gained_attr[baku_id];
+            if (gained < 6u && gained != 4u)
+                ctx->gpr[5] = static_cast<uint64_t>(10u + gained);
+        }
+    }
+    func_000AFC88_orig(ctx);
+}
+
+void func_002BCF28(ppu_context* ctx)
+{
+    uint8_t gained = s_naga_dual_hud_badge_attr;
+    const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+    const uint32_t lr = static_cast<uint32_t>(ctx->lr);
+    const float frame = valid_guest_ptr(self) ? std::bit_cast<float>(vm_read32(self + 0x18u)) : -1.0f;
+    // Sentinel 10..15 set by func_000AFC88 for Gate Card & Shooting Battle G-Power bars
+    // (drawn only by func_000A35E0 LR=0x000A36A4 and func_000A4090 LR=0x000A4140).
+    const bool is_sentinel = (lr == 0x000A36A4u || lr == 0x000A4140u) && frame >= 10.0f && frame <= 15.0f;
+    if (gained >= 6u && is_sentinel)
+        gained = static_cast<uint8_t>(frame - 10.0f);
+    // STAND card attribute icon (func_004F0DE4 LR=0x004F0F24): species is int16 at sp+0x72.
+    if (gained >= 6u && lr == 0x004F0F24u) {
+        const uint32_t sp = static_cast<uint32_t>(ctx->gpr[1]);
+        if (valid_guest_ptr(sp) && static_cast<int16_t>(vm_read16(sp + 0x72u)) == 66)
+            gained = naga_gained_attr_any_active();
+    }
+    if (gained >= 6u || gained == 4u || !valid_guest_ptr(self)) {
+        func_002BCF28_orig(ctx);
+        return;
+    }
+    if (!is_sentinel && (frame < 0.0f || frame > 5.0f)) {
+        func_002BCF28_orig(ctx);
+        return;
+    }
+
+    const uint64_t saved_r3 = ctx->gpr[3];
+    const uint64_t saved_r4 = ctx->gpr[4];
+    const uint64_t saved_r5 = ctx->gpr[5];
+    const uint64_t saved_r6 = ctx->gpr[6];
+    float base_mat[16]{};
+    for (uint32_t i = 0; i < 16u; ++i)
+        base_mat[i] = std::bit_cast<float>(vm_read32(self + 0x30u + i * 4u));
+
+    auto draw_mini = [&](uint32_t attr_id, float dx, float dy) {
+        float mat[16]{};
+        for (uint32_t i = 0; i < 16u; ++i)
+            mat[i] = base_mat[i];
+        constexpr float kMiniScale = 0.60f;
+        for (uint32_t i = 0; i < 3u; ++i) {
+            mat[i] *= kMiniScale;
+            mat[4u + i] *= kMiniScale;
+        }
+        mat[12] += dx;
+        mat[13] += dy;
+        for (uint32_t i = 0; i < 16u; ++i)
+            vm_write32(self + 0x30u + i * 4u, std::bit_cast<uint32_t>(mat[i]));
+        vm_write32(self + 0x18u, std::bit_cast<uint32_t>(static_cast<float>(attr_id)));
+        ctx->gpr[3] = saved_r3;
+        ctx->gpr[4] = saved_r4;
+        ctx->gpr[5] = saved_r5;
+        ctx->gpr[6] = saved_r6;
+        func_002BCF28_orig(ctx);
+    };
+
+    const uint8_t prev_hud_badge = s_naga_dual_hud_badge_attr;
+    s_naga_dual_hud_badge_attr = 0xFFu;
+    draw_mini(gained, 9.0f, -8.0f);
+    draw_mini(4u, -8.0f, 8.0f);
+    s_naga_dual_hud_badge_attr = prev_hud_badge;
+
+    for (uint32_t i = 0; i < 16u; ++i)
+        vm_write32(self + 0x30u + i * 4u, std::bit_cast<uint32_t>(base_mat[i]));
+    vm_write32(self + 0x18u, std::bit_cast<uint32_t>(frame));
+}
+
+/* Battle & STAND HUD 2D icon draw (func_000AA440): read baku_id directly from
+ * work+0x9+side (set by func_000AA6E0 for both STAND card and Battle G-Power bar),
+ * verify species == 66, and arm the dual-attribute badge for func_002BCF28. */
+static void hook_battle_hud_icon_000AA440(ppu_context* ctx)
+{
+    const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+    const uint32_t draw_list = static_cast<uint32_t>(ctx->gpr[4]);
+    uint8_t gained = 0xFFu;
+    if (valid_guest_ptr(self) && valid_guest_ptr(draw_list) &&
+        static_cast<uint32_t>(ctx->gpr[2]) == kModuleToc) {
+        const uint32_t side = vm_read32(self + 0xDCu);
+        const uint32_t groups_vec = vm_read32(draw_list + 0xCu);
+        const uint32_t groups_begin = valid_guest_ptr(groups_vec) ? vm_read32(groups_vec + 0x4u) : 0u;
+        const uint32_t work = valid_guest_ptr(groups_begin)
+                                  ? vm_read32(groups_begin + static_cast<uint32_t>(vm_read16(self + 0xAu)) * 4u)
+                                  : 0u;
+        const uint32_t app_ptr_va = vm_read32(kModuleToc - 0x5644u);
+        const uint32_t app_raw = valid_guest_ptr(app_ptr_va) ? vm_read32(app_ptr_va) : 0u;
+        const uint32_t baku_table = valid_guest_ptr(app_raw) ? vm_read32(app_raw + 0x1B74u) : 0u;
+        if (side < 2u && valid_guest_ptr(work) && valid_guest_ptr(baku_table)) {
+            const uint32_t baku_id = vm_read8(work + 0x9u + side);
+            if (baku_id < s_naga_gained_attr.size() && vm_read32(baku_table + baku_id * 20u) == 66u)
+                gained = s_naga_gained_attr[baku_id];
+        }
+    }
+    const uint8_t prev = s_naga_dual_hud_badge_attr;
+    s_naga_dual_hud_badge_attr = (gained < 6u && gained != 4u) ? gained : 0xFFu;
+    func_000AA440(ctx);
+    s_naga_dual_hud_badge_attr = prev;
+}
+
+/* Battle attack sequence (func_0012164C): the native attack event-script tables
+ * (0x6DB7B8 VFX, 0x6DBCE0 SFX, 0x680DA0 sub-script) only have 66 entries (0..65), so
+ * Naga (sp=66) overflows VFX into Dragonoid's SFX table (0x6CBE20..0x6CBE88) and gets
+ * no beam VFX. Remap Naga's overflowed scripts in both slots (+0x9B8, +0x1174) to
+ * Dragonoid's matching VFX/SFX/sub-script so the energy beam (0x75) fires on cue. */
+static void patch_naga_attack_script_slot(uint32_t script_obj)
+{
+    if (!valid_guest_ptr(script_obj))
+        return;
+    const uint32_t base_vfx = vm_read32(script_obj + 0x10u);
+    uint32_t new_vfx = 0u;
+    switch (base_vfx) {
+    case 0x006CBE20u: new_vfx = 0x006C908Cu; break; // slot 0 (stand/intro)
+    case 0x006CBE44u: new_vfx = 0x006C90EAu; break; // slot 1 (attack 1: charge 0x6f + beam 0x75)
+    case 0x006CBE6Cu: new_vfx = 0x006C9130u; break; // slot 2 (attack 2: beam via sub-script)
+    case 0x006CBE7Cu: new_vfx = 0x006C915Eu; break; // slot 3 (hit/defeat)
+    case 0x006CBE88u: new_vfx = 0x006C917Au; break; // slot 4 (special/ability)
+    default: return;
+    }
+    vm_write32(script_obj + 0x0u, new_vfx);
+    vm_write32(script_obj + 0x10u, new_vfx);
+    vm_write32(script_obj + 0x4u, base_vfx);
+    vm_write32(script_obj + 0x14u, base_vfx);
+    if (vm_read32(script_obj + 0x68u) == 0x006CED14u)
+        vm_write32(script_obj + 0x68u, 0x006CE43Cu);
+}
+
+static void hook_battle_attack_0012164C(ppu_context* ctx)
+{
+    const uint32_t battle_obj = static_cast<uint32_t>(ctx->gpr[3]);
+    if (valid_guest_ptr(battle_obj)) {
+        patch_naga_attack_script_slot(battle_obj + 0x9B8u);
+        patch_naga_attack_script_slot(battle_obj + 0x1174u);
+    }
+    func_0012164C(ctx);
+    if (valid_guest_ptr(battle_obj)) {
+        patch_naga_attack_script_slot(battle_obj + 0x9B8u);
+        patch_naga_attack_script_slot(battle_obj + 0x1174u);
+    }
+}
+
+/* CBattleTask (func_00118034) enters state 0x28 or 0x33 right after spawning CMenuRouletteTask
+ * (Preyas Attribute Roulette). Temporarily expose Naga (species 66) as Preyas (6) on the
+ * Gate Card landing transitions (0x1B / 0x2F) so the native roulette spawns, then seed the
+ * 2x3 selector for both Preyas and Naga. */
 static void hook_battle_task_preyas_00118034(ppu_context* ctx)
 {
     const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
     const bool valid_self = (self >= 0x10000u && self < 0xF0000000u);
     const uint32_t prev_state = valid_self ? vm_read32(self + 0x14u) : 0u;
+    const uint32_t toc = static_cast<uint32_t>(ctx->gpr[2]);
+
+    std::array<uint32_t, 16> naga_temp_entries{};
+    size_t naga_temp_count = 0;
+    if (valid_self && (prev_state == 0x1Au || prev_state == 0x1Bu || prev_state == 0x2Fu) &&
+        valid_guest_ptr(toc)) {
+        const uint32_t app_ptr_va = vm_read32(toc - 0x3814u);
+        const uint32_t app = valid_guest_ptr(app_ptr_va) ? vm_read32(app_ptr_va) : 0u;
+        const uint32_t player_idx = vm_read32(self + 0x2Cu);
+        if (valid_guest_ptr(app) && player_idx < 4u) {
+            const uint32_t p_rec = app + 0x1B90u + player_idx * 0xA0u;
+            const uint32_t hand_begin = vm_read32(p_rec + 0x4u);
+            const uint32_t hand_end = vm_read32(p_rec + 0x8u);
+            const uint32_t baku_table = vm_read32(app + 0x1B74u);
+            if (valid_guest_ptr(hand_begin) && valid_guest_ptr(baku_table) &&
+                hand_end >= hand_begin && (hand_end - hand_begin) <= 16u) {
+                const uint32_t hand_count = hand_end - hand_begin;
+                for (uint32_t s = 0; s < hand_count; ++s) {
+                    const uint32_t baku_id = vm_read8(hand_begin + s);
+                    const uint32_t entry = baku_table + baku_id * 20u;
+                    if (vm_read32(entry + 0x0u) == 66u && naga_temp_count < naga_temp_entries.size()) {
+                        vm_write32(entry + 0x0u, 6u);
+                        naga_temp_entries[naga_temp_count++] = entry;
+                    }
+                }
+            }
+        }
+    }
 
     func_00118034(ctx);
 
+    for (size_t i = 0; i < naga_temp_count; ++i)
+        vm_write32(naga_temp_entries[i] + 0x0u, 66u);
+
     if (!valid_self)
         return;
+
+    if (bakugan::challenge_active_mode() != bakugan::ChallengeMode::Normal &&
+        valid_guest_ptr(toc)) {
+        const uint32_t app_ptr = vm_read32(toc - 0x3814u);
+        const uint32_t save_ptr = vm_read32(toc + 0x1004u);
+        const uint32_t app_c = valid_guest_ptr(app_ptr) ? vm_read32(app_ptr) : 0u;
+        const uint32_t save_c = valid_guest_ptr(save_ptr) ? vm_read32(save_ptr) : 0u;
+        bakugan::challenge_observe_battle_tick(self, app_c, save_c);
+    }
+
     const uint32_t next_state = vm_read32(self + 0x14u);
-    if (prev_state == 0x28u || next_state != 0x28u)
+    if (next_state == prev_state || (next_state != 0x28u && next_state != 0x33u))
         return;
 
-    const uint32_t toc = static_cast<uint32_t>(ctx->gpr[2]);
     if (toc < 0x10000u || toc >= 0xF0000000u)
         return;
     const uint32_t app_ptr_va = vm_read32(toc - 0x3814u);
@@ -482,18 +1168,22 @@ static void hook_battle_task_preyas_00118034(ppu_context* ctx)
     const uint32_t entry = baku_table + baku_id * 20u;
     const uint32_t species = vm_read32(entry + 0x0u);
     const uint32_t cur_attr = vm_read32(entry + 0x4u);
-    if ((species != 6u && species != 72u) || cur_attr >= 6u)
+    if ((species != 6u && species != 72u && species != 66u) || cur_attr >= 6u)
         return;
 
-    static uint32_t s_roulette_seq = 0;
-    const auto now_ns = static_cast<uint64_t>(
-        std::chrono::steady_clock::now().time_since_epoch().count());
-    const uint32_t seed = static_cast<uint32_t>(now_ns ^ (now_ns >> 32)) ^
-                          cellGcm_flip_request_count() ^
-                          (++s_roulette_seq * 0x9E3779B9u);
-    const auto attrs = bakugan::choose_preyas_roulette_attrs(cur_attr, seed);
+    s_preyas_roulette.initial_attr = cur_attr;
+    s_preyas_roulette.baku_id = baku_id;
+    s_preyas_roulette.is_naga = (species == 66u);
+    s_preyas_roulette.port = (vm_read8(p_rec + 0x9Cu) == 0u)
+                                 ? static_cast<int>(vm_read8(p_rec + 0x97u))
+                                 : 0;
+    s_preyas_roulette.task_va = 0;
+    s_preyas_roulette.confirmed = false;
+    s_preyas_roulette.initialized = false;
+    if (s_preyas_roulette.is_naga && baku_id < s_naga_gained_attr.size())
+        s_naga_gained_attr[baku_id] = 0xFFu;
     for (uint32_t i = 0; i < 3u; ++i)
-        vm_write32(bakugan::kPreyasRouletteAttrsVa + i * 4u, attrs[i]);
+        vm_write32(bakugan::kPreyasRouletteAttrsVa + i * 4u, bakugan::kPreyasAllRouletteAttrs[i]);
 }
 
 void bakugan_install_portrait_patch(const char* vfs_root)
@@ -502,7 +1192,17 @@ void bakugan_install_portrait_patch(const char* vfs_root)
     /* 2D portrait & direct PAR texture loaders */
     ppu_register_function(bakugan::port_va(0x004FFDB0u), hook_portrait_par_4FFDB0);
     ppu_register_function(0x0007A864, hook_portrait_obj_complete_0007A864);
+    ppu_register_function(0x000AA440, hook_battle_hud_icon_000AA440);
+    ppu_register_function(0x0012164C, hook_battle_attack_0012164C);
     ppu_register_function(0x00118034, hook_battle_task_preyas_00118034);
+    ppu_register_function(0x000C4A58, hook_roulette_glow_000C4A58);
+    ppu_register_function(0x000C4B28, hook_roulette_icon_000C4B28);
+    ppu_register_function(0x000C4E50, hook_roulette_frame_000C4E50);
+    if (bakugan::challenge_active_mode() != bakugan::ChallengeMode::Normal) {
+        ppu_register_function(0x0002DC9C, hook_challenge_upgrade_0002DC9C);
+        ppu_register_function(0x00251D84, hook_challenge_store_tx_00251D84);
+        bakugan::challenge_install_hooks();
+    }
     ppu_register_function(0x0007B9B4, hook_asset_loader_req<func_0007B9B4>);
     ppu_register_function(0x00212AEC, hook_asset_loader_req<func_00212AEC>);
     ppu_register_function(0x00285638, hook_asset_loader_req<func_00285638>);
@@ -551,7 +1251,6 @@ static void trace_player_pads(ppu_context* ctx);
 /* Guest layout verified against EBOOT.elf. Every lift restores r2 with the same
  * module TOC, so a different value means the hook ran with the wrong context
  * and the derived pointers cannot be trusted. */
-static constexpr uint32_t kModuleToc = 0x006BF858u;
 static constexpr int kMaxPointerPorts = 4;
 
 /*   TOC - 0x3810 -> Npgf::CHidManagerWii*        (0x006EFEA8)
@@ -1292,6 +1991,145 @@ static void ctx_battle_menu_prompts(ppu_context* ctx)
     Original(ctx);
 }
 
+static void hook_roulette_task_000C6234(ppu_context* ctx)
+{
+    const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+    if (!valid_guest_ptr(self)) {
+        func_000C6234(ctx);
+        return;
+    }
+
+    const uint32_t player_idx = vm_read32(self + 0x2Cu);
+    update_battle_prompt_player(ctx, player_idx);
+
+    const int human_port = duel_human_port(battle_player_record(ctx, player_idx));
+    if (human_port < 0) {
+        if (s_preyas_roulette.task_va == self) {
+            s_preyas_roulette.initialized = false;
+            s_preyas_roulette.confirmed = false;
+            s_preyas_roulette.task_va = 0;
+        }
+        func_000C6234(ctx);
+        if (s_preyas_roulette.is_naga && vm_read32(self + 0x14u) >= 6u) {
+            const uint32_t picked = vm_read32(self + 0x30u);
+            if (picked < 6u && s_preyas_roulette.baku_id < s_naga_gained_attr.size())
+                s_naga_gained_attr[s_preyas_roulette.baku_id] = static_cast<uint8_t>(picked);
+            // Keep Naga's native attribute Darkus (4) so portraits and white model stay intact.
+            vm_write32(self + 0x30u, 4u);
+            const uint32_t res_ptr = vm_read32(self + 0x18u);
+            if (valid_guest_ptr(res_ptr) && vm_read32(res_ptr) < 6u)
+                vm_write32(res_ptr, 4u);
+            s_preyas_roulette.is_naga = false;
+        }
+        return;
+    }
+
+    const uint32_t state = vm_read32(self + 0x14u);
+    const bool pad_valid = human_port < CELL_PAD_MAX_PORT_NUM &&
+                           s_cached_pad_valid[human_port].load(std::memory_order_relaxed);
+    if (state <= 3u && (s_preyas_roulette.task_va != self || !s_preyas_roulette.initialized)) {
+        s_preyas_roulette.task_va = self;
+        s_preyas_roulette.port = human_port;
+        s_preyas_roulette.selected_idx =
+            bakugan::preyas_roulette_initial_idx(s_preyas_roulette.initial_attr);
+        s_preyas_roulette.confirmed = false;
+        s_preyas_roulette.initialized = true;
+        if (pad_valid) {
+            const uint32_t packed = s_cached_pad_state[human_port].load(std::memory_order_relaxed);
+            const uint8_t lx = static_cast<uint8_t>((packed >> 16) & 0xFFu);
+            const uint8_t ly = static_cast<uint8_t>((packed >> 24) & 0xFFu);
+            s_preyas_roulette.prev_dpad = static_cast<uint16_t>(packed & 0xFFFFu);
+            s_preyas_roulette.prev_lx_left = lx < 0x40u;
+            s_preyas_roulette.prev_lx_right = lx > 0xC0u;
+            s_preyas_roulette.prev_ly_up = ly < 0x40u;
+            s_preyas_roulette.prev_ly_down = ly > 0xC0u;
+        } else {
+            s_preyas_roulette.prev_dpad = 0;
+            s_preyas_roulette.prev_lx_left = s_preyas_roulette.prev_lx_right = false;
+            s_preyas_roulette.prev_ly_up = s_preyas_roulette.prev_ly_down = false;
+        }
+        const uint32_t init_col = s_preyas_roulette.selected_idx % 3u;
+        vm_write32(self + 0x34u, init_col);
+        vm_write32(bakugan::kPreyasRouletteAttrsVa + init_col * 4u,
+                   bakugan::kPreyasAllRouletteAttrs[s_preyas_roulette.selected_idx]);
+    }
+
+    if (state == 2u || state == 3u) {
+        if (state == 2u)
+            vm_write32(self + 0x14u, 3u);
+
+        int dx = 0, dy = 0;
+        if (pad_valid) {
+            const uint32_t packed = s_cached_pad_state[human_port].load(std::memory_order_relaxed);
+            const uint16_t d1 = static_cast<uint16_t>(packed & 0xFFFFu);
+            const uint16_t pressed = static_cast<uint16_t>(d1 & ~s_preyas_roulette.prev_dpad);
+            s_preyas_roulette.prev_dpad = d1;
+            if (pressed & CELL_PAD_CTRL_LEFT) dx = -1;
+            else if (pressed & CELL_PAD_CTRL_RIGHT) dx = 1;
+            if (pressed & CELL_PAD_CTRL_UP) dy = -1;
+            else if (pressed & CELL_PAD_CTRL_DOWN) dy = 1;
+
+            const uint8_t lx = static_cast<uint8_t>((packed >> 16) & 0xFFu);
+            const uint8_t ly = static_cast<uint8_t>((packed >> 24) & 0xFFu);
+            const bool lx_l = lx < 0x40u, lx_r = lx > 0xC0u;
+            const bool ly_u = ly < 0x40u, ly_d = ly > 0xC0u;
+            if (dx == 0) {
+                if (lx_l && !s_preyas_roulette.prev_lx_left) dx = -1;
+                else if (lx_r && !s_preyas_roulette.prev_lx_right) dx = 1;
+            }
+            if (dy == 0) {
+                if (ly_u && !s_preyas_roulette.prev_ly_up) dy = -1;
+                else if (ly_d && !s_preyas_roulette.prev_ly_down) dy = 1;
+            }
+            s_preyas_roulette.prev_lx_left = lx_l;
+            s_preyas_roulette.prev_lx_right = lx_r;
+            s_preyas_roulette.prev_ly_up = ly_u;
+            s_preyas_roulette.prev_ly_down = ly_d;
+        }
+
+        if (dx != 0 || dy != 0)
+            s_preyas_roulette.selected_idx =
+                bakugan::preyas_roulette_step(s_preyas_roulette.selected_idx, dx, dy);
+
+        const uint32_t col = s_preyas_roulette.selected_idx % 3u;
+        const uint32_t attr = bakugan::kPreyasAllRouletteAttrs[s_preyas_roulette.selected_idx];
+        vm_write32(self + 0x34u, col);
+        vm_write32(bakugan::kPreyasRouletteAttrsVa + col * 4u, attr);
+
+        if ((preyas_roulette_read_pad_confirm(ctx, human_port) & 0x4u) == 0u)
+            return;
+
+        // Keep initialized/selected_idx live through states 4 and 5 so the draw hooks
+        // keep highlighting the confirmed slot while func_000C46BC plays native confirm.
+        s_preyas_roulette.confirmed = true;
+        if (s_preyas_roulette.is_naga && s_preyas_roulette.baku_id < s_naga_gained_attr.size()) {
+            s_naga_gained_attr[s_preyas_roulette.baku_id] = static_cast<uint8_t>(attr);
+            // Return Darkus (4) to CBattleTask so Naga keeps 66_DA portraits and White One colors,
+            // while hook_battle_attr_mask_0009575C grants Darkus | chosen_attr.
+            vm_write32(bakugan::kPreyasRouletteAttrsVa + col * 4u, 4u);
+        }
+        ctx->gpr[3] = self;
+        func_000C6234(ctx);
+        return;
+    }
+
+    func_000C6234(ctx);
+    if (vm_read32(self + 0x14u) >= 6u && s_preyas_roulette.task_va == self) {
+        if (s_preyas_roulette.is_naga) {
+            vm_write32(self + 0x30u, 4u);
+            const uint32_t res_ptr = vm_read32(self + 0x18u);
+            if (valid_guest_ptr(res_ptr) && vm_read32(res_ptr) < 6u)
+                vm_write32(res_ptr, 4u);
+        }
+        s_preyas_roulette.initialized = false;
+        s_preyas_roulette.confirmed = false;
+        s_preyas_roulette.is_naga = false;
+        s_preyas_roulette.task_va = 0;
+        for (uint32_t i = 0; i < 3u; ++i)
+            vm_write32(bakugan::kPreyasRouletteAttrsVa + i * 4u, bakugan::kPreyasAllRouletteAttrs[i]);
+    }
+}
+
 static void ctx_aiming(ppu_context* ctx)
 {
     bakugan::arena::last_action.store(cellGcm_flip_request_count(), std::memory_order_relaxed);
@@ -1637,6 +2475,10 @@ static void title_screen_update(ppu_context* ctx)
         bakugan_input_observe_title_screen(vm_read32(self + 0x14) == wait_for_continue);
 }
 
+#include "extra_players_hooks.inc"
+#include "extra_players_panel.inc"
+#include "extra_players_cursor.inc"
+
 #ifdef BAKUGAN_LAN_BUILD
 static void main_menu_task_update(ppu_context* ctx)
 {
@@ -1650,6 +2492,7 @@ static void main_menu_task_update(ppu_context* ctx)
     }
 
     const uint32_t state = vm_read32(self + 0x14u);
+    if (bakugan::extras::enabled) bakugan::extras::reset();
     // Always unlock native Row 3 (MY ROOM -> MULTIPLAYER) and hide its lock icon
     // (CMenuGroupWork at self+0x38, locked[5] at +0x19 -> Row 3 at self+0x54).
     if (state >= 1u) {
@@ -1747,30 +2590,23 @@ static void main_menu_dispatch_guard(ppu_context* ctx)
     }
     func_00192830(ctx);
 }
-
-static void chara_select_task_update(ppu_context* ctx)
-{
-    constexpr uint32_t selector_vtable = bakugan::port_va(0x00689D08u);
-    const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
-    if (ctx->gpr[2] == kModuleToc && valid_guest_ptr(self) &&
-        vm_read32(self) == selector_vtable && vm_read32(self + 0x14) <= 14u) {
-        bakugan::online_ui::notify_chara_select(cellGcm_flip_request_count());
-    }
-    func_001B6674(ctx);
-}
 #endif
+
+#include "extra_players_selector.inc"
 
 #include "manual_lab.inc"
 
 void bakugan_install_pc_input()
 {
     ppu_register_function(0x0019CFF4, title_screen_update);
+    // The D00 pack mounts later in ppu_fs_register. Use the launch setting here.
+    const char* players = std::getenv("PS3_EXTRA_PLAYERS");
 #ifdef BAKUGAN_LAN_BUILD
-    rsx_d3d12_backend_set_ui_tex_override(bakugan::ui::patch_main_16_gtf_override);
-    ppu_register_function(bakugan::port_va(0x00194D6Cu), main_menu_task_update);
-    ppu_register_function(bakugan::port_va(0x00192830u), main_menu_dispatch_guard);
-    ppu_register_function(bakugan::port_va(0x001B6674u), chara_select_task_update);
+    const bool online_active = bakugan::online_mod::is_active();
+#else
+    const bool online_active = false;
 #endif
+    install_selector_hooks(online_active, players && *players);
     ppu_register_function(0x00094768, trace_vibrate_call);
     ppu_register_function(0x002A6AA0, pointer_hid_update);
     ppu_register_function(0x002B4100, pointer_manager_frame);
@@ -1790,7 +2626,7 @@ void bakugan_install_pc_input()
     ppu_register_function(0x000C1A70, ctx_battle_menu_prompts<func_000C1A70>);
     ppu_register_function(0x000C3478, ctx_battle_menu_prompts<func_000C3478>);
     ppu_register_function(0x000C44C0, ctx_battle_menu_prompts<func_000C44C0>);
-    ppu_register_function(0x000C6234, ctx_battle_menu_prompts<func_000C6234>);
+    ppu_register_function(0x000C6234, hook_roulette_task_000C6234);
     ppu_register_function(0x00157CC4, ctx_ability_card_prompts);
     ppu_register_function(0x0015D668, ctx_gate_card_prompts);
     ppu_register_function(0x00177958, ctx_duel_prompts);

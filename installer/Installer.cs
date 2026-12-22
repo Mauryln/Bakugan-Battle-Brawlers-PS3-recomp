@@ -49,6 +49,18 @@ namespace BakuganInstaller
             }
             catch { }
             var options = Options.Parse(args);
+            if (!string.IsNullOrEmpty(options.StageUpdateUrl))
+            {
+                int code = StageUpdateRun(options);
+                Environment.Exit(code);
+                return;
+            }
+            if (options.ApplyUpdate)
+            {
+                int code = ApplyUpdateRun(options);
+                Environment.Exit(code);
+                return;
+            }
             if (options.Prepare)
             {
                 int code = PrepareRun(options);
@@ -337,6 +349,207 @@ namespace BakuganInstaller
             }
         }
 
+        private static bool IsValidSha256Hex(string value)
+        {
+            if (string.IsNullOrEmpty(value) || value.Length != 64)
+                return false;
+            for (int i = 0; i < 64; i++)
+            {
+                char c = value[i];
+                bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!hex) return false;
+            }
+            return true;
+        }
+
+        private static bool IsTrustedReleaseUrl(string url)
+        {
+            return !string.IsNullOrEmpty(url) &&
+                   url.StartsWith("https://github.com/Mauryln/", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string ResolveExpectedSha256(string spec)
+        {
+            if (string.IsNullOrWhiteSpace(spec))
+                return null;
+            spec = spec.Trim();
+            if (IsValidSha256Hex(spec))
+                return spec;
+            if (!IsTrustedReleaseUrl(spec))
+                throw new InvalidOperationException("Untrusted checksum URL.");
+            var request = System.Net.WebRequest.Create(spec);
+            var http = request as System.Net.HttpWebRequest;
+            if (http != null)
+            {
+                http.UserAgent = "BakuganSetup";
+                http.Timeout = 30000;
+                http.ReadWriteTimeout = 30000;
+            }
+            using (var response = request.GetResponse())
+            using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
+            {
+                string text = reader.ReadToEnd().Trim();
+                int sep = text.IndexOfAny(new[] { ' ', '\t', '\r', '\n' });
+                string token = sep >= 0 ? text.Substring(0, sep) : text;
+                if (!IsValidSha256Hex(token))
+                    throw new InvalidOperationException("Invalid SHA-256 checksum file.");
+                return token;
+            }
+        }
+
+        private static int StageUpdateRun(Options o)
+        {
+            int lastPct = -1;
+            string lastText = null;
+            Action<double, string> emit = delegate(double fraction, string text)
+            {
+                if (fraction < 0) fraction = 0;
+                if (fraction > 1) fraction = 1;
+                int pct = (int)Math.Round(fraction * 100);
+                if (pct == lastPct && text == lastText) return;
+                lastPct = pct;
+                lastText = text;
+                Console.Out.WriteLine("progress " + fraction.ToString("0.00", CultureInfo.InvariantCulture) + " " + text);
+                Console.Out.Flush();
+            };
+
+            try
+            {
+                if (!IsTrustedReleaseUrl(o.StageUpdateUrl))
+                    throw new InvalidOperationException("Untrusted update URL.");
+                string staging = Installer.NormalizeSourcePath(o.Out);
+                if (string.IsNullOrEmpty(staging))
+                    throw new InvalidOperationException("Missing --out staging directory.");
+                staging = Path.GetFullPath(staging);
+
+                emit(0.05, "Verifying checksum");
+                string expectedSha256 = ResolveExpectedSha256(o.StageUpdateSha256);
+                if (string.IsNullOrEmpty(expectedSha256))
+                    throw new InvalidOperationException("Missing SHA-256 checksum for update.");
+
+                if (Directory.Exists(staging))
+                    Directory.Delete(staging, true);
+                Directory.CreateDirectory(staging);
+                string zipPath = Path.Combine(staging, "update.zip");
+
+                emit(0.10, "Downloading update");
+                var request = System.Net.WebRequest.Create(o.StageUpdateUrl);
+                var http = request as System.Net.HttpWebRequest;
+                if (http != null)
+                {
+                    http.UserAgent = "BakuganSetup";
+                    http.Timeout = 1800000;
+                    http.ReadWriteTimeout = 120000;
+                }
+                using (var response = request.GetResponse())
+                using (var input = response.GetResponseStream())
+                using (var output = File.Create(zipPath))
+                {
+                    long total = response.ContentLength;
+                    long done = 0;
+                    var buffer = new byte[81920];
+                    int read;
+                    while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        output.Write(buffer, 0, read);
+                        done += read;
+                        if (total > 0)
+                            emit(0.10 + 0.75 * ((double)done / (double)total), "Downloading update");
+                    }
+                }
+
+                string actual = Sha256File(zipPath);
+                if (!string.Equals(actual, expectedSha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    try { File.Delete(zipPath); } catch { }
+                    throw new InvalidOperationException("Update download is corrupted (SHA-256 mismatch).");
+                }
+
+                emit(0.90, "Extracting update");
+                string root = staging + Path.DirectorySeparatorChar;
+                using (var archive = System.IO.Compression.ZipFile.OpenRead(zipPath))
+                {
+                    foreach (var entry in archive.Entries)
+                    {
+                        if (string.IsNullOrEmpty(entry.Name)) continue;
+                        string name = entry.FullName.Replace('\\', '/');
+                        while (name.StartsWith("/", StringComparison.Ordinal))
+                            name = name.Substring(1);
+                        if (string.IsNullOrEmpty(name)) continue;
+                        string dest = Path.GetFullPath(Path.Combine(staging, name));
+                        if (!dest.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidOperationException("Update archive contains an invalid path.");
+                        Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                        using (var source = entry.Open())
+                        using (var sink = File.Create(dest))
+                            source.CopyTo(sink);
+                    }
+                }
+                try { File.Delete(zipPath); } catch { }
+
+                if (!File.Exists(Path.Combine(staging, "BakuganSetup.exe")) ||
+                    !File.Exists(Path.Combine(staging, "payload", "BakuganLauncher.exe")))
+                    throw new InvalidOperationException("Update archive is incomplete.");
+
+                emit(1.00, "Update ready");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine(ex.Message);
+                return 1;
+            }
+        }
+
+        private static int ApplyUpdateRun(Options o)
+        {
+            var log = new StringBuilder();
+            try
+            {
+                if (o.WaitPid > 0)
+                {
+                    try
+                    {
+                        using (var proc = System.Diagnostics.Process.GetProcessById(o.WaitPid))
+                            proc.WaitForExit(15000);
+                    }
+                    catch { /* process already exited */ }
+                }
+                Installer.ApplyPayloadUpdate(o.Dir, log);
+                try
+                {
+                    File.WriteAllText(Path.Combine(o.Dir, "update.log"), log.ToString());
+                }
+                catch { }
+                if (o.Relaunch)
+                {
+                    string launcher = Path.Combine(o.Dir, "BakuganLauncher.exe");
+                    if (File.Exists(launcher))
+                    {
+                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(launcher)
+                        {
+                            WorkingDirectory = o.Dir,
+                            UseShellExecute = true
+                        });
+                    }
+                }
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                log.AppendLine("ERROR: " + ex.Message);
+                try
+                {
+                    string logDir = !string.IsNullOrEmpty(o.Dir) && Directory.Exists(o.Dir)
+                        ? o.Dir
+                        : Path.GetDirectoryName(Application.ExecutablePath);
+                    File.WriteAllText(Path.Combine(logDir, "update.log"), log.ToString());
+                }
+                catch { }
+                return 1;
+            }
+        }
+
         private static int SilentRun(Options o)
         {
             var log = new StringBuilder();
@@ -440,6 +653,11 @@ namespace BakuganInstaller
         public string SaveEditorUrl;
         public string SaveEditorSha256;
         public string SaveEditorDir;
+        public string StageUpdateUrl;
+        public string StageUpdateSha256;
+        public int WaitPid;
+        public bool ApplyUpdate;
+        public bool Relaunch;
         public bool Desktop = true;
         public bool StartMenu = true;
         public bool Silent;
@@ -488,6 +706,11 @@ namespace BakuganInstaller
                 else if (TryMatchValue(args, ref i, "--save-editor", out val)) o.SaveEditorUrl = val;
                 else if (TryMatchValue(args, ref i, "--save-editor-sha256", out val)) o.SaveEditorSha256 = val;
                 else if (TryMatchValue(args, ref i, "--save-editor-dir", out val)) o.SaveEditorDir = val;
+                else if (TryMatchValue(args, ref i, "--stage-update", out val)) o.StageUpdateUrl = val;
+                else if (TryMatchValue(args, ref i, "--stage-update-sha256", out val)) o.StageUpdateSha256 = val;
+                else if (TryMatchValue(args, ref i, "--wait-pid", out val)) int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out o.WaitPid);
+                else if (a == "--apply-update") { o.ApplyUpdate = true; o.Silent = true; }
+                else if (a == "--relaunch") o.Relaunch = true;
                 else if (a == "--desktop" && i + 1 < args.Length) o.Desktop = args[++i] != "0";
                 else if (a == "--startmenu" && i + 1 < args.Length) o.StartMenu = args[++i] != "0";
                 else if (a == "--silent") o.Silent = true;
@@ -927,6 +1150,72 @@ namespace BakuganInstaller
 
             Status(100, Loc.T("Instalación completada.", "Installation completed."));
             log.AppendLine("desktop=" + o.Desktop + " startmenu=" + o.StartMenu);
+        }
+
+        internal static void ApplyPayloadUpdate(string targetDir, StringBuilder log)
+        {
+            report = null;
+            string unsafeReason;
+            if (IsUnsafeInstallDirectory(targetDir, out unsafeReason))
+                throw new Exception(unsafeReason);
+            string exeDir = Path.GetDirectoryName(Application.ExecutablePath);
+            string payload = Path.Combine(exeDir, "payload");
+            if (!Directory.Exists(payload) || !File.Exists(Path.Combine(payload, "BakuganLauncher.exe")))
+                throw new Exception("Missing payload folder next to updater.");
+            Directory.CreateDirectory(targetDir);
+
+            /* Retry briefly in case the exiting launcher or antivirus still holds a handle. */
+            Exception lastError = null;
+            for (int attempt = 0; attempt < 15; attempt++)
+            {
+                try
+                {
+                    totalBytes = 0; copiedBytes = 0;
+                    CountTree(payload);
+                    CopyTree(payload, targetDir, 0, 100);
+                    lastError = null;
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    if (!(ex is IOException) && !(ex is UnauthorizedAccessException))
+                        throw;
+                    lastError = ex;
+                    Thread.Sleep(300);
+                }
+            }
+            if (lastError != null)
+                throw lastError;
+
+            try { File.Delete(Path.Combine(targetDir, "shadercache", "fp_v2.cache")); } catch { }
+            try
+            {
+                string legacyRpcs3 = Path.Combine(targetDir, "rpcs3");
+                if (Directory.Exists(legacyRpcs3)) Directory.Delete(legacyRpcs3, true);
+            }
+            catch { }
+            if (Directory.Exists(Path.Combine(targetDir, "game", "PS3_GAME")))
+                SelectRegionalExecutable(targetDir, log);
+
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(UninstallKey, true))
+                {
+                    if (k != null)
+                    {
+                        string loc = k.GetValue("InstallLocation") as string;
+                        if (!string.IsNullOrEmpty(loc) &&
+                            string.Equals(Path.GetFullPath(loc).TrimEnd(Path.DirectorySeparatorChar),
+                                          Path.GetFullPath(targetDir).TrimEnd(Path.DirectorySeparatorChar),
+                                          StringComparison.OrdinalIgnoreCase))
+                        {
+                            k.SetValue("DisplayVersion", ReleaseVersion);
+                        }
+                    }
+                }
+            }
+            catch { }
+            log.AppendLine("update applied to " + targetDir + " (version " + ReleaseVersion + ")");
         }
 
         internal static void InstallFiles(Options o, StringBuilder log, Action<int, string> progress)

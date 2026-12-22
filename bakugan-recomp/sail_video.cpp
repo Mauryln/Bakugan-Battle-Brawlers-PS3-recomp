@@ -45,6 +45,35 @@ bool av_sync_debug()
     return enabled != 0;
 }
 
+bool skip_intro_enabled()
+{
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char* e = std::getenv("PS3_SKIP_INTRO");
+        enabled = (e && *e && std::string_view(e) != "0") ? 1 : 0;
+    }
+    return enabled != 0;
+}
+
+bool is_startup_movie(const std::string& uri)
+{
+    size_t slash = uri.find_last_of("/\\");
+    std::string name = (slash == std::string::npos) ? uri : uri.substr(slash + 1);
+    for (char& ch : name) {
+        if (ch >= 'a' && ch <= 'z')
+            ch = static_cast<char>(ch - ('a' - 'A'));
+    }
+    // Only skip publisher/studio logos and the title opening, never story INTRO_* or GUIDE_*.
+    static constexpr std::string_view kStartupPrefixes[] = {
+        "PA_LOGO_", "NOW_LOGO_", "NELVANA_", "CLIENT_", "OPENING_",
+    };
+    for (std::string_view prefix : kStartupPrefixes) {
+        if (name.rfind(prefix, 0) == 0)
+            return true;
+    }
+    return false;
+}
+
 struct SailLock {
     SailLock() {
         sail_mutex.lock();
@@ -84,7 +113,7 @@ struct Player {
     uint32_t callback = 0, arg = 0, graphics = 0, descriptor = ~0u;
     uint32_t session = 0;
     bool opened = false;
-    bool running = false, paused = false, made_up = false;
+    bool running = false, paused = false, made_up = false, skip_eof = false;
     std::string uri;
     MovieAudio audio;
     MovieVideo video;
@@ -161,7 +190,7 @@ void cleanup(Player& p)
         makeup_arg = a.arg;
     }
     p.frame = {}; p.opened = false;
-    p.running = p.made_up = false;
+    p.running = p.made_up = p.skip_eof = false;
     if (makeup_cb) call(makeup_cb, makeup_arg);
 }
 
@@ -235,7 +264,15 @@ void open_stream(ppu_context* c)
     Player* p=player(c);
     if (!p || !p->graphics || p->descriptor==~0u) { c->gpr[3]=invalid_state; return; }
     auto path=movie_path(p->uri);
-    int32_t rc=path.empty() ? (int32_t)invalid : p->video.open(path.wstring(),p->frame);
+    const bool skip = skip_intro_enabled() && is_startup_movie(p->uri);
+    int32_t rc = 0;
+    if (skip) {
+        p->frame = {};
+        p->frame.width = 1280;
+        p->frame.height = 720;
+    } else {
+        rc = path.empty() ? (int32_t)invalid : p->video.open(path.wstring(),p->frame);
+    }
     if (rc) { fprintf(stderr,"[video] open failed %08X: %s\n",(uint32_t)rc,p->uri.c_str()); c->gpr[3]=invalid; return; }
     Adapter a=adapters.at(p->graphics);
     uint32_t scratch=(uint32_t)c->gpr[1]-0x100;
@@ -247,11 +284,12 @@ void open_stream(ppu_context* c)
     }
     if (rc) { cleanup(*p); c->gpr[3]=invalid; return; }
     p->opened=true;
+    p->skip_eof=skip;
     const uint32_t session = ++p->session;
     const uint32_t cb = p->callback, arg = p->arg;
     const uint64_t token = c->gpr[5];
     format(scratch+16,p->frame);
-    fprintf(stderr,"[video] open %s %ux%u (native plane)\n",p->uri.c_str(),p->frame.width,p->frame.height);
+    fprintf(stderr,"[video] %s %s %ux%u (native plane)\n",skip ? "skip" : "open",p->uri.c_str(),p->frame.width,p->frame.height);
     call(a.callbacks[2],a.arg,scratch+16,session);
     complete_cb(cb,arg,2,3,4,token); c->gpr[3]=0;
 }
@@ -262,9 +300,11 @@ void start(ppu_context* c)
     if (!p || !p->opened) { c->gpr[3]=invalid_state; return; }
     p->running=true; p->paused=false;
     if (av_sync_debug())
-        fprintf(stderr,"[AVSYNC][SAIL] start uri=%s %ux%u\n",p->uri.c_str(),p->frame.width,p->frame.height);
-    p->audio.start(movie_path(p->uri).wstring());
-    p->video.start(&p->audio);
+        fprintf(stderr,"[AVSYNC][SAIL] start uri=%s %ux%u skip=%d\n",p->uri.c_str(),p->frame.width,p->frame.height,(int)p->skip_eof);
+    if (!p->skip_eof) {
+        p->audio.start(movie_path(p->uri).wstring());
+        p->video.start(&p->audio);
+    }
     const uint32_t cb = p->callback, arg = p->arg;
     const uint64_t token = c->gpr[5];
     complete_cb(cb,arg,10,5,6,token); c->gpr[3]=0;
@@ -306,6 +346,14 @@ void get_frame(ppu_context* c)
     if (!p->running || p->paused) { c->gpr[3]=0; return; }
     // Completion callbacks stay on a guest thread. Presentation and decoding
     // keep running even when asset loading prevents these guest polls.
+    if (p->skip_eof) {
+        p->skip_eof = false;
+        p->running = false;
+        const uint32_t cb = p->callback, arg = p->arg;
+        notify_cb(cb,arg,3,0,7); notify_cb(cb,arg,3,0,4);
+        c->gpr[3] = 0;
+        return;
+    }
     if (p->video.take_finished()) {
         p->running=false;
         if (av_sync_debug()) {

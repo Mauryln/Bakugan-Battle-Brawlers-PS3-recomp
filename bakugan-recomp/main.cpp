@@ -145,6 +145,7 @@ unsigned cellGcm_flip_request_count(void);
 #include "cutscene_pacing.h"
 #include "d00_overlay.h"
 #include "store_patch.h"
+#include "challenge_mode.h"
 #if defined(_WIN32)
 #include "output_upscale.h"
 #include "frame_generation.h"
@@ -1039,17 +1040,23 @@ static void prepare_savedata_root(void)
     const char* explicit_root = getenv("PS3_GAMEDATA_ROOT");
     if (explicit_root && *explicit_root) return;   /* caller chose the location */
 
-    const char* rl_data = getenv("RECOMPLAUNCHER_DATA");
-    if (rl_data && *rl_data) {
-        char root[1024];
-        snprintf(root, sizeof root, "%s", rl_data);
-        size_t len = strlen(root);
-        while (len > 0 && (root[len - 1] == '\\' || root[len - 1] == '/'))
-            root[--len] = '\0';
+    const std::wstring chosen_w = player::data_root();
+    if (!chosen_w.empty()) {
+        std::string chosen_u8;
+        int len = WideCharToMultiByte(CP_UTF8, 0, chosen_w.data(), (int)chosen_w.size(),
+                                      nullptr, 0, nullptr, nullptr);
         if (len > 0) {
-            ensure_host_dirs(root);
-            _putenv_s("PS3_GAMEDATA_ROOT", root);
-            printf("[boot] save data root: %s\n", root);
+            chosen_u8.resize(len);
+            WideCharToMultiByte(CP_UTF8, 0, chosen_w.data(), (int)chosen_w.size(),
+                                chosen_u8.data(), len, nullptr, nullptr);
+        }
+        const char* rl_data = getenv("RECOMPLAUNCHER_DATA");
+        if (!chosen_u8.empty() && ((rl_data && *rl_data) ||
+            (getenv("LOCALAPPDATA") && _stricmp(chosen_u8.c_str(),
+             (std::string(getenv("LOCALAPPDATA")) + "\\BakuganRecomp").c_str()) != 0))) {
+            ensure_host_dirs(chosen_u8.c_str());
+            _putenv_s("PS3_GAMEDATA_ROOT", chosen_u8.c_str());
+            printf("[boot] save data root: %s\n", chosen_u8.c_str());
             return;
         }
     }
@@ -1156,10 +1163,14 @@ static void prepare_shadercache_root(void)
     const wchar_t* explicit_cache = _wgetenv(L"PS3_SHADERCACHE");
     if (explicit_cache && *explicit_cache) return;
 
-    const wchar_t* rl_data = _wgetenv(L"RECOMPLAUNCHER_DATA");
-    if (!rl_data || !*rl_data) return;
+    const std::wstring root = player::data_root();
+    if (root.empty()) return;
+    const wchar_t* local = _wgetenv(L"LOCALAPPDATA");
+    const bool is_default = local && *local &&
+        _wcsicmp(root.c_str(), (std::wstring(local) + L"\\BakuganRecomp").c_str()) == 0;
+    if (is_default && !_wgetenv(L"RECOMPLAUNCHER_DATA")) return;
 
-    const auto cache_dir = std::filesystem::path(rl_data) / L"cache" / L"shadercache";
+    const auto cache_dir = std::filesystem::path(root) / L"cache" / L"shadercache";
     _wputenv_s(L"PS3_SHADERCACHE", cache_dir.c_str());
     std::error_code error;
     std::filesystem::create_directories(cache_dir, error);
@@ -1340,7 +1351,23 @@ int main(int argc, char** argv)
              * (PS3_HD_TEX=2 in the environment must not re-enable it). On is
              * left alone: the runtime auto-detects the installed pack. */
             if (!cfg.hd_textures) _putenv_s("PS3_HD_TEX", "0");
+            if (cfg.card_style && !getenv("BAKUGAN_CUSTOM_TEXTURES_DIR")) {
+                const auto cards = player::card_pack(cfg.card_style);
+                if (!cards.empty()) _wputenv_s(L"BAKUGAN_CUSTOM_TEXTURES_DIR", cards.c_str());
+            }
             set_default("PS3_DS_MUSIC", cfg.ds_music ? L"1" : L"0");
+            set_default("PS3_ONLINE_MOD", cfg.online_multiplayer ? L"1" : L"0");
+            const auto profile = player::data_root();
+            const auto naga = cfg.white_naga
+                                  ? player::pal_pack(profile, true) : L"";
+            set_default("PS3_MOD_NAGA", naga.empty() ? L"0" : L"1");
+            if (!naga.empty() && !getenv("PS3_MOD_NAGA_DIR"))
+                _wputenv_s(L"PS3_MOD_NAGA_DIR", naga.c_str());
+            if (cfg.extra_players && !getenv("PS3_EXTRA_PLAYERS"))
+                _wputenv_s(L"PS3_EXTRA_PLAYERS", player::pal_pack(profile, false).c_str());
+            set_default("PS3_SKIP_INTRO", cfg.skip_intro ? L"1" : L"0");
+            set_default("PS3_CHALLENGE_MODE", cfg.challenge_mode);
+            set_default("PS3_CHALLENGE_SEED", std::to_wstring(cfg.challenge_seed));
             const bool default_input = !player::has_input_overrides(cfg);
             if (!default_input && !getenv("PS3_PLAYER_CONFIG")) {
                 const std::wstring wpath = player::config_path();
@@ -1416,7 +1443,7 @@ int main(int argc, char** argv)
                 "PS3_PLAYER_CONFIG", "PS3_INTERNAL", PS3_ENV_RENDER_RESOLUTION, "PS3_RENDER_SCALE", "PS3_OUTPUT", "PS3_AA",
                 PS3_ENV_FRAME_GEN, "PS3_FPS_CAP", "PS3_TICK_HZ", "PS3_WINDOW_MODE",
                 "PS3_WINDOW_MONITOR", "PS3_LANG", "PS3_ANISO",
-                "PS3_LOD_BIAS", "PS3_GRADE", "PS3_BUTTON_PROMPTS", "PS3_DS_MUSIC",
+                "PS3_LOD_BIAS", "PS3_GRADE", "PS3_BUTTON_PROMPTS", "PS3_DS_MUSIC", "PS3_ONLINE_MOD",
                 "SPU_INTERP_UNLIFTED", "RSX_ACCUM_FRAME", "GCM_FULL_FRAMES",
                 "RSX_PACK_WORKERS", "RSX_DXC_PATH", "RSX_VS_DUMP_HASH", "PAD_REPLAY", "PAD_CLOCK",
                 "PS3_SAVEDATA_CHOICE"};
@@ -1511,6 +1538,9 @@ int main(int argc, char** argv)
         return 1;
     }
     prepare_savedata_root();
+#ifdef _WIN32
+    bakugan::challenge_init(player::data_root(), vm_base, patch_vm_size);
+#endif
 
     /* Real title id (BLES00758) and title name, from the game's own PARAM.SFO.
      * cellGame/cellSaveData build their /dev_hdd0/game/<id> paths

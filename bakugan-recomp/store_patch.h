@@ -21,6 +21,7 @@ constexpr uint32_t kModelManionRowVa = port_va(0x5FE2A8u);
 constexpr uint32_t kNagaParamVa = port_va(0x5FB2A0u);
 constexpr uint32_t kNagaModelRowVa = port_va(0x5FE398u);
 constexpr uint32_t kNagaAudioPasVa = port_va(0x603D0Au);
+constexpr uint32_t kNagaAttackEffectRowVa = port_va(0x60AE78u);
 constexpr uint32_t kPreyasRouletteAttrsVa = port_va(0x604B34u);
 constexpr uint32_t kUnlockRule3Va = port_va(0x6810F4u);
 constexpr uint32_t kUnlockRule4Va = port_va(0x681110u);
@@ -30,8 +31,10 @@ constexpr uint32_t kUnlockPair3Va = port_va(0x624C9Cu);
 constexpr uint32_t kUnlockPair4Va = port_va(0x624CA4u);
 constexpr uint32_t kUnlockPair6Va = port_va(0x624CB4u);
 constexpr uint32_t kUnlockPair7Va = port_va(0x624CBCu);
+constexpr uint32_t kCameraPenTableBaseVa = port_va(0x6C82A0u);
+constexpr uint32_t kNagaCameraPenRowVa = port_va(0x6C8E7Cu);
 constexpr size_t kStorePatchMinVmSize = 0x681164u;
-constexpr size_t kNagaPatchMinVmSize = 0x681180u;
+constexpr size_t kNagaPatchMinVmSize = 0x6C8EC0u;
 
 namespace detail {
 
@@ -143,6 +146,12 @@ inline bool apply_naga_store_patch(uint8_t *vm, size_t vm_size) {
     static constexpr std::array<uint8_t, 24> kVanillaNagaParam = {};
     static constexpr std::array<uint32_t, 6> kVanillaNagaModels = {811u, 811u, 811u, 811u, 811u, 811u};
     static constexpr std::array<uint8_t, 2> kVanillaNagaPas = {0x15u, 0x73u}; // 5491 = sound/g_00dra.pas
+    static constexpr std::array<uint32_t, 6> kVanillaNagaAttackEffects = {0u, 0u, 0u, 0u, 0u, 0u};
+    static constexpr std::array<uint8_t, 46> kVanillaNagaCameraPen = {
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xE7, 0x00, 0x03, 0xFF, 0xE8,
+        0xFF, 0xE5, 0xFF, 0xEA, 0x00, 0x04, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+        0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00};
     static constexpr std::array<uint8_t, 20> kVanillaWariusDupSlot38 = {
         0x00, 0x00, 0x00, 0x3C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0xFA, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11};
@@ -152,11 +161,22 @@ inline bool apply_naga_store_patch(uint8_t *vm, size_t vm_size) {
     if (!detail::match_bytes(vm, kNagaParamVa, kVanillaNagaParam) ||
         !detail::match_be32s(vm, kNagaModelRowVa, kVanillaNagaModels) ||
         !detail::match_bytes(vm, kNagaAudioPasVa, kVanillaNagaPas) ||
+        !detail::match_be32s(vm, kNagaAttackEffectRowVa, kVanillaNagaAttackEffects) ||
+        !detail::match_bytes(vm, kNagaCameraPenRowVa, kVanillaNagaCameraPen) ||
         !detail::match_bytes(vm, kStoreNagaSlotVa, kVanillaWariusDupSlot38) ||
         !detail::match_be32s(vm, kUnlockRule7Va, kVanillaRule7) ||
         !detail::match_be32s(vm, kUnlockPair7Va, kVanillaNoopPair)) {
         return false;
     }
+
+    // Reuse Dragonoid's attack/battle .pen camera row to match 815.bin clips, routing
+    // Attack 1 (slot 1, +2) to Dragonoid's beam .pen (-26 = dragonoid_04_A.pen) too,
+    // and assign the Darkus energy beam effect ID (793 from 0x60B010) to Naga's attack row.
+    std::memcpy(vm + kNagaCameraPenRowVa, vm + kCameraPenTableBaseVa, kVanillaNagaCameraPen.size());
+    vm[kNagaCameraPenRowVa + 2u] = 0xFFu;
+    vm[kNagaCameraPenRowVa + 3u] = 0xE6u;
+    for (uint32_t i = 0; i < 6u; ++i)
+        detail::write_be32(vm + kNagaAttackEffectRowVa + i * 4u, 793u);
 
     // Master BakuganParam row for sp=66 (Naga): 470G, stats 4/4/4/3/4 (x10), Darkus only, tier 3.
     static constexpr std::array<uint8_t, 24> kNagaParam = {
@@ -256,6 +276,29 @@ inline bool apply_all_attributes_store_patch(uint8_t *vm, size_t vm_size) {
         }
     }
     return true;
+}
+
+/* Fixed 2x3 Preyas Attribute Roulette table:
+ * row 0 (original 3): Aquos (1), Subterra (2), Darkus (4)
+ * row 1 (added 3):    Pyrus (0), Ventus (5), Haos (3) */
+constexpr std::array<uint32_t, 6> kPreyasAllRouletteAttrs = {1u, 2u, 4u, 0u, 5u, 3u};
+
+inline uint32_t preyas_roulette_initial_idx(uint32_t current_attr) {
+    for (uint32_t i = 0; i < 6u; ++i) {
+        if (kPreyasAllRouletteAttrs[i] == current_attr)
+            return i;
+    }
+    return 0u; // Default to Aquos.
+}
+
+inline uint32_t preyas_roulette_step(uint32_t idx, int dx, int dy) {
+    uint32_t row = (idx < 6u) ? (idx / 3u) : 0u;
+    uint32_t col = (idx < 6u) ? (idx % 3u) : 0u;
+    if (dx != 0)
+        col = static_cast<uint32_t>((static_cast<int>(col) + dx + 3) % 3);
+    if (dy != 0)
+        row = static_cast<uint32_t>((static_cast<int>(row) + dy + 2) % 2);
+    return row * 3u + col;
 }
 
 /* Picks the 3 attributes for Preyas's Attribute Roulette:

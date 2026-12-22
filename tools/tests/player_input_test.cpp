@@ -223,7 +223,16 @@ int main() {
     CHECK(WritePrivateProfileStringW(L"Graphics", L"anisotropic", L"off", alias_path.c_str()));
     Config alias_cfg;
     CHECK(load(alias_cfg, alias_path.wstring(), &error));
-    CHECK(alias_cfg.aa_mode == L"off" && alias_cfg.aniso == 1);
+    CHECK(alias_cfg.aa_mode == L"off" && alias_cfg.aniso == 1 && !alias_cfg.skip_intro && alias_cfg.game_path.empty());
+    CHECK(WritePrivateProfileStringW(L"Player", L"SkipIntro", L"1", alias_path.c_str()));
+    CHECK(WritePrivateProfileStringW(L"Game", L"Path", L"C:\\Games\\PS3_GAME\\USRDIR\\EBOOT.elf", alias_path.c_str()));
+    CHECK(load(alias_cfg, alias_path.wstring(), &error));
+    CHECK(alias_cfg.skip_intro && alias_cfg.game_path == L"C:\\Games\\PS3_GAME\\USRDIR\\EBOOT.elf");
+    apply_environment(alias_cfg, alias_path.wstring());
+    {
+        wchar_t skip_env[16]{};
+        CHECK(GetEnvironmentVariableW(L"PS3_SKIP_INTRO", skip_env, 16) && std::wstring(skip_env) == L"1");
+    }
     std::filesystem::remove(alias_path);
     CHECK(WritePrivateProfileStringW(L"Player", L"Version", L"999", path.c_str()));
     CHECK(!load(loaded, path.wstring(), &error));
@@ -245,10 +254,34 @@ int main() {
     CHECK(GetEnvironmentVariableW(L"PS3_ANISO", env, 128) && std::wstring(env) == L"4");
     CHECK(GetEnvironmentVariableW(L"PS3_FRAME_GEN", env, 128) && std::wstring(env) == L"fsr3");
     CHECK(GetEnvironmentVariableW(L"PS3_FPS_CAP", env, 128) && std::wstring(env) == L"30");
+    CHECK(bakugan::preyas_roulette_initial_idx(1u) == 0u);
+    CHECK(bakugan::preyas_roulette_initial_idx(2u) == 1u);
+    CHECK(bakugan::preyas_roulette_initial_idx(4u) == 2u);
+    CHECK(bakugan::preyas_roulette_initial_idx(0u) == 3u);
+    CHECK(bakugan::preyas_roulette_initial_idx(5u) == 4u);
+    CHECK(bakugan::preyas_roulette_initial_idx(3u) == 5u);
+    CHECK(bakugan::preyas_roulette_initial_idx(99u) == 0u);
+    CHECK(bakugan::preyas_roulette_step(0u, -1, 0) == 2u);
+    CHECK(bakugan::preyas_roulette_step(2u, 1, 0) == 0u);
+    CHECK(bakugan::preyas_roulette_step(0u, 0, 1) == 3u);
+    CHECK(bakugan::preyas_roulette_step(3u, 0, -1) == 0u);
+    CHECK(bakugan::preyas_roulette_step(5u, 1, 1) == 0u);
     c.frame_gen = L"invalid";
     apply_environment(c, path.wstring());
     CHECK(!GetEnvironmentVariableW(L"PS3_FRAME_GEN", env, 128));
     CHECK(GetEnvironmentVariableW(L"PS3_FPS_CAP", env, 128) && std::wstring(env) == L"30");
+    CHECK(bakugan::preyas_roulette_initial_idx(1u) == 0u);
+    CHECK(bakugan::preyas_roulette_initial_idx(2u) == 1u);
+    CHECK(bakugan::preyas_roulette_initial_idx(4u) == 2u);
+    CHECK(bakugan::preyas_roulette_initial_idx(0u) == 3u);
+    CHECK(bakugan::preyas_roulette_initial_idx(5u) == 4u);
+    CHECK(bakugan::preyas_roulette_initial_idx(3u) == 5u);
+    CHECK(bakugan::preyas_roulette_initial_idx(99u) == 0u);
+    CHECK(bakugan::preyas_roulette_step(0u, -1, 0) == 2u);
+    CHECK(bakugan::preyas_roulette_step(2u, 1, 0) == 0u);
+    CHECK(bakugan::preyas_roulette_step(0u, 0, 1) == 3u);
+    CHECK(bakugan::preyas_roulette_step(3u, 0, -1) == 0u);
+    CHECK(bakugan::preyas_roulette_step(5u, 1, 1) == 0u);
     c.frame_gen = L"fsr3";
     SetEnvironmentVariableW(L"PS3_DEBUG", L"1");
     SetEnvironmentVariableW(L"PAD_REPLAY", L"test.padrec");
@@ -2162,6 +2195,13 @@ int main() {
             bakugan::detail::write_be32(vm.data() + bakugan::kNagaModelRowVa + i * 4u, kNagaModels[i]);
         vm[bakugan::kNagaAudioPasVa] = 0x15u;
         vm[bakugan::kNagaAudioPasVa + 1u] = 0x73u;
+        static constexpr std::array<uint8_t, 46> kVanillaNagaCameraPen = {
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xE7, 0x00, 0x03, 0xFF, 0xE8,
+            0xFF, 0xE5, 0xFF, 0xEA, 0x00, 0x04, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+            0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00};
+        std::memcpy(vm.data() + bakugan::kNagaCameraPenRowVa, kVanillaNagaCameraPen.data(),
+                    kVanillaNagaCameraPen.size());
         static constexpr std::array<uint8_t, 20> kWariusDup = {
             0x00, 0x00, 0x00, 0x3C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x00, 0xFA, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11};
@@ -2760,6 +2800,41 @@ int main() {
                 CHECK(r_down.sensors[2] > 512);
             }
         }
+    }
+
+    {
+        // Dynamic catalog mod toggles and seen IDs round-trip.
+        Config mc = defaults();
+        CHECK(mc.white_naga && mc.extra_players && mc.seen_mod_ids.empty());
+        const auto tmp = std::filesystem::temp_directory_path() / ("bakugan-mods-cfg-" + std::to_string(GetCurrentProcessId()) + ".ini");
+        mc.white_naga = false;
+        mc.extra_players = false;
+        mc.seen_mod_ids = L"anime_cards,hd_bonus";
+        CHECK(save(mc, tmp.wstring()));
+        Config loaded;
+        CHECK(load(loaded, tmp.wstring(), nullptr, false));
+        CHECK(!loaded.white_naga && !loaded.extra_players && loaded.seen_mod_ids == L"anime_cards,hd_bonus");
+        // Run this fixture beside the unpacked release to exercise both offline packs.
+        const auto profile = tmp.parent_path() / tmp.stem();
+        const auto ini = (profile / "player.ini").wstring();
+        if (!pal_pack(profile.wstring(), true).empty() || !pal_pack(profile.wstring(), false).empty()) {
+            for (unsigned mask = 0; mask < 4; ++mask) {
+                loaded.white_naga = (mask & 1) != 0;
+                loaded.extra_players = (mask & 2) != 0;
+                apply_environment(loaded, ini, true);
+                wchar_t flag[2]{};
+                CHECK(GetEnvironmentVariableW(L"PS3_MOD_NAGA", flag, 2) == 1);
+                CHECK(flag[0] == (loaded.white_naga ? L'1' : L'0'));
+                CHECK((GetEnvironmentVariableW(L"PS3_MOD_NAGA_DIR", nullptr, 0) > 0) == loaded.white_naga);
+                CHECK((GetEnvironmentVariableW(L"PS3_EXTRA_PLAYERS", nullptr, 0) > 0) == loaded.extra_players);
+            }
+            apply_environment(loaded, ini, false);
+            CHECK(!GetEnvironmentVariableW(L"PS3_MOD_NAGA_DIR", nullptr, 0));
+            CHECK(!GetEnvironmentVariableW(L"PS3_EXTRA_PLAYERS", nullptr, 0));
+            std::puts("Bundled mods: four PAL combinations and NTSC-U exclusion checked");
+        }
+        std::error_code ec;
+        std::filesystem::remove(tmp, ec);
     }
 
     std::printf("Player config / input model: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);

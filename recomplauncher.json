@@ -20,7 +20,7 @@
     }
   ],
   "prepare": {
-    "program": ["Bakugan-Battle-Brawlers-Recomp-1.5.2.9-x86_64.AppImage", "BakuganSetup.exe"],
+    "program": ["Bakugan-Battle-Brawlers-Recomp-1.5.3-x86_64.AppImage", "BakuganSetup.exe"],
     "args": ["--prepare", "--game={input:game}", "--data={data}"],
     "label": "Game data and EBOOT.elf extraction",
     "done": [
@@ -32,12 +32,12 @@
     "options": [
       {
         "id": "hd_textures",
-        "label": "HD texture pack 2.0 (~300 MB, optional)",
+        "label": "HD texture pack 2.1 (~503 MB, optional)",
         "note": "4K upscaled 2D UI, fonts, character portraits and 2D backgrounds, generated from your own copy. Downloaded once; can be turned off in Settings.",
         "default": false,
         "args": [
-          "--hd-textures=https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/hd-textures-2.0/bakugan-hd-textures-2.0.zip",
-          "--hd-textures-sha256=bec6605ee970df262bc4ec34735c059ca0cb5e2c36f881f6185cda1e8247a5a7",
+          "--hd-textures=https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/hd-textures-2.1/bakugan-hd-textures-2.1.zip",
+          "--hd-textures-sha256=937e4791a5b0958ef953748a80ba5f8872a90b1dbfc29ba01d5347d64f32e7ed",
           "--hd-textures-dir={data}/mods/hd_textures"
         ]
       },
@@ -68,7 +68,7 @@
     ]
   },
   "start": {
-    "program": ["Bakugan-Battle-Brawlers-Recomp-1.5.2.9-x86_64.AppImage", "payload/BakuganLauncher.exe", "BakuganLauncher.exe"],
+    "program": ["Bakugan-Battle-Brawlers-Recomp-1.5.3-x86_64.AppImage", "payload/BakuganLauncher.exe", "BakuganLauncher.exe"],
     "args": ["--play", "--game", "{data}/game", "--data", "{data}"]
   },
   "config": [
@@ -94,6 +94,11 @@
         "Graphics/Grade": "off",
         "Graphics/HDTextures": "1",
         "Audio/DsMusic": "0",
+        "Mods/WhiteNaga": "1",
+        "Mods/ExtraPlayers": "1",
+        "Mods/CardStyle": "0",
+        "Player/SkipIntro": "0",
+        "Gameplay/ChallengeMode": "normal",
         "Keyboard/keymap_version": "3",
         "Input/PcControls": "0",
         "Input/ToggleSteerRolling": "0",
@@ -165,12 +170,46 @@
       "id": "ds_music",
       "label": "Nintendo DS soundtrack (mod)",
       "group": "Audio",
-      "help": "Optional Nintendo DS soundtrack replacement. Generate mods/ds_music from your own NDS ROM with tools/build_ds_music_mod.py; this switch toggles between DS music and the original PS3 soundtrack.",
+      "help": "Optional Nintendo DS soundtrack replacement. Install it from Set Up first; this switch toggles between DS music and the original PS3 soundtrack.",
       "choices": [
         { "label": "Original (PS3)", "set": { "Audio/DsMusic": "0" } },
         { "label": "Nintendo DS", "set": { "Audio/DsMusic": "1" } }
       ],
       "defaults": { "Audio/DsMusic": "0" }
+    },
+    {
+      "id": "white_naga",
+      "label": "White Naga (mod)",
+      "group": "Mods",
+      "help": "Optional playable White Naga (Darkus, species 66, PAL BLES00758 and NTSC-U BLUS30356). Included by default. Update it in the native launcher Mods tab.",
+      "choices": [
+        { "label": "Off", "set": { "Mods/WhiteNaga": "0" } },
+        { "label": "On", "set": { "Mods/WhiteNaga": "1" } }
+      ],
+      "defaults": { "Mods/WhiteNaga": "1" }
+    },
+    {
+      "id": "extra_players",
+      "label": "Alice & Hal-G (mod)",
+      "group": "Mods",
+      "help": "Optional playable Alice and Hal-G in Battle Arena (PAL BLES00758 and NTSC-U BLUS30356). Included by default. Update it in the native launcher Mods tab.",
+      "choices": [
+        { "label": "Off", "set": { "Mods/ExtraPlayers": "0" } },
+        { "label": "On", "set": { "Mods/ExtraPlayers": "1" } }
+      ],
+      "defaults": { "Mods/ExtraPlayers": "1" }
+    },
+    {
+      "id": "card_style",
+      "label": "Anime cards (mod)",
+      "group": "Mods",
+      "help": "Optional anime card designs. Anime replaces both card backs and the Gate Card front; HD Anime Back replaces only the back.",
+      "choices": [
+        { "label": "Original", "set": { "Mods/CardStyle": "0" } },
+        { "label": "Anime", "set": { "Mods/CardStyle": "1" } },
+        { "label": "HD Anime Back", "set": { "Mods/CardStyle": "2" } }
+      ],
+      "defaults": { "Mods/CardStyle": "0" }
     },
     {
       "id": "render_resolution",
@@ -257,6 +296,30 @@
         { "label": "Anime", "set": { "Graphics/Grade": "anime" } }
       ],
       "defaults": { "Graphics/Grade": "off" }
+    },
+    {
+      "id": "skip_intro",
+      "label": "Skip startup videos",
+      "group": "General",
+      "help": "Skips studio logos and the title opening movie on boot. Keeps the save-data warning audio and story cinematics.",
+      "choices": [
+        { "label": "Off", "set": { "Player/SkipIntro": "0" } },
+        { "label": "On", "set": { "Player/SkipIntro": "1" } }
+      ],
+      "defaults": { "Player/SkipIntro": "0" }
+    },
+    {
+      "id": "challenge_mode",
+      "label": "Challenge mode",
+      "group": "Gameplay",
+      "help": "Optional difficulty modes (Hard ⊂ Nuzlocke ⊂ Randomlock). State is stored separately beside your save without modifying the save file.",
+      "choices": [
+        { "label": "Normal", "set": { "Gameplay/ChallengeMode": "normal" } },
+        { "label": "Hard", "set": { "Gameplay/ChallengeMode": "hard" } },
+        { "label": "Nuzlocke", "set": { "Gameplay/ChallengeMode": "nuzlocke" } },
+        { "label": "Randomlock", "set": { "Gameplay/ChallengeMode": "randomlock" } }
+      ],
+      "defaults": { "Gameplay/ChallengeMode": "normal" }
     },
     {
       "id": "language",

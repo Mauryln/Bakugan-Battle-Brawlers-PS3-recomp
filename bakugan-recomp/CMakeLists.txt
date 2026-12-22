@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.23)
 project(BakuganRecomp
-    VERSION 1.5.2.9
+    VERSION 1.5.3
     LANGUAGES C CXX
     DESCRIPTION "Bakugan: Battle Brawlers (BLES00758) native port - ps3recomp"
 )
@@ -245,6 +245,7 @@ add_executable(${PROJECT_NAME}
     stubs.cpp
     savedata_overlay.cpp
     scene_state.cpp
+    challenge_mode.cpp
     ${PS3RECOMP_SCAFFOLD}
     ${HLE_NID_TABLE}
     ${RECOMP_SOURCES}
@@ -423,13 +424,22 @@ if(WIN32)
     add_library(InputProfileClient STATIC input_profile_client.cpp gamepad_devices.cpp player_config.cpp)
     target_include_directories(InputProfileClient PUBLIC "${BAKUGAN_SDL3_ROOT}/include")
     target_link_libraries(InputProfileClient PUBLIC "${BAKUGAN_SDL3_LIBRARY}" user32)
-    add_library(OnlineLobby STATIC online_lobby.cpp)
-    target_link_libraries(OnlineLobby PRIVATE bcrypt)
+    add_library(OnlineLobby STATIC online_lobby.cpp online_firebase.cpp)
+    target_link_libraries(OnlineLobby PRIVATE bcrypt winhttp ws2_32 shell32)
     add_executable(OnlineLobbyTest EXCLUDE_FROM_ALL ../tools/tests/online_lobby_test.cpp)
     target_link_libraries(OnlineLobbyTest PRIVATE OnlineLobby)
+    target_sources(${PROJECT_NAME} PRIVATE bakugan_ui_assets.cpp)
+    target_link_libraries(${PROJECT_NAME} PRIVATE gdiplus)
+    # Camera and portrait requests bypass the dispatch table. Redirect only the
+    # calling translation units, keeping the stock loaders in unit 000.
+    set_property(SOURCE "${RECOMP_DIR}/ppu_recomp_002.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS func_00034838=extra_portrait_load)
+    set_property(SOURCE "${RECOMP_DIR}/ppu_recomp_003.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS func_0004D508=extra_camera_load)
+    option(BAKUGAN_ENABLE_LAN_BUILD "Include experimental online multiplayer in game executable" OFF)
     set(BAKUGAN_LAN_SDK "${CMAKE_CURRENT_SOURCE_DIR}/../../bakugan-ipc-upstream/moonlight-qt/libs/windows"
         CACHE PATH "Moonlight Qt v25 x64 development dependencies for the private LAN lab")
-    if(EXISTS "${BAKUGAN_LAN_SDK}/include/x64/openssl/ssl.h")
+    if(BAKUGAN_ENABLE_LAN_BUILD AND EXISTS "${BAKUGAN_LAN_SDK}/include/x64/openssl/ssl.h")
         add_library(BakuganInput SHARED lan_input_adapter.cpp lan_audio.cpp)
         target_include_directories(BakuganInput PRIVATE "${PS3RECOMP_DIR}/include")
         target_link_libraries(BakuganInput PRIVATE InputProfileClient OnlineInputIPC mmdevapi ole32)
@@ -439,7 +449,7 @@ if(WIN32)
             "${BAKUGAN_LAN_SDK}/lib/x64/libssl.lib" "${BAKUGAN_LAN_SDK}/lib/x64/libcrypto.lib")
         add_executable(BakuganLan lan_join.cpp)
         target_link_libraries(BakuganLan PRIVATE InputProfileClient)
-        target_sources(${PROJECT_NAME} PRIVATE bakugan_ui_assets.cpp online_overlay.cpp)
+        target_sources(${PROJECT_NAME} PRIVATE online_overlay.cpp)
         set_property(SOURCE input_bridge.cpp savedata_overlay.cpp stubs.cpp bakugan_ui_assets.cpp online_overlay.cpp
             APPEND PROPERTY COMPILE_DEFINITIONS BAKUGAN_LAN_BUILD)
         target_compile_definitions(OnlineLobbyTest PRIVATE BAKUGAN_LAN_BUILD)
@@ -469,8 +479,12 @@ if(WIN32)
         target_link_libraries(${target} PRIVATE OnlineInputIPC)
     endforeach()
     add_dependencies(OnlineInputTest OnlinePadSim)
-    add_dependencies(${PROJECT_NAME} OnlinePadSim)
-    target_link_libraries(${PROJECT_NAME} PRIVATE OnlineInputIPC)
+    if(BAKUGAN_ENABLE_LAN_BUILD)
+        add_dependencies(${PROJECT_NAME} OnlinePadSim)
+        target_link_libraries(${PROJECT_NAME} PRIVATE OnlineInputIPC)
+    else()
+        set_property(SOURCE input_bridge.cpp APPEND PROPERTY COMPILE_DEFINITIONS BAKUGAN_NO_ONLINE_IPC)
+    endif()
     target_sources(${PROJECT_NAME} PRIVATE input_bridge.cpp input_context.cpp input_profile_client.cpp player_config.cpp gamepad_devices.cpp)
     # Keep SDL headers scoped: changing every lifted PPU compile command would
     # trigger a large rebuild even though the lifts do not use host input.
@@ -503,7 +517,9 @@ if(WIN32)
         "BAKUGAN_VERSION=\"${PROJECT_VERSION}\"")
     target_include_directories(BakuganLauncher PRIVATE "${BAKUGAN_SDL3_ROOT}/include")
     target_link_libraries(BakuganLauncher PRIVATE
-        user32 comdlg32 gdi32 gdiplus comctl32 shell32 winhttp "${BAKUGAN_SDL3_LIBRARY}")
+        user32 comdlg32 gdi32 gdiplus comctl32 shell32 ole32 winhttp bcrypt "${BAKUGAN_SDL3_LIBRARY}")
+    add_executable(ModCatalogTest EXCLUDE_FROM_ALL ../tools/tests/mod_catalog_test.cpp)
+    target_include_directories(ModCatalogTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_options(BakuganLauncher PRIVATE
         /RELEASE /OPT:REF /OPT:ICF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /MANIFEST:NO
         /VERSION:${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
@@ -526,6 +542,22 @@ if(WIN32)
                 "${CMAKE_CURRENT_SOURCE_DIR}/assets/launcher"
                 "$<TARGET_FILE_DIR:BakuganLauncher>/assets/launcher"
         VERBATIM)
+    # Only regenerate local artwork when the supplied source packs and disc are present.
+    set(card_sources "${CMAKE_CURRENT_SOURCE_DIR}/../360-data/Cards")
+    set(card_disc "${CMAKE_CURRENT_SOURCE_DIR}/../game/PS3_GAME/USRDIR")
+    if(EXISTS "${card_sources}/anime_cards" AND EXISTS "${card_sources}/hd_anime_card_back_design"
+       AND EXISTS "${card_disc}/D00.ARC" AND EXISTS "${card_disc}/D00.BIN")
+        set(card_tools "${CMAKE_CURRENT_SOURCE_DIR}/../tools")
+        file(GLOB card_pngs CONFIGURE_DEPENDS "${card_sources}/*/tex1_*.png")
+        add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/anime_cards.stamp"
+            COMMAND "${Python3_EXECUTABLE}" "${card_tools}/build_anime_cards.py"
+            COMMAND "${CMAKE_COMMAND}" -E touch "${CMAKE_CURRENT_BINARY_DIR}/anime_cards.stamp"
+            DEPENDS "${card_tools}/build_anime_cards.py" "${card_tools}/build_button_prompts.py"
+                    "${card_disc}/D00.ARC" "${card_disc}/D00.BIN" ${card_pngs}
+            VERBATIM)
+        add_custom_target(bakugan_card_assets DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/anime_cards.stamp")
+        add_dependencies(bakugan_launcher_assets bakugan_card_assets)
+    endif()
     add_dependencies(BakuganLauncher bakugan_launcher_assets)
     install(DIRECTORY assets/launcher DESTINATION bin/assets)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/button_prompts")
@@ -617,6 +649,21 @@ else()
     set_source_files_properties(${RECOMP_SOURCES} "${manual_probes}" PROPERTIES
         COMPILE_OPTIONS "-w;-ffp-contract=off")
 endif()
+
+foreach(_recomp_src IN LISTS RECOMP_SOURCES)
+    if(_recomp_src MATCHES "ppu_recomp_001\\.cpp$")
+        set_property(SOURCE "${_recomp_src}" APPEND PROPERTY
+            COMPILE_DEFINITIONS "func_0009575C=func_0009575C_orig" "func_000AFC88=func_000AFC88_orig")
+    elseif(_recomp_src MATCHES "ppu_recomp_008\\.cpp$")
+        if(BAKUGAN_REGION STREQUAL "EU")
+            set_property(SOURCE "${_recomp_src}" APPEND PROPERTY
+                COMPILE_DEFINITIONS "func_002BBAE8=func_002BBAE8_orig" "func_002BCF28=func_002BCF28_orig")
+        else()
+            set_property(SOURCE "${_recomp_src}" APPEND PROPERTY
+                COMPILE_DEFINITIONS "func_002BBA78=func_002BBA78_orig" "func_002BCEB8=func_002BCEB8_orig")
+        endif()
+    endif()
+endforeach()
 
 # ---------------------------------------------------------------------------
 # Install

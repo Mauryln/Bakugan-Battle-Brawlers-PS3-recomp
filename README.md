@@ -1,16 +1,30 @@
-# Bakugan: Battle Brawlers — PS3 Recompilation for Windows and Linux
+# Bakugan: Battle Brawlers — PS3 Recompilation for Windows, Linux & iOS
 
-A static recompilation of the PlayStation 3 game. It runs natively on **Windows x64** with Direct3D 12 and on **Linux** via the AppImage and Proton.
+<p align="center">
+  <img src="docs/images/mainscreen.png" alt="Main Screen" width="100%">
+</p>
+<p align="center">
+  <img src="docs/images/arena-ventus.png" alt="Ventus Arena" width="49%">
+  <img src="docs/images/arena-pyrus.png" alt="Pyrus Arena" width="49%">
+</p>
 
-Use your own PS3 disc dump. v1.5.2.9 supports **PAL (`BLES00758`)** and **NTSC-U (`BLUS30356`)** as an ISO or an extracted `PS3_GAME` folder.
+A static recompilation of the PlayStation 3 game. It runs natively on **Windows x64** with Direct3D 12, on **Linux** via the AppImage and Proton, and on **iOS** (iOS/iPadOS 17+) with ARM64 and Metal.
 
-[Download v1.5.2.9](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.2.9) · [RecompLauncher](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp) · [Versión en español](README.es.md)
+Use your own PS3 disc dump. v1.5.3 supports **PAL (`BLES00758`)** and **NTSC-U (`BLUS30356`)** as an ISO or an extracted `PS3_GAME` folder.
+
+[Download v1.5.3](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.3) · [iOS](README.md#ios-17-metal) · [RecompLauncher](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp) · [Versión en español](README.es.md)
+
+> [!TIP]
+> **Now on iOS!** Bakugan: Battle Brawlers runs natively on iOS and iPadOS 17+ with ARM64 and Metal. Download the [iOS v1.0.18 IPA](https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/releases/tag/v1.0.18) and build your own `romfs.img` with the [ROMFS Builder](https://mauryln.github.io/Bakugan-Battle-Brawlers-iOS-recomp/). See [iOS](#ios-17-metal).
+
+> [!NOTE]
+> **Linux build (v1.5.3):** The Linux AppImage for v1.5.3 is currently under review and will be released later.
 
 [![Verified developer on RecompStore](https://recompstore.com/assets/press/verified-dark.svg)](https://recompstore.com/dev/mauryln)
 
 [![Get it on RecompLauncher](https://recomplauncher.com/assets/press/launcher/badge-dark.svg)](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp)
 
-[What's New](docs/RELEASE_1.5.2.9.md) · [System Requirements](README.md#system-requirements) · [Installation Guide](README.md#how-to-install-and-play) · [Controls & Sixaxis](README.md#controls-and-sixaxis) · [Credits](README.md#credits-and-acknowledgments)
+[What's New](docs/RELEASE_1.5.3.md) · [VirusTotal (0 detections)](README.md#sha-256--virustotal-v153) · [System Requirements](README.md#system-requirements) · [Installation Guide](README.md#how-to-install-and-play) · [Controls & Sixaxis](README.md#controls-and-sixaxis) · [Credits](README.md#credits-and-acknowledgments)
 
 ---
 
@@ -22,11 +36,71 @@ The game is **fully playable from start to finish**: story mode, tutorials, batt
 
 ---
 
-## What's New and Fixes (v1.5.2.9)
+## iOS (17+, Metal)
 
-[v1.5.2.9 notes](docs/RELEASE_1.5.2.9.md) · [v1.5.2.7](docs/RELEASE_1.5.2.7.md) · [v1.5.2.5](docs/RELEASE_1.5.2.5.md) · [v1.5.2](docs/RELEASE_1.5.2.md) · [v1.5.1](docs/RELEASE_1.5.1.md) · [v1.5.1.1 hotfix](docs/RELEASE_1.5.1.1.md) · [v1.4.0](docs/RELEASE_1.4.0.md) · [v1.3.6](docs/RELEASE_1.3.6.md) · [v1.3.5](docs/RELEASE_1.3.5.md) · [v1.3.0](docs/RELEASE_1.3.0.md)
+The same PS3 recompilation now runs natively on **iOS** (ARM64 + Metal) through [Bakugan-Battle-Brawlers-iOS-recomp](https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp). The first iOS release is **v1.0.18 (27)** and supports the European **BLES00758** disc.
 
-### Environmental effects and particles in all six arenas
+> [!NOTE]
+> **For detailed attention, signing, ROMFS Builder instructions, troubleshooting and source code, go to the dedicated iOS repository: [Bakugan-Battle-Brawlers-iOS-recomp](https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp).**
+
+- **Download:** [`Bakugan-Battle-Brawlers-iOS-1.0.18.ipa`](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/download/v1.5.2.7/Bakugan-Battle-Brawlers-iOS-1.0.18.ipa) (also attached to the [iOS v1.0.18 release](https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/releases/tag/v1.0.18)).
+- **Requirements:** iOS or iPadOS 17 or later, your own legally dumped `BLES00758` disc, and a signing profile supporting the [required entitlements](https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/blob/main/ios/native/Bakugan.entitlements) (extended virtual addressing and increased memory). The IPA is unsigned and contains no game data.
+- **Build your `romfs.img`:** Open the [ROMFS Builder](https://mauryln.github.io/Bakugan-Battle-Brawlers-iOS-recomp/) in desktop Chrome or Edge, select your ISO or `PS3_GAME` folder, download `romfs.img` and copy it in Files into **On My iPhone / iPad → Bakugan Battle Brawlers**.
+- **Features:** 720p/1080p/1440p rendering, optional MetalFX upscaling, 16× anisotropic filtering, touch controls or a controller, gyroscope/right-stick Sixaxis, and save backups from the Files app.
+
+---
+
+## What's New and Fixes (v1.5.3)
+
+[v1.5.3 notes](docs/RELEASE_1.5.3.md) · [v1.5.2.9](docs/RELEASE_1.5.2.9.md) · [v1.5.2.7](docs/RELEASE_1.5.2.7.md) · [v1.5.2.5](docs/RELEASE_1.5.2.5.md) · [v1.5.2](docs/RELEASE_1.5.2.md) · [v1.5.1](docs/RELEASE_1.5.1.md) · [v1.5.1.1 hotfix](docs/RELEASE_1.5.1.1.md) · [v1.4.0](docs/RELEASE_1.4.0.md) · [v1.3.6](docs/RELEASE_1.3.6.md) · [v1.3.5](docs/RELEASE_1.3.5.md) · [v1.3.0](docs/RELEASE_1.3.0.md)
+
+> [!NOTE]
+> **Roadmap & Holiday Notice:** **v1.5.3 is the final release until next year** (critical bug fixes will still be addressed if needed). Going forward, development will focus on **finishing Online Multiplayer** and **bringing all of these improvements to the iOS version**.
+>
+> Because I won't be checking GitHub closely during the holidays, feel free to reach out faster on **[Discord (`@maurylm`)](https://discord.com/users/291732408657510400)** or **[X (Twitter) @Maurylmn](https://x.com/Maurylmn)**.
+
+### Full Mod Support & Modular Mods Manager
+
+`BakuganLauncher.exe` now includes a full **Mods manager** connected to the live [GitHub Mods catalog](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods). New mods can be added, discovered, installed, updated, toggled or removed directly from the launcher in one click — **without needing a new launcher update**. You can also drop custom replacement textures into `mods/custom_textures` (works even with HD Textures off).
+
+![BakuganLauncher v1.5.3 Mods manager](docs/images/v1.5.3/launcher-mods.png)
+
+| Playable White Naga | Hal-G in Battle Arena | Alice in Battle Arena |
+| --- | --- | --- |
+| ![Playable White Naga](docs/images/v1.5.3/white-naga.jpg) | ![Hal-G in Battle Arena](docs/images/v1.5.3/hal-g-arena.jpg) | ![Alice in Battle Arena](docs/images/v1.5.3/alice-arena.jpg) |
+
+### Mods Included & Available in v1.5.3
+
+- **Playable White Naga (PAL `BLES00758` & NTSC-U `BLUS30356`).** Included by default in the installer (`bundled_mods/`) and updatable from **Mods**. Adds White Naga (Darkus, species 66, shop slot 38, 500 BP, 470 G) with custom sphere, opening animation, portrait and 6-attribute roulette.
+- **Playable Alice & Hal-G (PAL `BLES00758` & NTSC-U `BLUS30356`).** Included by default in the installer (`bundled_mods/`) and updatable from **Mods**. Adds Alice and Hal-G as selectable Battle Arena characters with voices.
+- **Difficulty Modes (`Hard`, `Nuzlocke`, `Randomlock`).** Alternate challenge rules available from **Mods** and RecompStore, stored in a separate sidecar without touching your save file (switch back to **Normal** anytime). Also supports external `BakuganChallenge.dll` updates from the Mods catalog so community balance tweaks and fixes can ship independently.
+- **Anime Cards & Custom Textures.** Built-in **Anime Cards** selector (**Original**, **Anime** including Gate Card front, or **HD Anime Back**) plus generic `mods/custom_textures` support.
+- **HD Texture Pack 2.1 (~503 MB).** Updated 4K pack for 2D UI, fonts, portraits and backgrounds.
+- **Nintendo DS Soundtrack (~265 MB) & Save Editor 1.1 (~11 MB).** Install, update or remove directly from **Mods**.
+- **Online Multiplayer (Beta) — Coming Soon.** Visible in the Mods list as disabled until team testing is complete.
+
+### Quality of Life & Updater Improvements
+
+- **Preyas 6-Attribute Selector.** Replaces random Preyas Attribute Roulette rolls with a deterministic 2×3 picker across all six attributes, with every portrait slot preloaded.
+- **Full In-Place Game Updater.** `BakuganLauncher.exe` checks GitHub Releases, downloads the update, verifies its SHA-256 and installs it automatically in one click (disabled when running under RecompLauncher).
+- **Remember `EBOOT.elf` Path.** Pick your game dump once and the launcher remembers it (`Game/Path`).
+- **Custom Data Folder.** Move saves, `player.ini`, mods and shader cache out of `C:\` using **Data folder…** in the launcher.
+- **Skip Startup Videos.** Optional **Skip startup videos** (`SkipIntro`) toggle to boot straight to the title/save screen.
+
+### SHA-256 · VirusTotal (v1.5.3)
+
+All six Windows release files recorded **0 detections**. Each result links to its VirusTotal report.
+
+| File | Bytes | SHA-256 | VirusTotal |
+| --- | ---: | --- | ---: |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.3-win64.zip` | 114 674 583 | `f52b18f9f15b0d0caedb8b8dd50e3b7ea35ab5a510fd9d48b1c7f79ce568b396` | [0/67](https://www.virustotal.com/gui/file/f52b18f9f15b0d0caedb8b8dd50e3b7ea35ab5a510fd9d48b1c7f79ce568b396) |
+| `BakuganRecomp.exe` | 58 994 176 | `c424f7b26a40daf22270f37b07ae9fba3375f793f23a1d4c9af85ea3dd95c6b2` | [0/70](https://www.virustotal.com/gui/file/c424f7b26a40daf22270f37b07ae9fba3375f793f23a1d4c9af85ea3dd95c6b2) |
+| `BakuganRecomp-US.exe` | 58 992 640 | `4fab52df6b18bb1dee067c945da8a70686036bb53a9d8028eacfb4f712751684` | [0/70](https://www.virustotal.com/gui/file/4fab52df6b18bb1dee067c945da8a70686036bb53a9d8028eacfb4f712751684) |
+| `BakuganLauncher.exe` | 690 688 | `1b36dbe7022aa5d811a541a78ee2de9837bcbfaf5f7fcf5f9843b2d41987f661` | [0/65](https://www.virustotal.com/gui/file/1b36dbe7022aa5d811a541a78ee2de9837bcbfaf5f7fcf5f9843b2d41987f661) |
+| `BakuganSetup.exe` | 78 848 | `e7adcacc560bdecc53f9824f68ed5320da441b3fc658cac5123dca0c99d8b080` | [0/65](https://www.virustotal.com/gui/file/e7adcacc560bdecc53f9824f68ed5320da441b3fc658cac5123dca0c99d8b080) |
+| `Uninstall.exe` | 34 816 | `ab5ac1824290454700928826c9dbf9e98974936121b78efbcb656c0d279ebc75` | [0/70](https://www.virustotal.com/gui/file/ab5ac1824290454700928826c9dbf9e98974936121b78efbcb656c0d279ebc75) |
+
+### Environmental effects and particles in all six arenas (v1.5.2.9)
 
 Heat ripples across **Pyrus**, water splashes across the screen in **Aquos**, gusts sweep through **Ventus**, and dust rises in **Subterra**. In **Darkus**, a circular shadow slowly closes in around the action. In **Haos**, golden sparks light up the arena, and the original radial blur returns when a Bakugan roars. The aiming reticle stays sharp.
 
@@ -268,7 +342,7 @@ You must provide your own legally dumped disc image as an **ISO file (`.iso`)** 
 ## How to Install and Play
 
 ### Fresh Installation
-1. Download the complete release archive **`Bakugan-Battle-Brawlers-Recomp-1.5.2.9-win64.zip`** from the [GitHub release](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.2.9).
+1. Download the complete release archive **`Bakugan-Battle-Brawlers-Recomp-1.5.3-win64.zip`** from the [GitHub release](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.3).
 2. Extract the entire ZIP archive into a folder of your choice (keep `payload` beside `BakuganSetup.exe`).
 3. Run **`BakuganSetup.exe`** from the extracted directory.
 4. Select your **PAL Disc ISO (`BLES00758`)** or **NTSC-U Disc ISO (`BLUS30356`)**, or the extracted **`PS3_GAME`** folder (using **ISO...** or **Folder...**).
@@ -284,8 +358,8 @@ You must provide your own legally dumped disc image as an **ISO file (`.iso`)** 
 - **System requirements**: `umu-launcher` (`umu-run`), `zenity`, `7zip` (`7z`), and a Vulkan 1.3-capable GPU (for `vkd3d-proton` / Direct3D 12).
 - **Install and run**:
   ```bash
-  chmod +x Bakugan-Battle-Brawlers-Recomp-1.5.2.9-x86_64.AppImage
-  ./Bakugan-Battle-Brawlers-Recomp-1.5.2.9-x86_64.AppImage
+  chmod +x Bakugan-Battle-Brawlers-Recomp-1.5.3-x86_64.AppImage
+  ./Bakugan-Battle-Brawlers-Recomp-1.5.3-x86_64.AppImage
   ```
 - Set Up decrypts `EBOOT.BIN` with the same key material as the Windows installer; a pre-decrypted dump is not required.
 - On first launch, it asks for your `.iso` or extracted `PS3_GAME` folder (`BLES00758` PAL or `BLUS30356` NTSC-U), lets you pick a Proton version (`GE-Proton` via `umu-run` by default, `UMU-Proton`, or any local Steam/custom Proton saved in `~/.local/share/BakuganRecomp/linux_proton.conf`), stores game data, prefix, and saves in `~/.local/share/BakuganRecomp/`, and creates Desktop and application menu shortcuts (automatically skipped when managed by Gear Lever or AppImageLauncher). Optional flags: `--play` (launch directly), `--proton` / **"Select Proton Version"** action (change Proton version; `PROTONPATH=...` overrides it), `--setup` (re-run installer) and `--check` (show paths and install state). Run it with `--help` for the full list.

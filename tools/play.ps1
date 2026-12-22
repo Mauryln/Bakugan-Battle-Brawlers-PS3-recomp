@@ -4,6 +4,14 @@ param(
 )
 # Keep separate logs for startup and runtime diagnostics.
 $exe = Join-Path $Root 'bakugan-recomp\build\BakuganRecomp.exe'
+if ($env:PS3_EXTRA_PLAYERS) {
+    # A running Windows game can lock the normal link target during mod development.
+    $extra = Join-Path $Root 'bakugan-recomp\build\BakuganExtraPlayers.exe'
+    if ((Test-Path -LiteralPath $extra) -and
+        [IO.File]::GetLastWriteTimeUtc($extra) -gt [IO.File]::GetLastWriteTimeUtc($exe)) {
+        $exe = $extra
+    }
+}
 $manual = $env:BAKUGAN_MANUAL_TRACE -eq '1'
 $title = 'BLES00758'
 if ($manual -and $env:BAKUGAN_MANUAL_REGION -eq 'US') {

@@ -68,5 +68,6 @@ public:
     bool transition(GuestState next);
 };
 bool private_address(Address a);
+bool routable_address(Address a);
 bool valid_label(std::string_view s);
 } // namespace lobby

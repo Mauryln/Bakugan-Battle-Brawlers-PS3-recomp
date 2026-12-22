@@ -219,10 +219,10 @@ index 38c0297..12e40c7 100644
                      m_State = StateFailure;
                      QString msg = QObject::tr("Computer %1 has not been paired. "
 diff --git a/app/main.cpp b/app/main.cpp
-index a88f904..ff7d0c4 100644
+index a88f904..ce2b762 100644
 --- a/app/main.cpp
 +++ b/app/main.cpp
-@@ -21,6 +21,9 @@
+@@ -21,8 +21,12 @@
  #include <QDateTime>
  #include <QDir>
  #include <QSettings>
@@ -231,8 +231,11 @@ index a88f904..ff7d0c4 100644
 +#include "backend/nvapp.h"
  #include <QSurfaceFormat>
  #include <QUrl>
++#include <QWindow>
  
-@@ -455,6 +458,7 @@ void configureSignalHandlers()
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -455,6 +459,7 @@ void configureSignalHandlers()
  
  int main(int argc, char *argv[])
  {
@@ -240,7 +243,7 @@ index a88f904..ff7d0c4 100644
      SDL_SetMainReady();
  
      // Set the app version for the QCommandLineParser's showVersion() command
-@@ -480,6 +484,21 @@ int main(int argc, char *argv[])
+@@ -480,6 +485,21 @@ int main(int argc, char *argv[])
          Path::initialize(false);
      }
  
@@ -262,7 +265,7 @@ index a88f904..ff7d0c4 100644
      // Override the default QML cache directory with the one we chose
      if (qEnvironmentVariableIsEmpty("QML_DISK_CACHE_PATH")) {
          qputenv("QML_DISK_CACHE_PATH", Path::getQmlCacheDir().toUtf8());
-@@ -799,6 +818,11 @@ int main(int argc, char *argv[])
+@@ -799,6 +819,11 @@ int main(int argc, char *argv[])
      }
  
      QGuiApplication app(argc, argv);
@@ -274,6 +277,20 @@ index a88f904..ff7d0c4 100644
  
  #ifdef Q_OS_DARWIN
      // macOS defaults "Keyboard navigation" to text fields and lists only, which
+@@ -1081,6 +1106,13 @@ int main(int argc, char *argv[])
+         engine.load(QUrl(QStringLiteral("qrc:/gui/main.qml")));
+         if (engine.rootObjects().isEmpty())
+             return -1;
++        if (!qEnvironmentVariableIsEmpty("BK_EMBED_HWND")) {
++            if (auto *win = qobject_cast<QWindow *>(engine.rootObjects().first())) {
++                win->setFlags(Qt::Tool | Qt::FramelessWindowHint);
++                win->setOpacity(0.0);
++                win->setGeometry(-32000, -32000, 1, 1);
++            }
++        }
+     }
+ 
+     int err = app.exec();
 diff --git a/app/streaming/audio/audio.cpp b/app/streaming/audio/audio.cpp
 index bb9af23..3b1e3f3 100644
 --- a/app/streaming/audio/audio.cpp
@@ -433,13 +450,15 @@ index a659d2e..99a3e93 100644
  #ifdef STEAM_LINK
      // Hide SDL's cursor on Steam Link after quitting the stream.
 diff --git a/app/streaming/session.cpp b/app/streaming/session.cpp
-index 33d6163..4f79891 100644
+index 33d6163..2677bb0 100644
 --- a/app/streaming/session.cpp
 +++ b/app/streaming/session.cpp
-@@ -4,6 +4,17 @@
+@@ -4,6 +4,61 @@
  #include "backend/richpresencemanager.h"
  
  #include <Limelight.h>
++#include <SDL_syswm.h>
++#include <QFile>
 +#include <thread>
 +#include <windows.h>
 +
@@ -450,11 +469,53 @@ index 33d6163..4f79891 100644
 +HANDLE bkStop = nullptr;
 +std::thread bkWorker;
 +RumbleFn bkRumble = nullptr;
++
++// Fit the embedded child viewport to the active 16:9 letterbox inside parent client coordinates.
++void bkSyncEmbedded(HWND parent, HWND child, RECT &last) {
++    RECT rc{};
++    if (!parent || !child || !GetClientRect(parent, &rc)) return;
++    int cw = rc.right - rc.left;
++    int ch = rc.bottom - rc.top;
++    if (cw <= 0 || ch <= 0) return;
++    int w = cw;
++    int h = (w * 9) / 16;
++    if (h > ch) {
++        h = ch;
++        w = (h * 16) / 9;
++    }
++    int x = (cw - w) / 2;
++    int y = (ch - h) / 2;
++
++    // Compare against the child's actual current rect in parent client coords so moves,
++    // DPI shifts, or SDL style resets always re-snap cleanly with zero top band or clipping.
++    RECT crc{};
++    bool pos_matches = false;
++    if (GetWindowRect(child, &crc)) {
++        MapWindowPoints(HWND_DESKTOP, parent, reinterpret_cast<LPPOINT>(&crc), 2);
++        pos_matches = (crc.left == x && crc.top == y &&
++                       (crc.right - crc.left) == w && (crc.bottom - crc.top) == h);
++    }
++    LONG_PTR style = GetWindowLongPtrW(child, GWL_STYLE);
++    const bool style_clean = (style & (WS_CAPTION | WS_THICKFRAME | WS_POPUP | WS_BORDER | WS_DLGFRAME)) == 0 &&
++                             (style & WS_CHILD) != 0;
++    if (pos_matches && style_clean && rc.right == last.right && rc.bottom == last.bottom) {
++        return;
++    }
++    last = rc;
++    if (!style_clean) {
++        style &= ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX |
++                   WS_SYSMENU | WS_POPUP | WS_BORDER | WS_DLGFRAME);
++        style |= WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS;
++        SetWindowLongPtrW(child, GWL_STYLE, style);
++    }
++    SetWindowPos(child, nullptr, x, y, w, h,
++                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
++}
 +}
  #include "SDL_compat.h"
  #include "utils.h"
  
-@@ -83,7 +94,7 @@ void Session::clStageFailed(int stage, int errorCode)
+@@ -83,7 +138,7 @@ void Session::clStageFailed(int stage, int errorCode)
  {
      // Perform the port test now, while we're on the async connection thread and not blocking the UI.
      unsigned int portFlags = LiGetPortFlagsFromStage(stage);
@@ -463,7 +524,7 @@ index 33d6163..4f79891 100644
  
      char failingPorts[128];
      LiStringifyPortFlags(portFlags, ", ", failingPorts, sizeof(failingPorts));
-@@ -93,7 +104,7 @@ void Session::clStageFailed(int stage, int errorCode)
+@@ -93,7 +148,7 @@ void Session::clStageFailed(int stage, int errorCode)
  void Session::clConnectionTerminated(int errorCode)
  {
      unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(errorCode);
@@ -472,7 +533,7 @@ index 33d6163..4f79891 100644
  
      // Display the termination dialog if this was not intended
      switch (errorCode) {
-@@ -151,15 +162,7 @@ void Session::clConnectionTerminated(int errorCode)
+@@ -151,15 +206,7 @@ void Session::clConnectionTerminated(int errorCode)
  
  void Session::clRumble(unsigned short controllerNumber, unsigned short lowFreqMotor, unsigned short highFreqMotor)
  {
@@ -489,7 +550,7 @@ index 33d6163..4f79891 100644
  }
  
  void Session::clConnectionStatusUpdate(int connectionStatus)
-@@ -674,18 +677,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
+@@ -674,18 +721,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
      m_StreamConfig.fps = m_Preferences->fps;
      m_StreamConfig.bitrate = m_Preferences->bitrateKbps;
  
@@ -509,7 +570,7 @@ index 33d6163..4f79891 100644
  
      SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                  "Video bitrate: %d kbps",
-@@ -1281,6 +1273,11 @@ private:
+@@ -1281,6 +1317,11 @@ private:
          SDL_assert(m_Session->m_VideoDecoder == nullptr);
  
          // Finish cleanup of the connection state
@@ -521,7 +582,7 @@ index 33d6163..4f79891 100644
          LiStopConnection();
  
          // Perform a best-effort app quit
-@@ -1647,7 +1644,7 @@ bool Session::startConnectionAsync()
+@@ -1647,7 +1688,7 @@ bool Session::startConnectionAsync()
                        m_App.id, &m_StreamConfig,
                        enableGameOptimizations,
                        m_Preferences->playAudioOnHost,
@@ -530,7 +591,7 @@ index 33d6163..4f79891 100644
                        !m_Preferences->multiController,
                        rtspSessionUrl);
      } catch (const GfeHttpResponseException& e) {
-@@ -1734,6 +1731,11 @@ bool Session::startConnectionAsync()
+@@ -1734,6 +1775,11 @@ bool Session::startConnectionAsync()
                                                                           false);
      }
  
@@ -542,7 +603,7 @@ index 33d6163..4f79891 100644
      int err = LiStartConnection(&hostInfo, &m_StreamConfig, &k_ConnCallbacks,
                                  &m_VideoCallbacks, &m_AudioCallbacks,
                                  NULL, 0, NULL, 0);
-@@ -1743,6 +1745,10 @@ bool Session::startConnectionAsync()
+@@ -1743,6 +1789,10 @@ bool Session::startConnectionAsync()
          return false;
      }
  
@@ -553,3 +614,56 @@ index 33d6163..4f79891 100644
      emit connectionStarted();
      return true;
  }
+@@ -1910,6 +1960,30 @@ void Session::exec()
+ 
+     m_InputHandler->setWindow(m_Window);
+ 
++    HWND bkEmbedParent = reinterpret_cast<HWND>(qEnvironmentVariable("BK_EMBED_HWND").toULongLong());
++    HWND bkEmbedChild = nullptr;
++    RECT bkLastRect{-1, -1, -1, -1};
++    if (bkEmbedParent && IsWindow(bkEmbedParent)) {
++        SDL_SysWMinfo wmInfo;
++        SDL_VERSION(&wmInfo.version);
++        if (SDL_GetWindowWMInfo(m_Window, &wmInfo)) {
++            bkEmbedChild = wmInfo.info.win.window;
++            SDL_SetWindowBordered(m_Window, SDL_FALSE);
++            SDL_SetWindowResizable(m_Window, SDL_FALSE);
++            LONG_PTR style = GetWindowLongPtrW(bkEmbedChild, GWL_STYLE);
++            style &= ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX |
++                       WS_SYSMENU | WS_POPUP | WS_BORDER | WS_DLGFRAME);
++            style |= WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS;
++            SetWindowLongPtrW(bkEmbedChild, GWL_STYLE, style);
++            LONG_PTR ex = GetWindowLongPtrW(bkEmbedChild, GWL_EXSTYLE);
++            ex &= ~(WS_EX_APPWINDOW | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_DLGMODALFRAME);
++            ex |= WS_EX_NOACTIVATE;
++            SetWindowLongPtrW(bkEmbedChild, GWL_EXSTYLE, ex);
++            SetParent(bkEmbedChild, bkEmbedParent);
++            bkSyncEmbedded(bkEmbedParent, bkEmbedChild, bkLastRect);
++        }
++    }
++
+     QSvgRenderer svgIconRenderer(QString(":/res/moonlight.svg"));
+     QImage svgImage(ICON_SIZE, ICON_SIZE, QImage::Format_RGBA8888);
+     svgImage.fill(0);
+@@ -1996,6 +2070,12 @@ void Session::exec()
+     // because we want to suspend all Qt processing until the stream is over.
+     SDL_Event event;
+     for (;;) {
++        if (bkEmbedChild) {
++            if (!IsWindow(bkEmbedParent) || QFile::exists("stop")) {
++                goto DispatchDeferredCleanup;
++            }
++            bkSyncEmbedded(bkEmbedParent, bkEmbedChild, bkLastRect);
++        }
+ #if SDL_VERSION_ATLEAST(2, 0, 18) && !defined(STEAM_LINK)
+         // SDL 2.0.18 has a proper wait event implementation that uses platform
+         // support to block on events rather than polling on Windows, macOS, X11,
+@@ -2006,7 +2086,7 @@ void Session::exec()
+         // NB: This behavior was introduced in SDL 2.0.16, but had a few critical
+         // issues that could cause indefinite timeouts, delayed joystick detection,
+         // and other problems.
+-        if (!SDL_WaitEventTimeout(&event, 1000)) {
++        if (!SDL_WaitEventTimeout(&event, bkEmbedChild ? 33 : 1000)) {
+             presence.runCallbacks();
+             continue;
+         }

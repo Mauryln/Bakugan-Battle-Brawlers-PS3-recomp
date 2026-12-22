@@ -23,6 +23,8 @@ struct ImageRgba {
 struct RawAtlasSet {
     ImageRgba menu_bar_blue;
     ImageRgba menu_bar_gray;
+    ImageRgba timer_ring_blue;
+    ImageRgba timer_ring_silver;
     ImageRgba player_badges[4]; // J1 blue, J2 red, J3 green, J4 yellow
     bool loaded = false;
 };
@@ -40,6 +42,8 @@ RawAtlasSet load_disc_ui_atlases(const char *vfs_root, const char *lang_hint = n
 struct GdiAtlasSet {
     std::unique_ptr<Gdiplus::Bitmap> menu_bar_blue;
     std::unique_ptr<Gdiplus::Bitmap> menu_bar_gray;
+    std::unique_ptr<Gdiplus::Bitmap> timer_ring_blue;
+    std::unique_ptr<Gdiplus::Bitmap> timer_ring_silver;
     std::unique_ptr<Gdiplus::Bitmap> player_badges[4];
     bool loaded = false;
 };
@@ -54,6 +58,9 @@ const wchar_t *main_16_multiplayer_label_for_hash(uint64_t content_hash);
 // main_16.gtf to RGBA8 and replaces only the Row 3 ("MY ROOM" / "MI SALA")
 // unselected + selected label slots with localized "MULTIPLAYER".
 const uint8_t *patch_main_16_gtf_override(uint64_t content_hash, uint32_t w, uint32_t h,
+                                          uint32_t base_format, const uint8_t *src,
+                                          uint32_t row_bytes, uint32_t rows);
+const uint8_t *patch_extra_hud(uint64_t content_hash, uint32_t w, uint32_t h,
                                           uint32_t base_format, const uint8_t *src,
                                           uint32_t row_bytes, uint32_t rows);
 

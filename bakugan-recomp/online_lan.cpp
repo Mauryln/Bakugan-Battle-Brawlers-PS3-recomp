@@ -1,4 +1,7 @@
 #include "lan_tls.h"
+#include "online_firebase.h"
+#include "online_mod.h"
+#include <mutex>
 
 namespace lobby {
 bool desktop_mode() {
@@ -10,6 +13,106 @@ std::atomic<DWORD> moon_pid{};
 std::atomic<HWND> shared_game{};
 using namespace detail;
 
+struct UiBridge {
+    std::mutex mtx;
+    UiSnapshot snap;
+    uint64_t decision_id = 0;
+    int decision = 0; // 0=none, 1=approve, -1=reject
+    bool kick_j2 = false;
+
+    void reset() {
+        std::lock_guard<std::mutex> lk(mtx);
+        snap = {};
+        decision_id = 0;
+        decision = 0;
+        kick_j2 = false;
+    }
+    void update(auto &&fn) {
+        std::lock_guard<std::mutex> lk(mtx);
+        fn(snap);
+    }
+    int take_decision(uint64_t id) {
+        std::lock_guard<std::mutex> lk(mtx);
+        if (decision != 0 && decision_id == id) {
+            int d = decision;
+            decision = 0;
+            decision_id = 0;
+            return d;
+        }
+        return 0;
+    }
+    bool take_kick() {
+        std::lock_guard<std::mutex> lk(mtx);
+        if (!kick_j2) return false;
+        kick_j2 = false;
+        return true;
+    }
+} g_ui;
+
+std::string short_room_code(const Digest &pin) {
+    static constexpr char kAlpha[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    std::string out(6, 'A');
+    for (size_t i = 0; i < 6; ++i) out[i] = kAlpha[pin[i] % (sizeof(kAlpha) - 1)];
+    return out;
+}
+
+Address pick_host_address(const std::string &requested) {
+    if (!requested.empty()) {
+        Address ip{};
+        if (inet_pton(AF_INET, requested.c_str(), ip.data()) == 1) return ip;
+    }
+    if (desktop_mode()) return LOOPBACK;
+    // Winsock must be initialized before socket/gethostname/getaddrinfo on the caller thread.
+    WSADATA wsa{};
+    const bool wsa_ok = (WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+    struct WsaCleanup {
+        bool ok;
+        ~WsaCleanup() { if (ok) WSACleanup(); }
+    } guard{wsa_ok};
+    if (wsa_ok) {
+        // Prefer the OS default-route LAN interface over virtual/disconnected adapters.
+        SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (s != INVALID_SOCKET) {
+            sockaddr_in dst{};
+            dst.sin_family = AF_INET;
+            dst.sin_port = htons(53);
+            inet_pton(AF_INET, "8.8.8.8", &dst.sin_addr);
+            if (connect(s, reinterpret_cast<sockaddr *>(&dst), sizeof dst) == 0) {
+                sockaddr_in local{};
+                int len = sizeof local;
+                if (getsockname(s, reinterpret_cast<sockaddr *>(&local), &len) == 0) {
+                    Address cand{};
+                    memcpy(cand.data(), &local.sin_addr, 4);
+                    if (private_address(cand)) {
+                        closesocket(s);
+                        return cand;
+                    }
+                }
+            }
+            closesocket(s);
+        }
+        char host_name[256]{};
+        if (gethostname(host_name, sizeof(host_name)) == 0) {
+            addrinfo hints{};
+            hints.ai_family = AF_INET;
+            addrinfo *res = nullptr;
+            if (getaddrinfo(host_name, nullptr, &hints, &res) == 0) {
+                for (addrinfo *p = res; p; p = p->ai_next) {
+                    auto *sa = reinterpret_cast<sockaddr_in *>(p->ai_addr);
+                    Address cand{};
+                    memcpy(cand.data(), &sa->sin_addr, 4);
+                    if (private_address(cand)) {
+                        freeaddrinfo(res);
+                        return cand;
+                    }
+                }
+                freeaddrinfo(res);
+            }
+        }
+    }
+    return LOOPBACK;
+}
+
 fs::path binary_dir() {
     wchar_t path[32768];
     const auto n = GetModuleFileNameW(nullptr, path, 32768);
@@ -18,7 +121,21 @@ fs::path binary_dir() {
 }
 fs::path upstream() {
     if (auto p = _wgetenv(L"BAKUGAN_FORK_ROOT"); p && *p) return fs::absolute(p);
+    std::error_code ec;
+    const auto mod = bakugan::online_mod::inspect_mod();
+    if (mod.api_compatible && !mod.runtime_dir.empty() && fs::is_directory(mod.runtime_dir, ec)) {
+        return fs::path(mod.runtime_dir);
+    }
+    const fs::path portable = binary_dir() / "lan-runtime";
+    if (fs::is_directory(portable, ec)) return portable;
     return binary_dir().parent_path().parent_path().parent_path() / "bakugan-ipc-upstream";
+}
+
+fs::path input_dll_path() {
+    std::error_code ec;
+    const fs::path mod_dll = upstream() / "BakuganInput.dll";
+    if (fs::is_regular_file(mod_dll, ec)) return mod_dll;
+    return binary_dir() / "BakuganInput.dll";
 }
 fs::path executable(bool host) {
     return upstream() / (host ? L"Sunshine/cmake-build-bakugan/sunshine.exe"
@@ -105,12 +222,13 @@ struct Child {
         trace.finish(supervised, process.h);
     }
     void launch(const Cache &cache, Address ip, HWND window = nullptr,
-                online::Server *server = nullptr, Lease lease = {}, LaunchMode mode = LaunchMode::Session) {
+                online::Server *server = nullptr, Lease lease = {}, LaunchMode mode = LaunchMode::Session,
+                HWND embed_hwnd = nullptr) {
         bool host = server != nullptr;
         if (mode == LaunchMode::Session && ip == LOOPBACK) trace.open(cache, host);
         const auto exe = executable(host);
-        const auto dll = binary_dir() / "BakuganInput.dll";
-        require(fs::is_regular_file(exe) && fs::is_regular_file(dll), "Falta el fork privado o BakuganInput.dll");
+        const auto dll = input_dll_path();
+        require(fs::is_regular_file(exe) && fs::is_regular_file(dll), "Falta el mod online o BakuganInput.dll");
         job.h = CreateJobObjectW(nullptr, nullptr);
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -126,7 +244,8 @@ struct Child {
         require(stop.h && log.h != INVALID_HANDLE_VALUE, "Eventos privados");
         STARTUPINFOEXW startup{};
         startup.StartupInfo.cb = sizeof(startup);
-        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+        startup.StartupInfo.wShowWindow = SW_HIDE;
         startup.StartupInfo.hStdInput = reader.h;
         startup.StartupInfo.hStdOutput = startup.StartupInfo.hStdError = log.h;
         SIZE_T bytes = 0;
@@ -172,6 +291,9 @@ struct Child {
                 env.emplace_back(std::wstring(L"BAKUGAN_GUEST_DATA=") + guest);
             }
         }
+        if (!host && embed_hwnd && mode == LaunchMode::Session) {
+            env.emplace_back(L"BK_EMBED_HWND=" + std::to_wstring(uintptr_t(embed_hwnd)));
+        }
         auto ip_text = format(ip);
         env.emplace_back(path + std::wstring(_wgetenv(L"SystemRoot")) + L"\\System32");
         env.emplace_back(L"BK_DLL=" + dll.wstring());
@@ -190,13 +312,25 @@ struct Child {
             std::to_wstring(STREAM) + L" Bakugan --audio-on-host";
         if (mode == LaunchMode::ListApps)
             args = L"\"" + exe.wstring() + L"\" list 127.0.0.1:" + std::to_wstring(STREAM) + L" --verbose";
-        if (!host && ip == LOOPBACK && mode == LaunchMode::Session)
-            args += L" --display-mode windowed --720 --no-mute-on-focus-loss";
+        if (!host && (ip == LOOPBACK || embed_hwnd) && mode == LaunchMode::Session)
+            args += L" --display-mode windowed --720 --no-mute-on-focus-loss --video-decoder auto --vsync";
         PROCESS_INFORMATION pi{};
         require(CreateProcessW(exe.c_str(), args.data(), nullptr, nullptr, TRUE,
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT, block.data(),
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, block.data(),
             cache.root.c_str(), &startup.StartupInfo, &pi), "No arranco el fork privado");
         process.h = pi.hProcess;
+        static HANDLE s_child_job = []() -> HANDLE {
+            HANDLE j = CreateJobObjectW(nullptr, nullptr);
+            if (!j) return nullptr;
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if (!SetInformationJobObject(j, JobObjectExtendedLimitInformation, &info, sizeof info)) {
+                CloseHandle(j);
+                return nullptr;
+            }
+            return j;
+        }();
+        if (s_child_job) AssignProcessToJobObject(s_child_job, pi.hProcess);
         trace.event("process created");
         Handle thread(pi.hThread);
         if (host) {
@@ -221,6 +355,7 @@ void configure_sunshine(const Cache &cache, Identity &identity, Channel &channel
         "\",\"cert\":\"" + cert + "\"}]}}");
     cache.write("sunshine.conf",
         "system_tray = disabled\nupnp = disabled\norigin_web_ui_allowed = pc\n"
+        "notify_pre_releases = disabled\nmin_log_level = error\n"
         "lan_encryption_mode = 2\nwan_encryption_mode = 2\n"
         "keyboard = disabled\nmouse = disabled\ncontroller = disabled\n"
         "pkey = host.key\ncert = host.crt\nfile_state = state.json\nfile_apps = apps.json\n"
@@ -249,9 +384,13 @@ bool available(Address ip, uint16_t port, bool udp = false) {
     auto dest = address(ip, port);
     return bind(check.s, reinterpret_cast<sockaddr *>(&dest), sizeof(dest)) == 0;
 }
-bool host_stream(Console &console, Host &room, Channel &channel, Address ip, Lease lease,
+bool host_stream(Console *console, Host &room, Channel &channel, Address ip, Lease lease,
                  Digest &resume_key,
                  online::Server &server, const fs::path &data, Identity &identity, std::stop_token stop) {
+    auto log_msg = [&](const std::string &msg) {
+        if (console) console->print(msg);
+        g_ui.update([&](UiSnapshot &s) { s.status = msg; });
+    };
     Cache cache(data);
     configure_sunshine(cache, identity, channel, ip);
     HWND game = game_window();
@@ -273,7 +412,7 @@ bool host_stream(Console &console, Host &room, Channel &channel, Address ip, Lea
     // Also revoke a partially issued pipe ticket if launching the child throws.
     child.launch(cache, ip, game, &server, lease);
     fprintf(stderr, "[LAN] Sunshine started, waiting for encoder and HTTPS\n");
-    console.print("J2 aprobado. Iniciando Sunshine privado...");
+    log_msg("J2 aprobado. Iniciando Sunshine privado...");
     bool ready = false, active = false;
     const auto deadline = GetTickCount64() + 55000;
     while (!stop.stop_requested() && child.alive() && game_window() == game) {
@@ -314,26 +453,34 @@ bool host_stream(Console &console, Host &room, Channel &channel, Address ip, Lea
             require(RAND_bytes(resume_key.data(), int(resume_key.size())) == 1, "Credencial temporal");
             channel.status('J');
             channel.send(resume_key.data(), int(resume_key.size()));
-            console.print("J2 activo. S seleccion, P partida, R revancha, X expulsar y cerrar.");
-            if (ip == LOOPBACK) console.print("T prueba la reconexion de J2.");
+            g_ui.update([&](UiSnapshot &s) {
+                s.seats[1].occupied = true;
+                s.seats[1].active = true;
+                s.status = "J2 conectado";
+            });
+            if (console) {
+                console->print("J2 activo. S seleccion, P partida, R revancha, X expulsar y cerrar.");
+                if (ip == LOOPBACK) console->print("T prueba la reconexion de J2.");
+            }
         }
         if (local_client.h && WaitForSingleObject(local_client.h, 0) != WAIT_TIMEOUT) {
             DWORD code{};
             GetExitCodeProcess(local_client.h, &code);
             fprintf(stderr, "[LAN] Moonlight exit=0x%08lX active=%d\n", code, int(active));
             child.trace.event("Moonlight exited");
-            console.print("Moonlight termino (" + std::to_string(code) + "). Consulta la consola J2.");
+            log_msg("Moonlight termino (" + std::to_string(code) + ").");
             break;
         }
         if (active && !server.connected()) {
             child.trace.event("input disconnected");
             break;
         }
-        const char key = console.key();
-        if (key == 'X') {
+        const char key = console ? console->key() : 0;
+        if (key == 'X' || g_ui.take_kick()) {
             child.trace.event("host requested close");
             room.kick(lease);
             authorized = false;
+            g_ui.update([](UiSnapshot &s) { s.seats[1] = {}; s.status = "J2 expulsado"; });
             channel.status('X');
             return false;
         }
@@ -345,21 +492,23 @@ bool host_stream(Console &console, Host &room, Channel &channel, Address ip, Lea
         if (heartbeat != '.') {
             if (heartbeat == 'M') {
                 child.trace.event("Moonlight exited");
-                console.print("Moonlight termino. Consulta la consola J2.");
+                log_msg("Moonlight termino.");
             } else child.trace.event("guest requested close");
             room.kick(lease);
+            g_ui.update([](UiSnapshot &s) { s.seats[1] = {}; s.status = "J2 desconectado"; });
             return false;
         }
         Sleep(180);
     }
     authorized = false;
+    g_ui.update([](UiSnapshot &s) { s.seats[1].active = false; });
     if (!child.alive()) {
         DWORD code{};
         GetExitCodeProcess(child.process.h, &code);
         fprintf(stderr, "[LAN] Sunshine exit=0x%08lX ready=%d active=%d\n", code, int(ready), int(active));
-        if (code == 20) console.print("Sunshine: fallo la carga de shaders DirectX. Ejecuta -CheckOnly.");
-        else if (code == 21) console.print("Sunshine: no se pudo iniciar el encoder de video.");
-        else console.print("Sunshine finalizo (" + std::to_string(code) + ").");
+        if (code == 20) log_msg("Sunshine: fallo la carga de shaders DirectX.");
+        else if (code == 21) log_msg("Sunshine: no se pudo iniciar el encoder de video.");
+        else log_msg("Sunshine finalizo (" + std::to_string(code) + ").");
     }
     const bool retry = active && !stop.stop_requested() && game_window() == game;
     channel.status(retry ? 'R' : 'X');
@@ -367,21 +516,48 @@ bool host_stream(Console &console, Host &room, Channel &channel, Address ip, Lea
 }
 
 using Hello = std::array<uint8_t, 57>;
-void serve(std::stop_token stop, online::Server &server, const fs::path &data, Address ip) {
-    Console console;
+void serve(std::stop_token stop, online::Server &server, const fs::path &data, Address ip, bool use_console = true) {
+    std::optional<Console> console_storage;
+    if (use_console) console_storage.emplace();
+    Console *console = console_storage ? &*console_storage : nullptr;
+    auto log_msg = [&](const std::string &msg) {
+        if (console) console->print(msg);
+        g_ui.update([&](UiSnapshot &s) { s.status = msg; });
+    };
     Host room;
     try {
         Network net;
         Identity identity;
-        require(room.transition(HostState::Iniciando) && (desktop_mode() ? ip == LOOPBACK : private_address(ip)), "Elige una IPv4 LAN privada");
+        require(room.transition(HostState::Iniciando) && (ip == LOOPBACK || private_address(ip)),
+                "Elige una IPv4 LAN privada");
+        g_ui.update([&](UiSnapshot &s) {
+            s.mode = UiMode::Host;
+            s.host_state = HostState::Iniciando;
+            if (s.room_code.empty()) s.room_code = bakugan::online_net::generate_room_id();
+            s.host_fingerprint = hex(identity.pin).substr(0, 16);
+            s.seats[0] = {true, true, "J1 (Anfitrion)", s.host_fingerprint};
+            s.status = "Iniciando sala...";
+        });
         require(fs::is_regular_file(executable(true)), "Falta Sunshine privado");
         while (!game_window() && !stop.stop_requested()) Sleep(100);
         if (stop.stop_requested()) return;
         room.transition(HostState::Esperando);
+        g_ui.update([](UiSnapshot &s) {
+            s.host_state = HostState::Esperando;
+            s.status = "Esperando jugadores";
+        });
         Invitation endpoint;
-        endpoint.desktop = ip == LOOPBACK;
-        endpoint.addresses[0] = ip;
-        endpoint.count = 1;
+        endpoint.desktop = (ip == LOOPBACK && desktop_mode());
+        endpoint.count = 0;
+        if (!endpoint.desktop) {
+            const std::string pub_str = bakugan::online_net::discover_public_ipv4();
+            Address pub_ip{};
+            if (!pub_str.empty() && inet_pton(AF_INET, pub_str.c_str(), pub_ip.data()) == 1 &&
+                routable_address(pub_ip) && pub_ip != ip) {
+                endpoint.addresses[endpoint.count++] = pub_ip;
+            }
+        }
+        endpoint.addresses[endpoint.count++] = ip;
         endpoint.port = ADMISSION;
         endpoint.host = identity.pin;
         Digest resume_key{}, resume_peer{};
@@ -397,24 +573,36 @@ void serve(std::stop_token stop, online::Server &server, const fs::path &data, A
             const bool retry = reserve_until != 0;
             auto invitation = room.invite(endpoint, now());
             require(invitation.has_value(), "No hay plazas");
-            if (!retry) {
-                console.print("Copia solo la linea BKL1. Caduca en 5 min. X cierra la sala.");
-                console.print(invitation->encode());
-            } else {
-                console.print("J2 reservado durante 30 s. Esperando el mismo certificado.");
+            const std::string encoded = invitation->encode();
+            g_ui.update([&](UiSnapshot &s) {
+                s.invite_clipboard = encoded;
+                s.pending = {};
+                if (!retry) s.status = "Sala lista. Copia la invitacion para J2.";
+                else s.status = "Esperando reconexion de J2 (30 s)...";
+            });
+            if (console) {
+                if (!retry) {
+                    console->print("Copia solo la linea BKL1. Caduca en 5 min. X cierra la sala.");
+                    console->print(encoded);
+                } else {
+                    console->print("J2 reservado durante 30 s. Esperando el mismo certificado.");
+                }
             }
             bool consumed = false;
             unsigned failures = 0;
             while (!consumed && !stop.stop_requested() && now() < invitation->expires &&
                    (!retry || now() < reserve_until) && failures < ATTEMPTS) {
-                if (console.key() == 'X') return;
+                if (console && console->key() == 'X') return;
                 if (!listener.wait(false, 120)) continue;
                 sockaddr_in from{};
                 int size = sizeof(from);
                 Socket peer(accept(listener.s, reinterpret_cast<sockaddr *>(&from), &size));
                 Address source{};
                 memcpy(source.data(), &from.sin_addr, 4);
-                if (endpoint.desktop ? source != LOOPBACK : !private_address(source)) { ++failures; continue; }
+                if (endpoint.desktop ? source != LOOPBACK : (source != LOOPBACK && !routable_address(source))) {
+                    ++failures;
+                    continue;
+                }
                 try {
                     Channel channel(identity, peer);
                     Hello hello{};
@@ -435,21 +623,33 @@ void serve(std::stop_token stop, online::Server &server, const fs::path &data, A
                     SecureZeroMemory(secret.data(), secret.size());
                     require(request.has_value(), "Invitacion rechazada");
                     consumed = true;
-                    FlushConsoleInputBuffer(console.in.h);
-                    console.print("Solicitud de " + request->label + " [" + format(source) +
-                                  "] huella " + hex(channel.peer).substr(0,16) +
-                                  ". Compara la huella. A aprueba, N rechaza, X cierra.");
+                    const std::string fp = hex(channel.peer).substr(0, 16);
+                    g_ui.update([&](UiSnapshot &s) {
+                        s.pending = {true, request->id, request->label, fp};
+                        s.status = "Solicitud de " + request->label;
+                    });
+                    if (console) {
+                        FlushConsoleInputBuffer(console->in.h);
+                        console->print("Solicitud de " + request->label + " [" + format(source) +
+                                      "] huella " + fp +
+                                      ". Compara la huella. A aprueba, N rechaza, X cierra.");
+                    }
                     char key = 0;
                     while (!stop.stop_requested() && now() < request->expires) {
-                        key = console.key();
+                        if (console) key = console->key();
+                        const int ui_dec = g_ui.take_decision(request->id);
+                        if (ui_dec > 0) key = 'A';
+                        else if (ui_dec < 0) key = 'N';
                         if (key == 'A' || key == 'N' || key == 'X') break;
                         channel.status('?');
                         if (channel.status() != '.') break;
-                        Sleep(180);
+                        Sleep(120);
                     }
+                    g_ui.update([](UiSnapshot &s) { s.pending = {}; });
                     auto lease = room.decide(request->id, key == 'A', now());
                     if (!lease) {
                         channel.status('N');
+                        log_msg("Solicitud rechazada.");
                         if (key == 'X' || retry) return;
                         continue;
                     }
@@ -457,13 +657,17 @@ void serve(std::stop_token stop, online::Server &server, const fs::path &data, A
                     closesocket(listener.s);
                     listener.s = INVALID_SOCKET;
                     channel.status('A');
+                    g_ui.update([&](UiSnapshot &s) {
+                        s.seats[1] = {true, false, request->label, fp};
+                        s.status = "Aprobado. Iniciando streaming para " + request->label + "...";
+                    });
                     bool reconnect = false;
                     try {
                         reconnect = host_stream(console, room, channel, ip, *lease,
                                                 resume_key, server, data, identity, stop);
                     } catch (const std::exception &e) {
                         if (!room.allowed(*lease)) throw;
-                        console.print(e.what());
+                        log_msg(e.what());
                         reconnect = true;
                     }
                     if (reconnect && room.disconnect(*lease, now())) {
@@ -472,10 +676,10 @@ void serve(std::stop_token stop, online::Server &server, const fs::path &data, A
                         continue;
                     }
                     room.close();
-                    console.print("Sala cerrada. Resultado de la conexion en la consola J2.");
+                    log_msg("Sala cerrada.");
                     return;
                 } catch (const std::exception &e) {
-                    console.print(e.what());
+                    log_msg(e.what());
                     if (listener.s == INVALID_SOCKET) throw;
                     if (consumed) return;
                     ++failures;
@@ -484,7 +688,7 @@ void serve(std::stop_token stop, online::Server &server, const fs::path &data, A
             if (retry && failures >= ATTEMPTS) break;
         }
     } catch (const std::exception &e) {
-        console.print(std::string("Sala cerrada: ") + e.what());
+        log_msg(std::string("Sala cerrada: ") + e.what());
     }
     room.close();
 }
@@ -768,5 +972,364 @@ int join_lan(const std::wstring &data) {
     Console console;
     try { return join(console, data); }
     catch (const std::exception &e) { console.print(e.what()); return 1; }
+}
+
+namespace {
+std::jthread guest_worker;
+std::atomic<bool> running_guest{};
+std::atomic<void (*)(bool)> g_guest_stream_cb{nullptr};
+
+void notify_guest_streaming(bool active) {
+    if (auto cb = g_guest_stream_cb.load(std::memory_order_acquire)) cb(active);
+}
+
+void run_guest_embedded(std::stop_token stop, fs::path data, std::string invite_text,
+                        std::string label, HWND embed_hwnd) {
+    struct StreamGuard {
+        bool active = false;
+        void set(bool v) {
+            if (active == v) return;
+            active = v;
+            notify_guest_streaming(v);
+        }
+        ~StreamGuard() { set(false); }
+    } stream_guard;
+    auto set_status = [&](GuestState st, const std::string &msg, bool embedded = false) {
+        g_ui.update([&](UiSnapshot &s) {
+            s.mode = UiMode::Guest;
+            s.guest_state = st;
+            s.status = msg;
+            s.embedded_stream = embedded;
+        });
+        stream_guard.set(embedded);
+    };
+    try {
+        Network net;
+        require(fs::is_regular_file(executable(false)), "Falta Moonlight privado");
+        auto invite = Invitation::parse(invite_text, now(), desktop_mode() || invite_text.find("BKL1-") == 0);
+        if (!invite) invite = Invitation::parse(invite_text, now(), false);
+        require(invite.has_value(), "Invitacion no valida o caducada");
+        if (!valid_label(label)) label = "Invitado";
+        Identity identity;
+        const std::string fp = hex(identity.pin).substr(0, 16);
+        g_ui.update([&](UiSnapshot &s) {
+            s.mode = UiMode::Guest;
+            s.guest_state = GuestState::Buscando;
+            s.host_fingerprint = fp;
+            s.status = "Conectando con anfitrion...";
+        });
+        Guest guest;
+        for (int i = 0; i < invite->count && !stop.stop_requested(); ++i) {
+            auto ip = invite->addresses[i];
+            Socket socket;
+            if (!dial(socket, ip, invite->port, 3000)) continue;
+            Channel channel(identity, socket, &invite->host);
+            guest.transition(GuestState::Solicitando);
+            set_status(GuestState::Solicitando, "Esperando aprobacion de J1...");
+            Hello hello{};
+            memcpy(hello.data(), invite->secret.data(), 32);
+            hello[32] = uint8_t(label.size());
+            memcpy(hello.data() + 33, label.data(), label.size());
+            channel.send(hello.data(), int(hello.size()));
+            SecureZeroMemory(hello.data(), hello.size());
+            Cache cache(data);
+            Child moon;
+            bool running = false;
+            while (!stop.stop_requested()) {
+                char signal = channel.status();
+                if (signal == 'N') throw std::runtime_error("Solicitud rechazada o vencida");
+                if (signal == 'X' && !(running && !moon.alive())) break;
+                if (signal == 'R') throw std::runtime_error("Sesion interrumpida");
+                if (signal == 'A') {
+                    require(guest.transition(GuestState::Aprobado), "Estado de aprobacion");
+                    set_status(GuestState::Aprobado, "Aprobado. Iniciando video...");
+                } else if (signal == 'S') {
+                    require(!running && guest.state() == GuestState::Aprobado, "Estado de conexion");
+                    cache.write("client.crt", pem(identity.cert.get()));
+                    cache.write("client.key", pem(nullptr, identity.key.get()));
+                    cache.write("host.crt", pem(channel.cert));
+                    cache.write("portable.dat", "");
+                    HWND game{};
+                    if (invite->desktop) {
+                        channel.receive(&game, sizeof(game));
+                    }
+                    moon.launch(cache, ip, game, nullptr, {}, LaunchMode::Session, embed_hwnd);
+                    if (invite->desktop) {
+                        const DWORD pid = GetProcessId(moon.process.h);
+                        channel.send(&pid, sizeof(pid));
+                    }
+                    running = true;
+                    set_status(GuestState::Aprobado, "Conectando stream embebido...", true);
+                } else if (signal == 'J') {
+                    channel.receive(invite->secret.data(), int(invite->secret.size()));
+                    require(running && guest.transition(GuestState::Streaming), "Estado de streaming");
+                    set_status(GuestState::Streaming, "Conectado a la sala", true);
+                } else if (signal == '?' || signal == '.' || signal == 'X') {
+                    if (running && !moon.alive()) {
+                        if (signal != 'X') channel.status('M');
+                        break;
+                    }
+                    channel.status('.');
+                } else throw std::runtime_error("Estado desconocido");
+            }
+            if (stop.stop_requested()) {
+                try { channel.status('X'); } catch (...) {}
+            }
+            guest.transition(GuestState::Cerrado);
+            g_ui.reset();
+            return;
+        }
+        throw std::runtime_error("No se pudo conectar al anfitrion");
+    } catch (const std::exception &e) {
+        g_ui.update([&](UiSnapshot &s) {
+            s.mode = UiMode::Guest;
+            s.guest_state = GuestState::Cerrado;
+            s.embedded_stream = false;
+            s.status = e.what();
+        });
+    }
+}
+std::jthread firebase_worker;
+std::atomic<bool> g_fb_status_dirty{false};
+std::atomic<bool> g_fw_recheck{false};
+
+void append_host_log(const fs::path &data_dir, const std::string &line) {
+    if (data_dir.empty()) return;
+    std::error_code ec;
+    fs::create_directories(data_dir, ec);
+    std::ofstream out(data_dir / "last-host.log", std::ios::app);
+    if (out.is_open()) out << line << '\n';
+}
+
+void run_firebase_host_loop(std::stop_token stop, fs::path data_dir, std::string room_id, bool is_public) {
+    using namespace bakugan::online_net;
+    append_host_log(data_dir, "[FIREBASE] host loop start room=" + room_id +
+                    " visibility=" + (is_public ? "public" : "private"));
+    const std::wstring sun_exe = sunshine_exe_path();
+    const std::wstring cache_dir = data_dir.wstring();
+    // Check host firewall and map temporary UPnP ports only when creating a room.
+    NetCheckResult net = check_host_network(true, sun_exe, cache_dir);
+    g_ui.update([&](UiSnapshot &s) {
+        s.firewall_checked = net.checked;
+        s.firewall_ok = net.firewall_ok;
+        s.upnp_mapped = net.upnp_mapped;
+        s.cgnat_suspected = net.cgnat_suspected;
+        s.net_status = net.summary;
+    });
+
+    FirebaseClient fb;
+    bool registered = false;
+    bool warned_no_invite = false;
+    std::string last_status = "selecting";
+    int last_players = 1;
+    int64_t next_hb = 0;
+    const int64_t start_sec = unix_now_sec();
+
+    while (!stop.stop_requested()) {
+        if (g_fw_recheck.exchange(false, std::memory_order_acq_rel)) {
+            NetCheckResult re = check_host_network(false, sun_exe, cache_dir);
+            g_ui.update([&](UiSnapshot &s) {
+                s.firewall_checked = re.checked;
+                s.firewall_ok = re.firewall_ok;
+                s.net_status = std::string("FW:") + (re.firewall_ok ? "OK" : "Falta") +
+                               " | UPnP:" + (s.upnp_mapped ? "OK" : "No") +
+                               (s.cgnat_suspected ? " | CGNAT (usa Tailscale/ZeroTier)" : "");
+            });
+        }
+
+        UiSnapshot snap = ui_snapshot();
+        int players = 0;
+        for (const auto &seat : snap.seats) if (seat.occupied) ++players;
+        if (players < 1) players = 1;
+        const std::string cur_status = snap.match_status.empty() ? "selecting" : snap.match_status;
+        const int64_t now = unix_now_sec();
+
+        if (!registered && snap.invite_clipboard.empty() && !warned_no_invite && (now - start_sec) >= 3) {
+            warned_no_invite = true;
+            append_host_log(data_dir, "[FIREBASE] waiting for BKL1 invite (status=" + snap.status + ")");
+        }
+
+        if (!registered && !snap.invite_clipboard.empty() && now >= next_hb) {
+            RoomRecord rec{};
+            rec.room_id = room_id;
+            rec.visibility = is_public ? "public" : "private";
+            rec.status = cur_status;
+            rec.players = players;
+            rec.max_players = 4;
+            rec.region = "AUTO";
+            rec.invite_token = snap.invite_clipboard;
+            rec.last_heartbeat = now;
+            std::string fb_err;
+            int http_code = 0;
+            if (fb.put_room(rec, &fb_err, &http_code)) {
+                registered = true;
+                last_status = cur_status;
+                last_players = players;
+                next_hb = now + kRoomHeartbeatIntervalSec;
+                g_ui.update([](UiSnapshot &s) { s.firebase_synced = true; });
+                append_host_log(data_dir, "[FIREBASE] PUT /rooms/" + room_id + ".json -> HTTP " +
+                                std::to_string(http_code));
+            } else {
+                // Offline fallback: direct BKL1-... still works; retry registration in 22s.
+                next_hb = now + kRoomHeartbeatIntervalSec;
+                g_ui.update([](UiSnapshot &s) { s.firebase_synced = false; });
+                append_host_log(data_dir, "[FIREBASE] PUT /rooms/" + room_id + ".json FAILED HTTP " +
+                                std::to_string(http_code) + " (" + fb_err + ")");
+            }
+        } else if (registered) {
+            const bool dirty = g_fb_status_dirty.exchange(false, std::memory_order_acq_rel) ||
+                               cur_status != last_status || players != last_players;
+            if (dirty || now >= next_hb) {
+                std::string fb_err;
+                int http_code = 0;
+                if (fb.patch_room_state(room_id, cur_status, players, now, &fb_err, &http_code)) {
+                    last_status = cur_status;
+                    last_players = players;
+                    next_hb = now + kRoomHeartbeatIntervalSec;
+                    g_ui.update([](UiSnapshot &s) { s.firebase_synced = true; });
+                } else {
+                    next_hb = now + kRoomHeartbeatIntervalSec;
+                    g_ui.update([](UiSnapshot &s) { s.firebase_synced = false; });
+                    append_host_log(data_dir, "[FIREBASE] PATCH /rooms/" + room_id + ".json FAILED HTTP " +
+                                    std::to_string(http_code) + " (" + fb_err + ")");
+                }
+            }
+        }
+
+        for (int i = 0; i < 10 && !stop.stop_requested(); ++i) {
+            if (g_fb_status_dirty.load(std::memory_order_relaxed) ||
+                g_fw_recheck.load(std::memory_order_relaxed)) break;
+            Sleep(100);
+        }
+    }
+
+    if (registered) {
+        std::string fb_err;
+        int http_code = 0;
+        const bool ok = fb.delete_room(room_id, &fb_err, &http_code);
+        append_host_log(data_dir, "[FIREBASE] DELETE /rooms/" + room_id + ".json -> HTTP " +
+                        std::to_string(http_code) + (ok ? "" : " (" + fb_err + ")"));
+    }
+    cleanup_upnp_mappings();
+}
+} // namespace
+
+UiSnapshot ui_snapshot() {
+    std::lock_guard<std::mutex> lk(g_ui.mtx);
+    return g_ui.snap;
+}
+
+bool ui_start_host(online::Room &room, const std::wstring &data,
+                   const std::string &bind_ip, bool is_public) {
+    if (running_host.load() || running_guest.load()) return false;
+    Address ip = pick_host_address(bind_ip);
+    const std::string room_id = bakugan::online_net::generate_room_id();
+    g_ui.reset();
+    g_ui.update([&](UiSnapshot &s) {
+        s.mode = UiMode::Host;
+        s.room_code = room_id;
+        s.is_public = is_public;
+        s.match_status = "selecting";
+    });
+    room.reserved |= (1u << 1);
+    running_host = true;
+    firebase_worker = std::jthread([data_dir = fs::path(data), room_id, is_public](std::stop_token stop) {
+        run_firebase_host_loop(stop, data_dir, room_id, is_public);
+    });
+    worker = std::jthread([&room, data, ip](std::stop_token stop) {
+        serve(stop, room.servers[1], data, ip, false);
+        authorized = false;
+        room.servers[1].stop();
+        room.reserved &= ~(1u << 1);
+        running_host = false;
+        g_ui.reset();
+    });
+    return true;
+}
+
+void ui_stop_host() {
+    if (firebase_worker.joinable()) {
+        firebase_worker.request_stop();
+        firebase_worker.join();
+    }
+    stop_host();
+    g_ui.reset();
+}
+
+void ui_decide_request(uint64_t request_id, bool approve) {
+    std::lock_guard<std::mutex> lk(g_ui.mtx);
+    g_ui.decision_id = request_id;
+    g_ui.decision = approve ? 1 : -1;
+}
+
+void ui_kick_seat(int port) {
+    if (port != 1) return;
+    std::lock_guard<std::mutex> lk(g_ui.mtx);
+    g_ui.kick_j2 = true;
+}
+
+bool ui_start_guest(const std::wstring &data, const std::string &invite,
+                    const std::string &label, uintptr_t embed_hwnd) {
+    if (running_host.load() || running_guest.load()) return false;
+    g_ui.reset();
+    running_guest = true;
+    guest_worker = std::jthread([data = fs::path(data), invite, label,
+                                 hwnd = reinterpret_cast<HWND>(embed_hwnd)](std::stop_token stop) {
+        run_guest_embedded(stop, data, invite, label, hwnd);
+        running_guest = false;
+    });
+    return true;
+}
+
+void ui_stop_guest() {
+    if (guest_worker.joinable()) {
+        guest_worker.request_stop();
+        guest_worker.join();
+    }
+    running_guest = false;
+    g_ui.reset();
+}
+
+void ui_close_all() {
+    ui_stop_guest();
+    ui_stop_host();
+}
+
+void ui_set_host_in_arena(bool in_arena) {
+    g_ui.update([&](UiSnapshot &s) {
+        if (s.mode == UiMode::Host) {
+            s.host_state = in_arena ? HostState::Seleccion : HostState::Esperando;
+        }
+    });
+}
+
+void ui_set_host_match_status(bool in_battle) {
+    bool changed = false;
+    g_ui.update([&](UiSnapshot &s) {
+        if (s.mode == UiMode::Host) {
+            const char *next = in_battle ? "in_battle" : "selecting";
+            if (s.match_status != next) {
+                s.match_status = next;
+                changed = true;
+            }
+        }
+    });
+    if (changed) g_fb_status_dirty.store(true, std::memory_order_release);
+}
+
+void ui_refresh_host_firewall() {
+    g_fw_recheck.store(true, std::memory_order_release);
+}
+
+void ui_set_guest_streaming_callback(void (*cb)(bool active)) {
+    g_guest_stream_cb.store(cb, std::memory_order_release);
+}
+
+std::wstring sunshine_exe_path() {
+    try {
+        return executable(true).wstring();
+    } catch (...) {
+        return {};
+    }
 }
 } // namespace lobby

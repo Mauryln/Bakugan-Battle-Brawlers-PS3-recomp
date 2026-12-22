@@ -1,7 +1,9 @@
 #pragma once
 #include "online_lan.h"
+#include "online_firebase.h"
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace Gdiplus {
 class Graphics;
@@ -86,6 +88,9 @@ enum class Screen {
     Hidden,
     MainMenuEntry,
     ModeSelect,
+    FirewallConfirm,
+    JoinMenu,
+    PublicRooms,
     HostLobby,
     GuestJoin,
     GuestStreaming,
@@ -95,6 +100,7 @@ enum class Screen {
 enum class Action {
     None,
     StartHost,
+    ConfirmFirewallAndStartHost,
     StopAll,
     CopyInvite,
     EnterArena,
@@ -103,6 +109,11 @@ enum class Action {
     KickJ2,
     PasteInvite,
     StartGuest,
+    RefreshPublicRooms,
+    QuickMatch,
+    JoinPublicSelected,
+    AllowFirewall,
+    ArenaTimerExpired,
 };
 
 struct HitRect {
@@ -111,6 +122,14 @@ struct HitRect {
         return lx >= x && lx <= x + w && ly >= y && ly <= y + h;
     }
 };
+
+struct EmbeddedRect {
+    int x = 0, y = 0, w = 0, h = 0;
+    bool operator==(const EmbeddedRect &) const = default;
+};
+
+// Pure 16:9 centered viewport calculation in parent client coordinates.
+EmbeddedRect compute_embedded_rect_16_9(int client_w, int client_h);
 
 struct PadNavEvents {
     bool up = false;
@@ -150,6 +169,19 @@ public:
         next_repeat_ms_ = 0;
     }
 
+    // Prime prev_ with currently held buttons/axes so opening a modal never re-triggers
+    // the button that opened it, while allowing immediate navigation on the next press.
+    void prime(uint16_t buttons, uint8_t lx = 128, uint8_t ly = 128) {
+        uint16_t cur = buttons & kNavMask;
+        if (ly < 64) cur |= kBtnUp;
+        else if (ly > 192) cur |= kBtnDown;
+        if (lx < 64) cur |= kBtnLeft;
+        else if (lx > 192) cur |= kBtnRight;
+        prev_ = cur;
+        held_dir_ = 0;
+        next_repeat_ms_ = 0;
+    }
+
     PadNavEvents step(uint16_t buttons, uint8_t lx, uint8_t ly, uint64_t now_ms);
 
 private:
@@ -164,18 +196,42 @@ public:
     // Native Row 3 (MY ROOM -> MULTIPLAYER) and native bottom description band.
     static constexpr int kMultiplayerMenuRow = 3;
     static constexpr HitRect kDescBarRect{250.0f, 622.0f, 780.0f, 28.0f};
+    // Online-only CCharaSelectTask HUD layout (left margin, clear of 1P/CPU2 cards, portraits, OK).
+    static constexpr int kArenaTimerDurationSec = 90;
+    static constexpr int kArenaTimerWarningSec = 15;
+    static constexpr HitRect kArenaTimerRect{26.0f, 18.0f, 92.0f, 92.0f};
+    static constexpr HitRect kArenaCodePlateRect{18.0f, 250.0f, 206.0f, 44.0f};
+
+    static std::string format_room_code_plate(const std::string &room_code) {
+        return "CODE: " + (room_code.empty() ? std::string("BAK-----") : room_code);
+    }
 
     UiLang language() const { return lang_; }
     void set_language(UiLang lang);
 
     Screen screen() const { return screen_; }
     int selected() const { return selected_; }
+    bool host_is_public() const { return host_public_; }
+    void toggle_host_visibility() { host_public_ = !host_public_; }
+    bool firewall_prompt_needed() const { return firewall_prompt_needed_; }
+    void set_firewall_prompt_needed(bool needed) { firewall_prompt_needed_ = needed; }
+    bool host_in_battle() const { return host_in_battle_; }
     bool arena_bar_focused() const { return arena_bar_focused_; }
+    bool arena_timer_active() const { return arena_timer_active_; }
+    int arena_timer_remaining_sec() const { return arena_timer_remaining_sec_; }
+    bool arena_timer_warning() const {
+        return arena_timer_active_ && arena_timer_remaining_sec_ < kArenaTimerWarningSec;
+    }
+    bool arena_timer_expired() const { return arena_timer_expired_; }
     bool is_modal() const {
-        return screen_ == Screen::ModeSelect || screen_ == Screen::HostLobby ||
-               screen_ == Screen::GuestJoin || screen_ == Screen::GuestStreaming;
+        return screen_ == Screen::ModeSelect || screen_ == Screen::FirewallConfirm ||
+               screen_ == Screen::JoinMenu || screen_ == Screen::PublicRooms ||
+               screen_ == Screen::HostLobby || screen_ == Screen::GuestJoin ||
+               screen_ == Screen::GuestStreaming;
     }
     bool is_visible() const { return screen_ != Screen::Hidden; }
+    bool should_mute_local_audio() const { return screen_ == Screen::GuestStreaming; }
+    bool should_pause_local_render() const { return screen_ == Screen::GuestStreaming; }
     bool captures_guest_input(const lobby::UiSnapshot &snap) const {
         return is_modal() ||
                (screen_ == Screen::ArenaBar && (arena_bar_focused_ || snap.pending.active));
@@ -212,11 +268,22 @@ public:
         if (c >= 32 && c < 127 && guest_label_.size() < 24) guest_label_.push_back(c);
     }
     void set_toast(std::string msg) { toast_ = std::move(msg); }
+    void set_public_rooms(std::vector<bakugan::online_net::RoomRecord> rooms) {
+        public_rooms_ = std::move(rooms);
+        if (selected_ >= int(public_rooms_.size()) + 2) selected_ = 0;
+    }
+    const std::vector<bakugan::online_net::RoomRecord> &public_rooms() const { return public_rooms_; }
+    const bakugan::online_net::RoomRecord *selected_public_room() const {
+        if (screen_ != Screen::PublicRooms || selected_ < 0 || selected_ >= int(public_rooms_.size()))
+            return nullptr;
+        return &public_rooms_[size_t(selected_)];
+    }
 
     // Synchronize screen with guest task state (CMainMenuTask / CCharaSelectTask) and lobby snapshot.
-    // Returns Action::StopAll if returning to Main Menu from Arena must auto-close the room.
+    // Returns Action::StopAll if returning to Main Menu from Arena must auto-close the room,
+    // or Action::ArenaTimerExpired once when the 90s online selection countdown reaches 0 on Host.
     Action sync(bool on_main_menu, int main_menu_row, bool on_chara_select,
-                const lobby::UiSnapshot &snap);
+                const lobby::UiSnapshot &snap, uint64_t now_ms = 0);
 
     // Navigation inputs (pad / keyboard).
     Action on_up(const lobby::UiSnapshot &snap);
@@ -244,8 +311,16 @@ private:
     bool arena_bar_focused_ = false;
     bool arena_auto_focused_ = false;
     bool seen_arena_ = false;
+    bool host_in_battle_ = false;
+    bool host_public_ = true;
+    bool firewall_prompt_needed_ = false;
     bool arena_dispatch_ = false;
+    bool arena_timer_active_ = false;
+    uint64_t arena_timer_start_ms_ = 0;
+    int arena_timer_remaining_sec_ = kArenaTimerDurationSec;
+    bool arena_timer_expired_ = false;
     int restore_row_ = -1;
+    std::vector<bakugan::online_net::RoomRecord> public_rooms_;
     std::string guest_invite_;
     std::string guest_label_ = "Guest";
     std::string toast_;
@@ -264,11 +339,15 @@ int consume_main_menu_restore_row();
 bool overlay_is_modal();
 bool overlay_is_visible();
 bool overlay_blocks_guest_input();
+// Direct J1 semantic pad feed from input_bridge.cpp (called BEFORE guest-input muting).
+void overlay_feed_j1_pad(uint16_t buttons, uint8_t lx, uint8_t ly, uint64_t now_ms);
 void overlay_tick_and_render(Gdiplus::Graphics &gr, int width, int height,
                              const bakugan::ui::GdiAtlasSet &atlases,
                              unsigned flip, bool allow_input);
 bool overlay_handle_window_msg(unsigned msg, unsigned long long wp, long long lp,
                                int content_x, int content_y, int content_w, int content_h);
+void sync_embedded_guest_child(void *parent_hwnd);
+void set_guest_streaming_runtime(bool active);
 void overlay_shutdown();
 
 } // namespace bakugan::online_ui
