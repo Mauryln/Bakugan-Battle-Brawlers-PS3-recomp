@@ -190,6 +190,12 @@ def validate_package(outputs: dict[int, bytes]) -> None:
         raise ValueError("Combined animation differs from the sphere motion or its rig")
     if container_slot(models[811], 4) != container_slot(models[815], 4):
         raise ValueError("Combined monster animation differs")
+    for index in (812, 814):
+        if (b"00_Dragonoid_P_FI.gtf" in models[index] or
+                b"00_Dragonoid_P_n_FI.gtf" in models[index]):
+            raise ValueError(f"Naga sphere asset {index} still uses Dragonoid texture names")
+        if b"66_Naga_P_FI.gtf" not in models[index]:
+            raise ValueError(f"Naga sphere asset {index} lacks its own texture name")
     for slot, magic in ((0, b"PMD\x01"), (1, b"PMD\x01"), (2, b"PAR\x02")):
         if container_slot(models[812], slot) != container_slot(models[814], slot, magic):
             raise ValueError(f"Combined model differs in sphere slot {slot}")

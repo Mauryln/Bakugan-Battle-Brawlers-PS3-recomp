@@ -27,6 +27,7 @@
 #include "player_config.h"
 #include "gamepad_devices.h"
 #include "launcher_theme.h"
+#include "launcher_plugins.h"
 #include "online_mod.h"
 #include "bundled_mods.h"
 
@@ -46,6 +47,7 @@ enum {
     ID_SAVE,
     ID_PLAY,
     ID_UI_LANG,
+    ID_LAUNCHER_THEME,
     ID_GAMEPAD_CANVAS,
     ID_SIXAXIS_PROFILE,
     ID_MOTION_MODE,
@@ -85,7 +87,8 @@ enum {
     ID_CARD_ORIGINAL,
     ID_CARD_ANIME,
     ID_CARD_HD,
-    ID_CARD_INFO
+    ID_CARD_INFO,
+    ID_CARD_UPDATE
 };
 constexpr UINT WM_APP_REBUILD = WM_APP + 1;
 constexpr UINT WM_APP_MOD_CATALOG_READY = WM_APP + 2;
@@ -147,7 +150,11 @@ bool update_busy = false;
 std::wstring update_detail;
 std::wstring update_staging_dir;
 std::wstring available_update_tag;
-const wchar_t *S(const wchar_t *es, const wchar_t *en) { return ui_english ? en : es; }
+const wchar_t *S(const wchar_t *es, const wchar_t *en) {
+    if (const wchar_t *translated = launcher_plugins::translate(en))
+        return translated;
+    return ui_english ? en : es;
+}
 
 std::wstring localized(const std::wstring &error) {
     if (!ui_english)
@@ -168,19 +175,33 @@ std::wstring localized(const std::wstring &error) {
 }
 
 void apply_ui_language() {
-    if (config.ui_language == L"en")
-        ui_english = true;
-    else if (config.ui_language == L"es")
+    std::wstring chosen = config.ui_language;
+    if (chosen == L"auto") {
+        switch (PRIMARYLANGID(GetUserDefaultUILanguage())) {
+        case LANG_SPANISH: chosen = L"es"; break;
+        case LANG_PORTUGUESE: chosen = L"pt-br"; break;
+        case LANG_ENGLISH: chosen = L"en"; break;
+        default: chosen = L"en"; break;
+        }
+    }
+    if (chosen == L"es") {
         ui_english = false;
-    else
-        ui_english = PRIMARYLANGID(GetUserDefaultUILanguage()) != LANG_SPANISH;
+        launcher_plugins::set_active_locale("");
+        return;
+    }
+    if (chosen == L"en" || chosen == L"auto") {
+        ui_english = true;
+        launcher_plugins::set_active_locale("");
+        return;
+    }
+    const std::string code = launcher_plugins::wide_to_utf8(chosen);
+    ui_english = true;
+    if (!launcher_plugins::has_locale(code) || !launcher_plugins::set_active_locale(code))
+        launcher_plugins::set_active_locale("");
 }
 
 const wchar_t *render_resolutions[] = {L"720p", L"1080p", L"1440p", L"2160p"};
 const wchar_t *windows[] = {L"windowed", L"borderless", L"fullscreen"};
-const wchar_t *languages_eu[] = {L"auto", L"es", L"en", L"fr", L"de", L"it", L"nl", L"sv"};
-const wchar_t *languages_us[] = {L"auto", L"en", L"fr"};
-const wchar_t *ui_languages[] = {L"auto", L"es", L"en"};
 
 bool region_is_us(const std::wstring &game_dir);
 
@@ -195,13 +216,87 @@ bool region_is_ntscu() {
     return us;
 }
 
-const wchar_t *const *active_languages(size_t &count) {
+std::wstring plugin_language_label(const std::string &code) {
+    for (const auto &language : launcher_plugins::game_languages())
+        if (language.code == code)
+            return launcher_plugins::utf8_to_wide(language.label);
+    for (const auto &locale : launcher_plugins::locales())
+        if (locale.code == code)
+            return launcher_plugins::utf8_to_wide(locale.label);
+    return {};
+}
+
+std::wstring language_label(const std::wstring &code) {
+    if (code == L"auto")
+        return S(L"Automático", L"Automatic");
+    if (code == L"es") return L"Español";
+    if (code == L"en") return L"English";
+    if (code == L"fr") return L"Français";
+    if (code == L"de") return L"Deutsch";
+    if (code == L"it") return L"Italiano";
+    if (code == L"nl") return L"Nederlands";
+    if (code == L"sv") return L"Svenska";
+    if (code == L"pt-br") return L"Português (BR)";
+    const auto label = plugin_language_label(launcher_plugins::wide_to_utf8(code));
+    return label.empty() ? code : label;
+}
+
+std::wstring ui_language_label(const std::wstring &code) {
+    if (code == L"auto")
+        return S(L"Automático (Windows)", L"Automatic (Windows)");
+    if (code == L"es") return L"Español";
+    if (code == L"en") return L"English";
+    const auto label = plugin_language_label(launcher_plugins::wide_to_utf8(code));
+    return label.empty() ? code : label;
+}
+
+std::vector<std::wstring> active_language_codes() {
+    std::vector<std::wstring> codes{L"auto"};
     if (region_is_ntscu()) {
-        count = std::size(languages_us);
-        return languages_us;
+        codes.insert(codes.end(), {L"en", L"fr"});
+    } else {
+        codes.insert(codes.end(), {L"es", L"en", L"fr", L"de", L"it", L"nl", L"sv", L"pt-br"});
     }
-    count = std::size(languages_eu);
-    return languages_eu;
+    for (const auto &language : launcher_plugins::game_languages()) {
+        const auto code = launcher_plugins::utf8_to_wide(language.code);
+        if (std::find(codes.begin(), codes.end(), code) == codes.end())
+            codes.push_back(code);
+    }
+    return codes;
+}
+
+std::vector<std::wstring> ui_language_codes() {
+    std::vector<std::wstring> codes{L"auto", L"es", L"en"};
+    for (const auto &locale : launcher_plugins::locales()) {
+        const auto code = launcher_plugins::utf8_to_wide(locale.code);
+        if (std::find(codes.begin(), codes.end(), code) == codes.end())
+            codes.push_back(code);
+    }
+    return codes;
+}
+
+struct ThemeOption {
+    std::wstring id;
+    std::wstring label;
+};
+
+std::vector<ThemeOption> theme_options() {
+    std::vector<ThemeOption> options{
+        {L"default", S(L"Bakugan (predeterminado)", L"Bakugan (default)")}};
+    for (const auto &theme : launcher_plugins::themes())
+        options.push_back({launcher_plugins::utf8_to_wide(theme.id),
+                           launcher_plugins::utf8_to_wide(theme.name)});
+    return options;
+}
+
+void apply_launcher_theme() {
+    BakuganThemePalette palette{};
+    if (config.launcher_theme != L"default" &&
+        launcher_plugins::find_theme(launcher_plugins::wide_to_utf8(config.launcher_theme), palette)) {
+        launcher_theme::apply_palette(palette);
+    } else {
+        launcher_theme::reset_palette();
+    }
 }
 
 constexpr const wchar_t *kChallengeValues[] = {L"normal", L"hard", L"nuzlocke", L"randomlock"};
@@ -261,6 +356,8 @@ void update_hd_button();
 void refresh_mods_list();
 void refresh_selected_mod_ui();
 void update_mods_tab_badge();
+bool challenge_extra_modes_unlocked();
+void sync_challenge_mode_combo();
 void set_active_tab(LauncherTab tab);
 void finish_capture(Binding binding, bool cancelled);
 std::filesystem::path game_executable(bool us);
@@ -285,8 +382,9 @@ HWND add(const wchar_t *cls, const wchar_t *text, int id, int x, int y, int w, i
     return child;
 }
 
-HWND combo(int id, int x, int y, int w, std::initializer_list<const wchar_t *> items) {
-    HWND child = add(L"COMBOBOX", L"", id, x, y, w, 230,
+HWND combo(int id, int x, int y, int w, std::initializer_list<const wchar_t *> items,
+           int height = 230) {
+    HWND child = add(L"COMBOBOX", L"", id, x, y, w, height,
                      CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_TABSTOP | WS_VSCROLL);
     for (auto item : items)
         SendMessageW(child, CB_ADDSTRING, 0, (LPARAM)item);
@@ -441,14 +539,20 @@ void read_controls() {
     config.lod_bias = lod_bias_values[index(ID_LOD_BIAS, 4)];
     config.grade = grade_values[index(ID_GRADE, 3)];
     {
-        size_t count = 0;
-        const wchar_t *const *active = active_languages(count);
-        int idx = index(ID_LANG, static_cast<int>(count));
-        if (idx < 0) idx = 0;
-        if (static_cast<size_t>(idx) >= count) idx = static_cast<int>(count) - 1;
-        config.language = active[idx];
+        const auto codes = active_language_codes();
+        const int idx = std::clamp(selected(ID_LANG), 0, static_cast<int>(codes.size()) - 1);
+        config.language = codes[idx];
     }
-    config.ui_language = ui_languages[index(ID_UI_LANG, 3)];
+    {
+        const auto codes = ui_language_codes();
+        const int idx = std::clamp(selected(ID_UI_LANG), 0, static_cast<int>(codes.size()) - 1);
+        config.ui_language = codes[idx];
+    }
+    {
+        const auto options = theme_options();
+        const int idx = std::clamp(selected(ID_LAUNCHER_THEME), 0, static_cast<int>(options.size()) - 1);
+        config.launcher_theme = options[idx].id;
+    }
     config.button_prompts =
         button_prompt_values[index(ID_BUTTON_PROMPTS, static_cast<int>(std::size(button_prompt_values)))];
     config.motion = (MotionMode)index(ID_MOTION_MODE, 3);
@@ -467,7 +571,10 @@ void read_controls() {
     config.hd_textures = checked(ID_HD_TEX);
     config.skip_intro = checked(ID_SKIP_INTRO);
     {
-        config.challenge_mode = kChallengeValues[index(ID_CHALLENGE_MODE, static_cast<int>(std::size(kChallengeValues)))];
+        const int max_modes = challenge_extra_modes_unlocked()
+            ? static_cast<int>(std::size(kChallengeValues))
+            : 2;
+        config.challenge_mode = kChallengeValues[index(ID_CHALLENGE_MODE, max_modes)];
         wchar_t seed_buf[32]{};
         GetWindowTextW(GetDlgItem(window, ID_CHALLENGE_SEED), seed_buf, 32);
         wchar_t *end = nullptr;
@@ -489,15 +596,29 @@ void fill_controls() {
     choose(ID_OUTPUT, render_resolutions, config.render_resolution);
     choose(ID_WINDOW, windows, config.display_mode);
     {
-        size_t count = 0;
-        const wchar_t *const *active = active_languages(count);
+        const auto codes = active_language_codes();
         int found = 0;
-        for (size_t i = 0; i < count; ++i)
-            if (config.language == active[i])
+        for (size_t i = 0; i < codes.size(); ++i)
+            if (config.language == codes[i])
                 found = static_cast<int>(i);
         choose(ID_LANG, found);
     }
-    choose(ID_UI_LANG, ui_languages, config.ui_language);
+    {
+        const auto codes = ui_language_codes();
+        int found = 0;
+        for (size_t i = 0; i < codes.size(); ++i)
+            if (config.ui_language == codes[i])
+                found = static_cast<int>(i);
+        choose(ID_UI_LANG, found);
+    }
+    {
+        const auto options = theme_options();
+        int found = 0;
+        for (size_t i = 0; i < options.size(); ++i)
+            if (config.launcher_theme == options[i].id)
+                found = static_cast<int>(i);
+        choose(ID_LAUNCHER_THEME, found);
+    }
     int a = 0;
     for (int n = config.aniso; n > 1; n /= 2)
         ++a;
@@ -516,7 +637,7 @@ void fill_controls() {
     check(ID_HD_TEX, config.hd_textures);
     check(ID_SKIP_INTRO, config.skip_intro);
     {
-        choose(ID_CHALLENGE_MODE, kChallengeValues, config.challenge_mode);
+        sync_challenge_mode_combo();
         SetWindowTextW(GetDlgItem(window, ID_CHALLENGE_SEED),
                        std::to_wstring(config.challenge_seed).c_str());
     }
@@ -639,11 +760,20 @@ void remove_pack_files(const std::string &id) {
     std::filesystem::remove(pack_meta_path(id), ec);
 }
 
+void remove_legacy_anime_cards_fix() {
+    const auto meta = pack_meta_path("fix_hd_anime_cards");
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(meta, ec))
+        return;
+    remove_pack_files("fix_hd_anime_cards");
+    std::filesystem::remove_all(mods_root_dir() / L"custom_textures" / L"anime_cards_reference", ec);
+}
+
 std::filesystem::path mod_entry_dir(const bakugan::mods::ModEntry &entry) {
     if (entry.kind == "custom_textures")
         return mods_root_dir() / L"custom_textures";
     if (bakugan::mods::bundled_kind(entry.kind)) {
-        const auto pack = player::pal_pack(mods_root_dir().parent_path().wstring(), entry.kind == "white_naga");
+        const auto pack = player::pal_pack(mods_root_dir().parent_path().wstring(), entry.kind);
         return pack.empty() ? mods_root_dir() / player::utf8_wide(entry.install_dir) : std::filesystem::path(pack);
     }
     return find_mod_dir(player::utf8_wide(entry.install_dir));
@@ -686,8 +816,17 @@ bakugan::mods::InstalledMeta inspect_mod_state(const bakugan::mods::ModEntry &en
         }
         return {true, "1.0", {}};
     }
-    if (entry.id == "anime_cards")
-        return {!card_pack(1).empty() || !card_pack(2).empty(), entry.version, {}};
+    if (entry.id == "anime_cards") {
+        const auto root =
+            player::pal_pack(mods_root_dir().parent_path().wstring(), "anime_cards");
+        if (root.empty())
+            return {!card_pack(1).empty() || !card_pack(2).empty(), entry.version, {}};
+        auto meta = bakugan::mods::read_installed_meta(root);
+        meta.installed = bakugan::mods::pack_present(root, "anime_cards");
+        if (meta.version.empty() && meta.installed)
+            meta.version = entry.version;
+        return meta;
+    }
     if (entry.kind == "custom_textures") {
         const auto pm = read_pack_meta(entry.id);
         return {pm.exists, pm.version, pm.sha256};
@@ -709,6 +848,8 @@ bakugan::mods::InstalledMeta inspect_mod_state(const bakugan::mods::ModEntry &en
                          std::filesystem::is_regular_file(dir / L"4016.bin", ec);
     } else if (entry.kind == "extra_players") {
         meta.installed = std::filesystem::is_regular_file(dir / L"battle_slots.bin", ec);
+    } else if (entry.kind == "female_mc") {
+        meta.installed = bakugan::mods::pack_present(dir, entry.kind);
     } else if (entry.kind == "online_multiplayer") {
         const auto oi = bakugan::online_mod::inspect_mod(dir.wstring());
         meta.installed = oi.installed;
@@ -719,10 +860,24 @@ bakugan::mods::InstalledMeta inspect_mod_state(const bakugan::mods::ModEntry &en
     return meta;
 }
 
+bool plugin_disabled(const std::string &id) {
+    const auto ids = bakugan::mods::split_seen_ids(launcher_plugins::wide_to_utf8(config.disabled_plugins));
+    return std::find(ids.begin(), ids.end(), id) != ids.end();
+}
+
+void set_plugin_disabled(const std::string &id, bool disabled) {
+    auto ids = bakugan::mods::split_seen_ids(launcher_plugins::wide_to_utf8(config.disabled_plugins));
+    ids.erase(std::remove(ids.begin(), ids.end(), id), ids.end());
+    if (disabled)
+        ids.push_back(id);
+    config.disabled_plugins = launcher_plugins::utf8_to_wide(bakugan::mods::join_seen_ids(ids));
+}
+
 bool is_mod_toggleable(const bakugan::mods::ModEntry &entry) {
     return entry.kind == "hd_textures" || entry.kind == "ds_music" ||
            entry.kind == "white_naga" || entry.kind == "extra_players" ||
-           entry.kind == "online_multiplayer";
+           entry.kind == "female_mc" || entry.kind == "online_multiplayer" ||
+           entry.kind == "plugin";
 }
 
 bool get_mod_enabled(const bakugan::mods::ModEntry &entry) {
@@ -730,7 +885,9 @@ bool get_mod_enabled(const bakugan::mods::ModEntry &entry) {
     if (entry.kind == "ds_music") return config.ds_music;
     if (entry.kind == "white_naga") return config.white_naga;
     if (entry.kind == "extra_players") return config.extra_players;
+    if (entry.kind == "female_mc") return config.female_mc;
     if (entry.kind == "online_multiplayer") return config.online_multiplayer;
+    if (entry.kind == "plugin") return !plugin_disabled(entry.id);
     return false;
 }
 
@@ -744,8 +901,12 @@ void set_mod_enabled(const bakugan::mods::ModEntry &entry, bool on) {
         config.white_naga = on;
     } else if (entry.kind == "extra_players") {
         config.extra_players = on;
+    } else if (entry.kind == "female_mc") {
+        config.female_mc = on;
     } else if (entry.kind == "online_multiplayer") {
         config.online_multiplayer = on;
+    } else if (entry.kind == "plugin") {
+        set_plugin_disabled(entry.id, !on);
     }
 }
 
@@ -758,6 +919,45 @@ const bakugan::mods::ModEntry *find_catalog_entry(std::string_view id) {
         if (m.id == id)
             return &m;
     return nullptr;
+}
+
+bool challenge_extra_modes_unlocked() {
+    auto version_unlocks = [](std::string_view v) {
+        return !v.empty() && !bakugan::mods::compare_versions_newer("1.2", v);
+    };
+    if (const auto *entry = find_catalog_entry("challenge_mode")) {
+        if (version_unlocks(entry->version))
+            return true;
+        const auto st = inspect_mod_state(*entry);
+        if (st.installed && version_unlocks(st.version))
+            return true;
+    } else {
+        const auto meta = bakugan::mods::read_installed_meta(
+            std::filesystem::path(path).parent_path() / L"mods" / L"challenge_mode");
+        if (version_unlocks(meta.version))
+            return true;
+    }
+    return false;
+}
+
+void sync_challenge_mode_combo() {
+    HWND cb = GetDlgItem(window, ID_CHALLENGE_MODE);
+    if (!cb)
+        return;
+    const bool unlocked = challenge_extra_modes_unlocked();
+    const int expected_count = unlocked ? 4 : 2;
+    if (!unlocked && (config.challenge_mode == L"nuzlocke" || config.challenge_mode == L"randomlock"))
+        config.challenge_mode = L"hard";
+    if ((int)SendMessageW(cb, CB_GETCOUNT, 0, 0) != expected_count) {
+        SendMessageW(cb, CB_RESETCONTENT, 0, 0);
+        SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"Normal");
+        SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"Hard");
+        if (unlocked) {
+            SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"Nuzlocke");
+            SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"Randomlock");
+        }
+    }
+    choose(ID_CHALLENGE_MODE, kChallengeValues, config.challenge_mode);
 }
 
 std::wstring mod_display_name(const bakugan::mods::ModEntry &entry) {
@@ -773,8 +973,12 @@ std::wstring mod_display_desc(const bakugan::mods::ModEntry &entry) {
 }
 
 bool can_direct_install_kind(std::string_view kind) {
-    // Allow any catalog mod with a valid GitHub URL (including future mods) to install directly.
-    return !kind.empty() && kind != "anime_cards";
+    // Allow any catalog mod with a valid download URL (including future mods) to install directly.
+    return !kind.empty();
+}
+
+bool mod_has_download(const bakugan::mods::ModEntry &entry) {
+    return !bakugan::mods::candidate_download_urls(entry).empty();
 }
 
 void update_hd_button() {
@@ -956,10 +1160,15 @@ void refresh_selected_mod_ui() {
     SetWindowTextW(title_w, title.c_str());
     const bool challenge = entry.id == "challenge_mode";
     const bool cards = entry.id == "anime_cards";
-    for (int id = ID_CHALLENGE_LABEL; id <= ID_CHALLENGE_SEED; ++id)
-        ShowWindow(GetDlgItem(window, id), challenge && on_mods ? SW_SHOW : SW_HIDE);
+    const bool extra_modes = challenge_extra_modes_unlocked();
+    for (int id = ID_CHALLENGE_LABEL; id <= ID_CHALLENGE_SEED; ++id) {
+        const bool is_seed = (id == ID_CHALLENGE_SEED_LABEL || id == ID_CHALLENGE_SEED);
+        ShowWindow(GetDlgItem(window, id), challenge && on_mods && (!is_seed || extra_modes) ? SW_SHOW : SW_HIDE);
+    }
     for (int id = ID_CARD_ORIGINAL; id <= ID_CARD_INFO; ++id)
         ShowWindow(GetDlgItem(window, id), cards && on_mods ? SW_SHOW : SW_HIDE);
+    if (!cards || !on_mods)
+        ShowWindow(GetDlgItem(window, ID_CARD_UPDATE), SW_HIDE);
     for (HWND control : {desc_w, status_w, hint_w})
         ShowWindow(control, !cards && on_mods ? SW_SHOW : SW_HIDE);
     if (cards || challenge) {
@@ -967,11 +1176,12 @@ void refresh_selected_mod_ui() {
             ShowWindow(control, SW_HIDE);
     }
     if (challenge) {
+        sync_challenge_mode_combo();
         SetWindowTextW(desc_w, mod_display_desc(entry).c_str());
         const auto &mode = config.challenge_mode;
-        const bool random = mode == L"randomlock";
+        const bool random = extra_modes && mode == L"randomlock";
         const bool active = mode != L"normal";
-        const bool can_update = !entry.url.empty() && port_ok && has_upd;
+        const bool can_update = mod_has_download(entry) && port_ok && has_upd;
         if (can_update) {
             const std::wstring upd_st =
                 S(L"Actualización disponible: v", L"Update available: v") +
@@ -992,12 +1202,18 @@ void refresh_selected_mod_ui() {
             ShowWindow(action_w, on_mods ? SW_SHOW : SW_HIDE);
         }
         EnableWindow(GetDlgItem(window, ID_CHALLENGE_SEED), random);
-        const wchar_t *hint = S(L"Elige una dificultad y pulsa Guardar o Jugar.",
-                                L"Choose a difficulty and press Save or Play.");
+        const wchar_t *hint = extra_modes
+            ? S(L"Elige una dificultad y pulsa Guardar o Jugar.",
+                L"Choose a difficulty and press Save or Play.")
+            : S(L"Modo Hard disponible. Nuzlocke y Randomlock se activarán automáticamente con la versión 1.2 del mod.",
+                L"Hard mode available. Nuzlocke and Randomlock will unlock automatically with mod version 1.2.");
         if (mode == L"hard")
-            hint = S(L"Precios dobles, mejoras hasta el nivel 5, rivales más fuertes y la mitad de BP de combate.",
-                     L"Double prices, upgrades capped at level 5, stronger opponents and half the battle BP.");
-        else if (mode == L"nuzlocke")
+            hint = extra_modes
+                ? S(L"Precios dobles, mejoras hasta el nivel 5, rivales más fuertes y la mitad de BP de combate.",
+                    L"Double prices, upgrades capped at level 5, stronger opponents and half the battle BP.")
+                : S(L"Precios x1.5, mejoras limitadas por torneo, rivales más fuertes y menos BP. Nuzlocke y Randomlock se activarán en la v1.2.",
+                    L"1.5x prices, per-tournament upgrade caps, stronger opponents and lower BP. Nuzlocke and Randomlock unlock in v1.2.");
+        else if (extra_modes && mode == L"nuzlocke")
             hint = S(L"Incluye Hard. La tienda ofrece un atributo por especie y bloquea la recompra de Bakugan perdidos.",
                      L"Includes Hard. The shop offers one attribute per species and blocks repurchases of lost Bakugan.");
         else if (random)
@@ -1018,6 +1234,22 @@ void refresh_selected_mod_ui() {
         SetWindowTextW(GetDlgItem(window, ID_CARD_INFO), complete ? mod_display_desc(entry).c_str() :
             S(L"Faltan archivos de cartas. Vuelve a instalar el paquete del launcher.",
               L"Missing card files. Reinstall the launcher package."));
+        HWND update_w = GetDlgItem(window, ID_CARD_UPDATE);
+        if (update_w) {
+            const bool updatable = mod_has_download(entry) && port_ok && entry.enabled;
+            if (is_this_busy) {
+                SetWindowTextW(update_w, S(L"Actualizando…", L"Updating…"));
+                EnableWindow(update_w, FALSE);
+                ShowWindow(update_w, on_mods ? SW_SHOW : SW_HIDE);
+            } else if (updatable && (!st.installed || has_upd)) {
+                SetWindowTextW(update_w, st.installed && has_upd ? S(L"Actualizar", L"Update")
+                                                                 : S(L"Instalar", L"Install"));
+                EnableWindow(update_w, !mod_busy ? TRUE : FALSE);
+                ShowWindow(update_w, on_mods ? SW_SHOW : SW_HIDE);
+            } else {
+                ShowWindow(update_w, SW_HIDE);
+            }
+        }
         return;
     }
     SetWindowTextW(desc_w, mod_display_desc(entry).c_str());
@@ -1057,7 +1289,7 @@ void refresh_selected_mod_ui() {
         if (!st.version.empty())
             st_text += L" (v" + player::utf8_wide(st.version) + L")";
         st_text += S(L" · Al día.", L" · Up to date.");
-    } else if (entry.url.empty() && entry.kind == "online_multiplayer") {
+    } else if (!mod_has_download(entry) && entry.kind == "online_multiplayer") {
         st_text = S(L"No instalado (pruebas internas: instala el ZIP del mod).",
                     L"Not installed (internal test: install the mod ZIP).");
     } else {
@@ -1081,7 +1313,7 @@ void refresh_selected_mod_ui() {
     }
 
     const bool bundled = bakugan::mods::bundled_kind(entry.kind);
-    const bool direct = can_direct_install_kind(entry.kind) && !entry.url.empty();
+    const bool direct = can_direct_install_kind(entry.kind) && mod_has_download(entry);
     if (disabled_remote) {
         ShowWindow(action_w, SW_HIDE);
     } else if (is_this_busy) {
@@ -1094,7 +1326,7 @@ void refresh_selected_mod_ui() {
         SetWindowTextW(action_w, S(L"Ver en GitHub", L"View on GitHub"));
         EnableWindow(action_w, TRUE);
         ShowWindow(action_w, on_mods ? SW_SHOW : SW_HIDE);
-    } else if (entry.kind == "online_multiplayer" && entry.url.empty()) {
+    } else if (entry.kind == "online_multiplayer" && !mod_has_download(entry)) {
         SetWindowTextW(action_w, S(L"Instalar ZIP…", L"Install ZIP…"));
         EnableWindow(action_w, !mod_busy ? TRUE : FALSE);
         ShowWindow(action_w, on_mods ? SW_SHOW : SW_HIDE);
@@ -1115,7 +1347,8 @@ void refresh_selected_mod_ui() {
         ShowWindow(action_w, SW_HIDE);
     }
 
-    const bool show_remove = on_mods && st.installed && !bakugan::mods::bundled_kind(entry.kind);
+    const bool show_remove = on_mods && st.installed &&
+        (!bakugan::mods::bundled_kind(entry.kind) || entry.kind == "female_mc");
     ShowWindow(remove_w, show_remove ? SW_SHOW : SW_HIDE);
     if (show_remove) {
         SetWindowTextW(remove_w, S(L"Quitar", L"Remove"));
@@ -1150,7 +1383,7 @@ void refresh_selected_mod_ui() {
     } else if (entry.kind == "hd_textures") {
         hint = S(L"También puedes activar o quitar este pack desde la pestaña Ajustes.",
                  L"You can also toggle or remove this pack from the Settings tab.");
-    } else if (entry.kind == "white_naga" || entry.kind == "extra_players") {
+    } else if (entry.kind == "white_naga" || entry.kind == "extra_players" || entry.kind == "female_mc") {
         hint = S(L"Compatible con la edición PAL BLES00758. Pulsa Guardar o Jugar tras activarlo.",
                  L"Compatible with PAL BLES00758. Press Save or Play after enabling it.");
     }
@@ -1201,7 +1434,7 @@ bool winhttp_download_file(const std::wstring &url, const std::filesystem::path 
 
     WinHttpHandle connect{WinHttpConnect(session.h, host, uc.nPort ? uc.nPort : INTERNET_DEFAULT_HTTPS_PORT, 0)};
     if (!connect.h) {
-        out_error = L"No se pudo conectar a GitHub";
+        out_error = L"No se pudo conectar al servidor";
         return false;
     }
     WinHttpHandle request{WinHttpOpenRequest(connect.h, L"GET", path_buf, nullptr,
@@ -1474,15 +1707,15 @@ void start_mod_download(const bakugan::mods::ModEntry &entry) {
     if (mod_busy)
         return;
     if (bakugan::mods::bundled_kind(entry.kind) &&
-        (region_is_ntscu() || entry.sha256.empty() || entry.version.empty() ||
-         entry.install_dir != (entry.kind == "white_naga" ? "white_naga" : "alice_hal_g"))) {
+        ((entry.kind != "anime_cards" && region_is_ntscu()) || entry.sha256.empty() ||
+         entry.version.empty() || entry.install_dir != bakugan::mods::pack_name(entry.kind))) {
         message(S(L"Paquete PAL incompatible o incompleto.", L"Incompatible or incomplete PAL package."));
         return;
     }
+    const auto download_urls = bakugan::mods::candidate_download_urls(entry);
     if (!bakugan::mods::is_safe_id(entry.id) || !bakugan::mods::is_safe_id(entry.install_dir) ||
         !bakugan::mods::is_safe_zip_prefix(entry.zip_prefix) ||
-        entry.url.empty() || !bakugan::mods::is_safe_github_url(entry.url) ||
-        !bakugan::mods::is_valid_sha256(entry.sha256)) {
+        download_urls.empty() || !bakugan::mods::is_valid_sha256(entry.sha256)) {
         message(S(L"Entrada de mod inválida en el catálogo.", L"Invalid mod entry in catalog."));
         return;
     }
@@ -1495,31 +1728,45 @@ void start_mod_download(const bakugan::mods::ModEntry &entry) {
 
     HWND target = window;
     const auto root = mods_root_dir();
-    std::thread([entry, mod_name, root, target] {
+    std::thread([entry, download_urls, mod_name, root, target] {
         auto *res = new ModDonePayload{entry.id, false, {}};
         const auto tmp_zip = root / (L"_tmp_" + player::utf8_wide(entry.id) + L".zip.part");
         const auto tmp_dir = root / (L"_tmp_extract_" + player::utf8_wide(entry.id));
         std::error_code ec;
         std::string actual_sha;
         const bool en = ui_english;
-        const bool dl_ok = winhttp_download_file(
-            player::utf8_wide(entry.url), tmp_zip, actual_sha, res->error,
-            [target, mod_name, en](int pct) {
-                auto *line = new std::wstring(
-                    (en ? L"Downloading " : L"Descargando ") + mod_name + L"… " +
-                    std::to_wstring(pct) + L" %");
-                if (!PostMessageW(target, WM_APP_MOD_PROGRESS, 0, reinterpret_cast<LPARAM>(line)))
-                    delete line;
-            });
-        if (!dl_ok) {
-            if (!PostMessageW(target, WM_APP_MOD_DONE, 0, reinterpret_cast<LPARAM>(res)))
-                delete res;
-            return;
+        bool dl_ok = false;
+        std::wstring last_error;
+        for (const auto &candidate : download_urls) {
+            std::error_code rm_ec;
+            std::filesystem::remove(tmp_zip, rm_ec);
+            actual_sha.clear();
+            std::wstring candidate_error;
+            const bool fetched = winhttp_download_file(
+                player::utf8_wide(candidate), tmp_zip, actual_sha, candidate_error,
+                [target, mod_name, en](int pct) {
+                    auto *line = new std::wstring(
+                        (en ? L"Downloading " : L"Descargando ") + mod_name + L"\u2026 " +
+                        std::to_wstring(pct) + L" %");
+                    if (!PostMessageW(target, WM_APP_MOD_PROGRESS, 0, reinterpret_cast<LPARAM>(line)))
+                        delete line;
+                });
+            if (!fetched) {
+                last_error = candidate_error;
+                continue;
+            }
+            if (!entry.sha256.empty() && !bakugan::mods::detail::iequals(actual_sha, entry.sha256)) {
+                last_error = en ? L"SHA-256 mismatch (corrupted download)"
+                                : L"SHA-256 no coincide (descarga da\u00f1ada)";
+                continue;
+            }
+            dl_ok = true;
+            break;
         }
-        if (!entry.sha256.empty() && !bakugan::mods::detail::iequals(actual_sha, entry.sha256)) {
-            std::filesystem::remove(tmp_zip, ec);
-            res->error = en ? L"SHA-256 mismatch (corrupted download)"
-                            : L"SHA-256 no coincide (descarga dañada)";
+        if (!dl_ok) {
+            std::error_code rm_ec;
+            std::filesystem::remove(tmp_zip, rm_ec);
+            res->error = last_error;
             if (!PostMessageW(target, WM_APP_MOD_DONE, 0, reinterpret_cast<LPARAM>(res)))
                 delete res;
             return;
@@ -1643,7 +1890,7 @@ void install_online_mod_from_zip() {
 void remove_mod_entry(const bakugan::mods::ModEntry &entry) {
     if (mod_busy)
         return;
-    if (bakugan::mods::bundled_kind(entry.kind)) return;
+    if (bakugan::mods::bundled_kind(entry.kind) && entry.kind != "female_mc") return;
     const std::wstring msg = S(L"¿Quitar ", L"Remove ") + mod_display_name(entry) + L"?";
     if (MessageBoxW(window, msg.c_str(), L"Bakugan: Battle Brawlers",
                     MB_YESNO | MB_ICONQUESTION) != IDYES)
@@ -1693,11 +1940,11 @@ void trigger_selected_mod_action() {
         ShellExecuteW(window, L"open", player::utf8_wide(entry.page).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         return;
     }
-    if (entry.kind == "online_multiplayer" && entry.url.empty()) {
+    if (entry.kind == "online_multiplayer" && !mod_has_download(entry)) {
         install_online_mod_from_zip();
         return;
     }
-    if (can_direct_install_kind(entry.kind) && !entry.url.empty()) {
+    if (can_direct_install_kind(entry.kind) && mod_has_download(entry)) {
         start_mod_download(entry);
         return;
     }
@@ -1934,10 +2181,107 @@ std::wstring fetch_latest_release_tag() {
     return extract_release_tag(location);
 }
 
+std::string sha256_file_hex(const std::filesystem::path &file_path) {
+    std::ifstream in(file_path, std::ios::binary);
+    if (!in)
+        return {};
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0 ||
+        BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0) != 0) {
+        if (hash) BCryptDestroyHash(hash);
+        if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+        return {};
+    }
+    std::vector<uint8_t> buf(65536);
+    bool ok = true;
+    while (in) {
+        in.read(reinterpret_cast<char *>(buf.data()), static_cast<std::streamsize>(buf.size()));
+        const std::streamsize got = in.gcount();
+        if (got > 0 && BCryptHashData(hash, buf.data(), static_cast<ULONG>(got), 0) != 0) {
+            ok = false;
+            break;
+        }
+    }
+    uint8_t digest[32]{};
+    std::string out;
+    if (ok && BCryptFinishHash(hash, digest, sizeof(digest), 0) == 0)
+        out = sha256_bytes_hex(digest);
+    BCryptDestroyHash(hash);
+    BCryptCloseAlgorithmProvider(alg, 0);
+    return out;
+}
+
+std::string fetch_release_zip_sha256(const std::wstring &tag) {
+    std::wstring ver = tag;
+    if (!ver.empty() && (ver.front() == L'v' || ver.front() == L'V'))
+        ver.erase(ver.begin());
+    const std::wstring sha_path =
+        L"/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/download/" + tag +
+        L"/Bakugan-Battle-Brawlers-Recomp-" + ver + L"-win64.zip.sha256";
+    std::string text;
+    if (!winhttp_fetch_text(RELEASE_HOST, sha_path.c_str(), text))
+        return {};
+    const size_t start = text.find_first_not_of(" \t\r\n");
+    if (start == std::string::npos)
+        return {};
+    const size_t end = text.find_first_of(" \t\r\n", start);
+    std::string token = bakugan::mods::detail::to_lower_str(
+        end == std::string::npos ? text.substr(start) : text.substr(start, end - start));
+    return bakugan::mods::is_valid_sha256(token) ? token : std::string{};
+}
+
 void start_update_check(HWND target) {
-    std::thread([target] {
+    const std::filesystem::path data_root = std::filesystem::path(path).parent_path();
+    const std::filesystem::path launcher_exe = std::filesystem::path(directory) / L"BakuganLauncher.exe";
+    std::thread([target, data_root, launcher_exe] {
         std::wstring tag = fetch_latest_release_tag();
-        if (tag.empty() || !is_newer_version(tag, CURRENT_VERSION))
+        if (tag.empty())
+            return;
+        bool update_available = is_newer_version(tag, CURRENT_VERSION);
+        if (!update_available) {
+            std::wstring ver = tag;
+            if (!ver.empty() && (ver.front() == L'v' || ver.front() == L'V'))
+                ver.erase(ver.begin());
+            if (ver == CURRENT_VERSION) {
+                const std::string remote_sha = fetch_release_zip_sha256(tag);
+                const std::string local_launcher_sha = sha256_file_hex(launcher_exe);
+                if (!remote_sha.empty() && !local_launcher_sha.empty()) {
+                    const auto state_path = data_root / L"release_sha256.txt";
+                    std::string saved_launcher, saved_tag, saved_zip;
+                    if (std::ifstream in(state_path); in) {
+                        std::string line;
+                        while (std::getline(in, line)) {
+                            if (!line.empty() && line.back() == '\r')
+                                line.pop_back();
+                            if (line.rfind("launcher=", 0) == 0)
+                                saved_launcher = line.substr(9);
+                            else if (line.rfind("tag=", 0) == 0)
+                                saved_tag = line.substr(4);
+                            else if (line.rfind("zip=", 0) == 0)
+                                saved_zip = line.substr(4);
+                        }
+                    }
+                    std::string tag_utf8;
+                    tag_utf8.reserve(tag.size());
+                    for (wchar_t ch : tag)
+                        tag_utf8.push_back(ch >= 0 && ch <= 0x7F ? static_cast<char>(ch) : '?');
+                    if (saved_launcher == local_launcher_sha && saved_tag == tag_utf8 && !saved_zip.empty()) {
+                        if (saved_zip != remote_sha)
+                            update_available = true;
+                    } else {
+                        std::error_code ec;
+                        std::filesystem::create_directories(data_root, ec);
+                        if (std::ofstream out(state_path, std::ios::trunc); out) {
+                            out << "launcher=" << local_launcher_sha << "\n";
+                            out << "tag=" << tag_utf8 << "\n";
+                            out << "zip=" << remote_sha << "\n";
+                        }
+                    }
+                }
+            }
+        }
+        if (!update_available)
             return;
         auto *payload = new std::wstring(std::move(tag));
         if (!PostMessageW(target, WM_APP_UPDATE_AVAILABLE, 0, reinterpret_cast<LPARAM>(payload)))
@@ -2325,6 +2669,17 @@ void launch() {
         startup.hStdError = log;
         startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
     }
+    // Release SDL HID handles before starting the game: closing a Nintendo
+    // Switch Pro Controller in SDL3 sends a hardware IMU-off / simple-mode
+    // teardown, which would kill the game's gyroscope 1.5 s after startup if
+    // the launcher still held the device open until WM_DESTROY.
+    KillTimer(window, 1);
+    pads.close(true);
+    auto restore_pads = [&]() {
+        std::string ignored;
+        pads.init(ignored);
+        SetTimer(window, 1, 16, nullptr);
+    };
     PROCESS_INFORMATION process{};
     BOOL started = CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr,
                                   log != INVALID_HANDLE_VALUE, 0, nullptr, directory.c_str(),
@@ -2332,6 +2687,7 @@ void launch() {
     if (!started) {
         DWORD error = GetLastError();
         if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
+        restore_pads();
         message(S(L"No se pudo iniciar el juego. Error ", L"The game could not start. Error ") +
                 std::to_wstring(error));
         return;
@@ -2345,6 +2701,7 @@ void launch() {
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     if (aborted) {
+        restore_pads();
         std::wstring err_msg =
             (exit_code == 2 || exit_code == STATUS_ILLEGAL_INSTRUCTION)
                 ? S(L"BakuganRecomp.exe se cerró al arrancar (código ",
@@ -2925,9 +3282,16 @@ void create_controls() {
     current_build_tab = -1;
     add(L"BUTTON", S(L"Ajustes", L"Settings"), ID_TAB_SETTINGS, 444, 52, 114, 34, WS_TABSTOP);
     add(L"BUTTON", L"Mods", ID_TAB_MODS, 566, 52, 114, 34, WS_TABSTOP);
-    label(S(L"Idioma del launcher", L"Launcher language"), 710, 35, 254);
-    combo(ID_UI_LANG, 710, 57, 254,
-          {S(L"Automático (Windows)", L"Automatic (Windows)"), L"Español", L"English"});
+    label(S(L"Idioma", L"Language"), 700, 26, 138);
+    HWND ui_lang_combo = combo(ID_UI_LANG, 700, 48, 138, {});
+    for (const auto &code : ui_language_codes()) {
+        const std::wstring text = ui_language_label(code);
+        SendMessageW(ui_lang_combo, CB_ADDSTRING, 0, (LPARAM)text.c_str());
+    }
+    label(S(L"Tema", L"Theme"), 848, 26, 128);
+    HWND theme_combo = combo(ID_LAUNCHER_THEME, 848, 48, 128, {});
+    for (const auto &option : theme_options())
+        SendMessageW(theme_combo, CB_ADDSTRING, 0, (LPARAM)option.label.c_str());
 
     current_build_tab = static_cast<int>(LauncherTab::Settings);
     label(S(L"Pantalla y gráficos", L"Display and graphics"), 32, 136, 270);
@@ -2946,13 +3310,13 @@ void create_controls() {
                      L"30 native FPS; FSR 3.1 interpolates in compatible battles."),
         0, 32, 339, 268, 40);
     label(S(L"Idioma del juego", L"Game language"), 32, 388, 131);
-    if (region_is_ntscu())
-        combo(ID_LANG, 168, 384, 132,
-              {S(L"Automático", L"Automatic"), L"English", L"Français"});
-    else
-        combo(ID_LANG, 168, 384, 132,
-              {S(L"Automático", L"Automatic"), L"Español", L"English",
-               L"Français", L"Deutsch", L"Italiano", L"Nederlands", L"Svenska"});
+    {
+        HWND lang_combo = combo(ID_LANG, 168, 384, 132, {}, 270);
+        for (const auto &code : active_language_codes()) {
+            const std::wstring text = language_label(code);
+            SendMessageW(lang_combo, CB_ADDSTRING, 0, (LPARAM)text.c_str());
+        }
+    }
     add(L"BUTTON", S(L"Texturas HD", L"HD textures"), ID_HD_TEX, 32, 427, 150, 24,
         BS_AUTOCHECKBOX | WS_TABSTOP);
     add(L"BUTTON", S(L"Instalar", L"Install"), ID_HD_INSTALL, 188, 425, 112, 26, WS_TABSTOP);
@@ -3042,6 +3406,7 @@ void create_controls() {
     add(L"BUTTON", L"Anime HD", ID_CARD_HD, 692, 270, 268, 248, WS_TABSTOP);
     add(L"BUTTON", S(L"Usar cartas originales", L"Use original cards"),
         ID_CARD_ORIGINAL, 404, 536, 556, 38, WS_TABSTOP);
+    add(L"BUTTON", S(L"Actualizar cartas", L"Update cards"), ID_CARD_UPDATE, 404, 590, 268, 40, WS_TABSTOP);
 
     add(L"STATIC", S(L"Dificultad", L"Difficulty"), ID_CHALLENGE_LABEL, 404, 362, 240, 24);
     combo(ID_CHALLENGE_MODE, 404, 390, 240,
@@ -3090,12 +3455,12 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CTLCOLORLISTBOX: {
         HBRUSH brush = launcher_theme::control_color((HWND)lp, (HDC)wp, (HWND)lp == status);
         if (msg == WM_CTLCOLORSTATIC && (HWND)lp == GetDlgItem(window, ID_UPDATE_INFO))
-            SetTextColor((HDC)wp, RGB(237, 191, 113));
+            SetTextColor((HDC)wp, launcher_theme::highlight_color());
         if (msg == WM_CTLCOLORSTATIC && (HWND)lp == GetDlgItem(window, ID_MODS_SUMMARY)) {
             int upd = 0, nw = 0;
             count_mod_alerts(upd, nw);
             if (upd + nw > 0)
-                SetTextColor((HDC)wp, RGB(237, 191, 113));
+                SetTextColor((HDC)wp, launcher_theme::highlight_color());
         }
         return (LRESULT)brush;
     }
@@ -3278,6 +3643,10 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                     L" disabled. Press Save or Play to apply it.")));
                 }
             }
+        } else if (id == ID_CARD_UPDATE) {
+            if (selected_mod_index >= 0 &&
+                selected_mod_index < static_cast<int>(mod_catalog.size()))
+                start_mod_download(mod_catalog[selected_mod_index]);
         } else if (id == ID_MOD_ACTION)
             trigger_selected_mod_action();
         else if (id == ID_MOD_REMOVE) {
@@ -3293,7 +3662,10 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             config.skip_intro = checked(ID_SKIP_INTRO);
         else if (id == ID_CHALLENGE_MODE && HIWORD(wp) == CBN_SELCHANGE) {
             const int mode = selected(ID_CHALLENGE_MODE);
-            if (mode >= 0 && mode < static_cast<int>(std::size(kChallengeValues))) {
+            const int max_modes = challenge_extra_modes_unlocked()
+                ? static_cast<int>(std::size(kChallengeValues))
+                : 2;
+            if (mode >= 0 && mode < max_modes) {
                 config.challenge_mode = kChallengeValues[mode];
                 refresh_mods_list();
                 refresh_selected_mod_ui();
@@ -3301,8 +3673,10 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         else if (id == ID_UPDATE_OPEN)
             start_game_update();
-        else if (id == ID_UI_LANG && HIWORD(wp) == CBN_SELCHANGE) {
+        else if ((id == ID_UI_LANG || id == ID_LAUNCHER_THEME) && HIWORD(wp) == CBN_SELCHANGE) {
             read_controls();
+            apply_ui_language();
+            apply_launcher_theme();
             PostMessageW(window, WM_APP_REBUILD, 0, 0);
         } else if (id == ID_DEFAULTS) {
             if (editing_keyboard())
@@ -3328,6 +3702,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             mod_catalog_loaded_remote = payload->fetched_remote;
             mod_catalog = std::move(payload->catalog);
             session_new_mod_ids = std::move(payload->new_ids);
+            sync_challenge_mode_combo();
             refresh_mods_list();
             refresh_selected_mod_ui();
             update_hd_button();
@@ -3369,9 +3744,19 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 if (is_mod_toggleable(*entry) && !bakugan::mods::bundled_kind(entry->kind))
                     set_mod_enabled(*entry, true);
-                message(mod_display_name(*entry) +
-                        S(L" instalado correctamente. Pulsa Guardar o Jugar.",
-                          L" installed successfully. Press Save or Play."));
+                if (entry->kind == "plugin") {
+                    message(mod_display_name(*entry) +
+                            S(L" instalado. Reinicia el launcher para cargar el plugin.",
+                              L" installed. Restart the launcher to load the plugin."));
+                } else if (entry->kind == "anime_cards") {
+                    message(mod_display_name(*entry) +
+                            S(L" actualizado. Pulsa Guardar o Jugar para aplicarlo.",
+                              L" updated. Press Save or Play to apply it."));
+                } else {
+                    message(mod_display_name(*entry) +
+                            S(L" instalado correctamente. Pulsa Guardar o Jugar.",
+                              L" installed successfully. Press Save or Play."));
+                }
             } else {
                 message(S(L"Mod instalado correctamente.", L"Mod installed successfully."));
             }
@@ -3635,6 +4020,12 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
     path = player::config_path();
     std::wstring error;
     player::load(config, path, &error);
+    remove_legacy_anime_cards_fix();
+    {
+        const auto profile_root = std::filesystem::path(path).parent_path();
+        launcher_plugins::initialize(profile_root / L"mods", profile_root,
+                                     launcher_plugins::wide_to_utf8(config.disabled_plugins));
+    }
     // Store appends the optional launcher choice to the usual --play arguments.
     if (show_launcher && !game_arg.empty())
         SetEnvironmentVariableW(L"PS3_VFS_ROOT", game_arg.c_str());
@@ -3645,6 +4036,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
     }
     LocalFree(argv);
     launcher_theme::initialize(directory);
+    apply_launcher_theme();
+    apply_ui_language();
     std::string input_error;
     pads.init(input_error);
     INITCOMMONCONTROLSEX common{sizeof(common), ICC_BAR_CLASSES};
@@ -3686,5 +4079,6 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
         }
     }
     launcher_theme::shutdown();
+    launcher_plugins::shutdown();
     return 0;
 }

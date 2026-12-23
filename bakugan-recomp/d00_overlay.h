@@ -32,7 +32,7 @@ struct D00Overlay {
     // Disjoint virtual offset range strictly above real D00.ARC (ends at 0x70BE61B0) and < 2 GiB (signed u32 safe).
     static constexpr uint32_t kVirtualBase = 0x72000000u;
     static constexpr uint32_t kVirtualStride = 0x00400000u; // 4 MiB per overridden entry
-    static constexpr size_t kMaxVirtualEntries = 32u;       // 0x72000000 .. 0x79FFFFFF
+    static constexpr size_t kMaxVirtualEntries = 48u;       // 0x72000000 .. 0x7DFFFFFF
 
     bool active = false;
     std::vector<uint8_t> d00_bin;

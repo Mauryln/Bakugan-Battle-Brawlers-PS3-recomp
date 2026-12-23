@@ -35,11 +35,13 @@
 #include "online_overlay.h"
 #endif
 #include "cellPad.h"
+#include "cellSysutil.h"
 #include "input_bridge.h"
 #include "input_context.h"
 #include "portrait_patch.h"
 #include "store_patch.h"
 #include "challenge_mode.h"
+#include "pt_br_captions.h"
 
 /* BLUS30356 moved every function after the recompiled 0x2B412C function down
  * by 0x70 bytes, so the US lift names them func_<US VA>. Alias the EU names
@@ -268,6 +270,33 @@ void bakugan_install_pause_trace()
     ppu_register_function(bakugan::port_va(0x002E3930u), pad_update_start_pressed);
     ppu_register_function(0x00114CB4, trace_pause_task);
     ps3_hle_register_ctx(0x8B72CDA1, "cellPadGetData", trace_pad_report);
+}
+
+/* The PAL disc has no Portuguese language pack. PT-BR is an in-memory overlay
+ * over the English base resources, so the guest must see the English slot. */
+static void ptbr_sysutil_get_system_param_int(ppu_context *ctx)
+{
+    const s32 id = static_cast<s32>(ctx->gpr[3]);
+    const u32 value_ea = static_cast<u32>(ctx->gpr[4]);
+    const char *lang = std::getenv("PS3_LANG");
+    if (id == CELL_SYSUTIL_SYSTEMPARAM_ID_LANG && value_ea && lang &&
+        _stricmp(lang, "pt-br") == 0) {
+        vm_write32(value_ea, static_cast<uint32_t>(CELL_SYSUTIL_LANG_ENGLISH_US));
+        ctx->gpr[3] = 0; // CELL_OK
+        return;
+    }
+    ctx->gpr[3] = static_cast<uint64_t>(static_cast<int64_t>(
+        cellSysutilGetSystemParamInt(id, value_ea)));
+}
+
+void bakugan_install_ptbr_language()
+{
+    const char *lang = std::getenv("PS3_LANG");
+    if (lang && _stricmp(lang, "pt-br") == 0) {
+        ps3_hle_register_ctx(0x40E895D3u, "cellSysutilGetSystemParamInt",
+                             ptbr_sysutil_get_system_param_int);
+        printf("[pt-br] guest language mapped to English base; resource overrides active\n");
+    }
 }
 
 static bakugan::PortraitPatchCache s_portrait_cache;
@@ -2651,16 +2680,51 @@ bool bakugan::realtime_cutscene_active()
            !rsx_d3d12_backend_video_active();
 }
 
+static float read_guest_float32(uint32_t addr)
+{
+    const uint32_t bits = vm_read32(addr);
+    float value;
+    std::memcpy(&value, &bits, sizeof(value));
+    return std::isfinite(value) ? value : 0.0f;
+}
+
 static void cutscene_task_update(ppu_context* ctx)
 {
     const auto task = static_cast<uint32_t>(ctx->gpr[3]);
     // CutScene::CCutSceneTask drives the real-time timeline in states 0..3.
     // Its last state can still draw a fade before the task retires.
     constexpr uint32_t kCutSceneTaskVtable = bakugan::port_va(0x0068D8B0u);
-    if (ctx->gpr[2] == kModuleToc && valid_guest_ptr(task) &&
-        vm_read32(task) == kCutSceneTaskVtable && vm_read32(task + 0x14) <= 3)
+    const bool is_cutscene = ctx->gpr[2] == kModuleToc && valid_guest_ptr(task) &&
+                             vm_read32(task) == kCutSceneTaskVtable;
+    const uint32_t state_before = is_cutscene ? vm_read32(task + 0x14) : 4u;
+    if (is_cutscene && state_before <= 3) {
         s_cutscene_tick.store(uint64_t{cellGcm_flip_request_count()} + 1, std::memory_order_relaxed);
+        bakugan::ptbr::caption_runtime().on_task_begin(task);
+    }
     func_0024433C(ctx);
+    if (!is_cutscene)
+        return;
+    bakugan::ptbr::CutSceneSample sample{};
+    sample.task_ptr = task;
+    if (state_before <= 2 && valid_guest_ptr(task)) {
+        sample.task_state = vm_read32(task + 0x14);
+        sample.task_arg = vm_read32(task + 0x20);
+        sample.task_aux = vm_read32(task + 0x1C);
+        sample.task_flags = vm_read32(task + 0x24);
+        sample.task_extra = vm_read32(task + 0x28);
+        const uint32_t cs = vm_read32(task + 0x18);
+        if (valid_guest_ptr(cs)) {
+            sample.cs_ptr = cs;
+            sample.cs_state = vm_read32(cs + 0x6FC);
+            sample.cs_710 = vm_read32(cs + 0x710);
+            sample.cs_708 = read_guest_float32(cs + 0x708);
+            sample.cs_time = read_guest_float32(cs + 0x730);
+        }
+    } else {
+        sample.task_state = 4;
+        sample.cs_state = 7;
+    }
+    bakugan::ptbr::caption_runtime().on_task_update(sample);
 }
 
 static void trace_boot_movies(ppu_context* ctx)

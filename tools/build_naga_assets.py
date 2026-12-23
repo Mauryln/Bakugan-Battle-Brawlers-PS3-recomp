@@ -449,6 +449,32 @@ def patch_drago_u1_root_names(raw: bytes) -> bytes:
     return bytes(out)
 
 
+_SPHERE_TEXTURE_RENAMES = (
+    (b"00_Dragonoid_P_n_FI.gtf", b"66_Naga_P_n_FI.gtf"),
+    (b"00_Dragonoid_P_FI.gtf", b"66_Naga_P_FI.gtf"),
+    (b"00_Dragonoid_P_n", b"66_Naga_P_n"),
+    (b"00_Dragonoid_P", b"66_Naga_P"),
+)
+
+
+def rename_naga_sphere_textures(raw: bytes) -> bytes:
+    """Keep the Naga sphere from sharing Dragonoid's global GTF/material names."""
+    out = bytearray(raw)
+    for old, new in _SPHERE_TEXTURE_RENAMES:
+        if len(new) > len(old):
+            raise ValueError("Replacement name exceeds its fixed table slot")
+        needle = old + b"\x00"
+        replacement = new + b"\x00" * (len(needle) - len(new))
+        pos = 0
+        while True:
+            pos = out.find(needle, pos)
+            if pos < 0:
+                break
+            out[pos : pos + len(needle)] = replacement
+            pos += len(needle)
+    return bytes(out)
+
+
 def build_combined_1(p1: bytes, u1: bytes) -> bytes:
     """Merge *_P_1.bin and *_U_1.bin into *_1.bin (0x40 container header, 6 pairs)."""
     if struct.unpack_from(">I", p1, 0)[0] != 0x0C or struct.unpack_from(">I", u1, 0)[0] != 0x0C:
@@ -499,7 +525,7 @@ def build_naga_assets(vfs_root: Path, out_dir: Path, portrait_path: Path | None 
     p2_par = bytearray(drago_p2[p2_par_off : p2_par_off + p2_par_sz])
     recolor_gtf_in_par(p2_par, 0, map_rgb565_naga_sphere)
     drago_p2[p2_par_off : p2_par_off + p2_par_sz] = p2_par
-    naga_p2_raw = bytes(drago_p2)
+    naga_p2_raw = rename_naga_sphere_textures(bytes(drago_p2))
 
     # 815: Monster animations (Dragonoid _U_1 idx 47 -> rebind root node names to Naga across all 13 clips)
     drago_u1_raw = decompress_segs(read_d00_entry(arc_path, entries, 47))

@@ -1,0 +1,12 @@
+{
+    "id": "themes",
+    "version": "1.0",
+    "kind": "plugin",
+    "api_version": 1,
+    "dll": "BakuganThemes.dll",
+    "targets": ["launcher"],
+    "name_es": "Temas del launcher",
+    "name_en": "Launcher themes",
+    "desc_es": "Añade temas visuales al launcher. Incluye Tokyo Night y Tokyo Night Storm; se actualiza sin recompilar el launcher.",
+    "desc_en": "Adds visual themes to the launcher. Includes Tokyo Night and Tokyo Night Storm; updates without rebuilding the launcher."
+}

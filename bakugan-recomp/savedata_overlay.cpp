@@ -49,6 +49,7 @@ extern "C" unsigned cellGcm_flip_request_count();
 
 #include "cellSaveData.h"
 #include "challenge_mode.h"
+#include "pt_br_captions.h"
 #include "rsx_d3d12_backend.h"
 #ifdef BAKUGAN_LAN_BUILD
 #include "extra_players_ui.inc"
@@ -78,6 +79,7 @@ constexpr int   kHitNone       = -3;
 constexpr UINT PICKER_SRV = 0;
 constexpr UINT DIAGNOSTICS_SRV = 1;
 constexpr UINT ONLINE_SRV = 2;
+constexpr UINT CAPTION_SRV = 3;
 constexpr UINT HUD_WIDTH = 352;
 constexpr UINT HUD_HEIGHT = 116;
 std::atomic<bool> exit_overlay_ready{false};
@@ -130,7 +132,7 @@ struct OverlayState {
     ID3D12PipelineState* pso;
     ID3D12DescriptorHeap* srv_heap;
     ID3D12DescriptorHeap* rtv_heap;
-    OverlayCanvas picker, diagnostics, online;
+    OverlayCanvas picker, diagnostics, online, captions;
     ULONGLONG next_hud_update;
 
     /* GDI+ */
@@ -800,7 +802,7 @@ bool build_resources(void* device_ptr)
     }
 
     D3D12_DESCRIPTOR_HEAP_DESC heap{};
-    heap.NumDescriptors = 3;
+    heap.NumDescriptors = 4;
     heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&g.srv_heap)))) {
@@ -1240,7 +1242,12 @@ int overlay_record(void*, void* command_list, void* target, u32, const rsx_d3d12
 #else
     const bool online_want = false;
 #endif
-    if ((!active && exit == player::ExitDialog::Closed && !frame->diagnostics && !online_want) || !g.gdiplus_ready) {
+    std::string caption_text;
+    const uint64_t caption_now = bakugan::ptbr::steady_ms();
+    const bool caption_want = !active && exit == player::ExitDialog::Closed &&
+                              bakugan::ptbr::caption_runtime().current_text(caption_now, caption_text);
+    if ((!active && exit == player::ExitDialog::Closed && !frame->diagnostics &&
+         !online_want && !caption_want) || !g.gdiplus_ready) {
         last_exit = player::ExitDialog::Closed;
         return 0;
     }
@@ -1290,6 +1297,43 @@ int overlay_record(void*, void* command_list, void* target, u32, const rsx_d3d12
     if (exit == player::ExitDialog::Closed)
         last_exit = exit;
 
+    if (caption_want) {
+        static std::string cached_text;
+        static int cached_width = 0;
+        if (cached_text != caption_text || cached_width != int(content.width) ||
+            !g.captions.bitmap) {
+            const auto bitmap = bakugan::ptbr::caption_runtime().render_text(
+                caption_text, int(content.width));
+            if (bitmap.width > 0 && bitmap.height > 0 &&
+                create_canvas_upload(g.captions, UINT(bitmap.width), UINT(bitmap.height),
+                                     CAPTION_SRV)) {
+                BitmapData bits{};
+                const Rect area(0, 0, bitmap.width, bitmap.height);
+                if (g.captions.bitmap->LockBits(&area, ImageLockModeWrite,
+                                                PixelFormat32bppPARGB, &bits) == Ok) {
+                    auto *dst = static_cast<uint8_t *>(bits.Scan0);
+                    for (int y = 0; y < bitmap.height; ++y)
+                        memcpy(dst + ptrdiff_t(y) * bits.Stride,
+                               bitmap.bgra.data() + size_t(y) * bitmap.width * 4,
+                               size_t(bitmap.width) * 4);
+                    g.captions.bitmap->UnlockBits(&bits);
+                    if (upload_canvas(g.captions)) {
+                        cached_text = caption_text;
+                        cached_width = int(content.width);
+                    }
+                }
+            }
+        }
+        if (g.captions.width && g.captions.height && g.captions.bitmap) {
+            const int x = int(content.x) + (int(content.width) - int(g.captions.width)) / 2;
+            const int bottom = int(content.y) + int(content.height * 0.88);
+            const int y = std::max(int(content.y), bottom - int(g.captions.height));
+            const rsx_d3d12_output_rect rect{
+                u32(std::max(0, x)), u32(std::max(0, y)), g.captions.width, g.captions.height};
+            draw_canvas(list, g.captions, CAPTION_SRV, rect, rtv);
+        }
+    }
+
 #ifdef BAKUGAN_LAN_BUILD
     if (online_want && create_canvas_upload(g.online, content.width, content.height, ONLINE_SRV)) {
         Graphics ogr(g.online.bitmap.get());
@@ -1336,6 +1380,7 @@ void overlay_shutdown(void*)
     g.picker = {};
     g.diagnostics = {};
     g.online = {};
+    g.captions = {};
     if (g.srv_heap) { g.srv_heap->Release(); g.srv_heap = nullptr; }
     if (g.rtv_heap) { g.rtv_heap->Release(); g.rtv_heap = nullptr; }
     if (g.pso) { g.pso->Release(); g.pso = nullptr; }

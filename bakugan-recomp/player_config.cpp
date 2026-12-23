@@ -281,6 +281,46 @@ static std::wstring choose(const std::wstring &s, std::initializer_list<const wc
             return s;
     return fallback;
 }
+static std::wstring ascii_lower(std::wstring s) {
+    for (auto &ch : s)
+        ch = (wchar_t)towlower(ch);
+    return s;
+}
+static std::wstring sanitize_code(const std::wstring &raw, const std::wstring &fallback,
+                                  bool allow_extra) {
+    const std::wstring s = ascii_lower(raw);
+    if (s.empty() || s.size() > 48)
+        return fallback;
+    for (wchar_t c : s) {
+        const bool ok = (c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9') || c == L'-' ||
+                        (allow_extra && (c == L'_' || c == L':' || c == L'.'));
+        if (!ok)
+            return fallback;
+    }
+    return s;
+}
+static std::wstring sanitize_id_list(const std::wstring &raw) {
+    std::wstring out;
+    size_t start = 0;
+    while (start <= raw.size()) {
+        const size_t comma = raw.find(L',', start);
+        std::wstring item = ascii_lower(raw.substr(start, comma == std::wstring::npos
+                                                               ? std::wstring::npos
+                                                               : comma - start));
+        const auto begin = item.find_first_not_of(L" \t");
+        const auto end = item.find_last_not_of(L" \t");
+        item = begin == std::wstring::npos ? L"" : item.substr(begin, end - begin + 1);
+        if (!item.empty() && sanitize_code(item, L"", true) == item) {
+            if (!out.empty())
+                out += L',';
+            out += item;
+        }
+        if (comma == std::wstring::npos)
+            break;
+        start = comma + 1;
+    }
+    return out;
+}
 std::wstring binding_text(Binding b) {
     static const wchar_t *prefix[] = {L"none", L"key", L"mouse", L"button", L"axis+", L"axis-"};
     return std::wstring(prefix[(int)b.kind]) + L":" + std::to_wstring(b.code);
@@ -421,10 +461,12 @@ bool load(Config &c, const std::wstring &path, std::wstring *error, bool migrate
         c.aa_mode = L"off";
     else
         c.aa_mode = L"smaa";
-    c.language = choose(get(L"Player", L"Language", c.language, path),
-                        {L"auto", L"en", L"fr", L"es", L"de", L"it", L"nl", L"sv"}, c.language);
-    c.ui_language = choose(get(L"Player", L"LauncherLanguage", c.ui_language, path),
-                           {L"auto", L"en", L"es"}, c.ui_language);
+    c.language = sanitize_code(get(L"Player", L"Language", c.language, path), L"auto", false);
+    c.ui_language = sanitize_code(get(L"Player", L"LauncherLanguage", c.ui_language, path),
+                                  L"auto", false);
+    c.launcher_theme = sanitize_code(get(L"Launcher", L"Theme", c.launcher_theme, path),
+                                     L"default", true);
+    c.disabled_plugins = sanitize_id_list(get(L"Plugins", L"Disabled", L"", path));
     std::wstring aniso_raw = lower_ws(first_set(L"Anisotropy", L"anisotropic", L"16"));
     int a = 16;
     if (aniso_raw == L"off")
@@ -449,6 +491,7 @@ bool load(Config &c, const std::wstring &path, std::wstring *error, bool migrate
     const auto style = get(L"Mods", L"CardStyle", L"0", path);
     c.card_style = style == L"1" ? 1 : style == L"2" ? 2 : 0;
     c.extra_players = get(L"Mods", L"ExtraPlayers", L"1", path) == L"1";
+    c.female_mc = get(L"Mods", L"FemaleMC", L"0", path) == L"1";
     c.seen_mod_ids = get(L"Mods", L"SeenCatalogIds", L"", path);
     c.skip_intro = get(L"Player", L"SkipIntro", L"0", path) == L"1";
     c.game_path = get(L"Game", L"Path", L"", path);
@@ -525,6 +568,9 @@ bool save(const Config &c, const std::wstring &path, std::wstring *error) {
     put(L"Player", L"Version", L"1");
     put(L"Player", L"Language", c.language);
     put(L"Player", L"LauncherLanguage", c.ui_language);
+    put(L"Launcher", L"Theme", c.launcher_theme);
+    if (!c.disabled_plugins.empty())
+        put(L"Plugins", L"Disabled", c.disabled_plugins);
     put(L"Player", L"SkipIntro", c.skip_intro ? L"1" : L"0");
     if (!c.game_path.empty())
         put(L"Game", L"Path", c.game_path);
@@ -544,6 +590,7 @@ bool save(const Config &c, const std::wstring &path, std::wstring *error) {
     put(L"Mods", L"WhiteNaga", c.white_naga ? L"1" : L"0");
     put(L"Mods", L"CardStyle", std::to_wstring(c.card_style));
     put(L"Mods", L"ExtraPlayers", c.extra_players ? L"1" : L"0");
+    put(L"Mods", L"FemaleMC", c.female_mc ? L"1" : L"0");
     if (!c.seen_mod_ids.empty())
         put(L"Mods", L"SeenCatalogIds", c.seen_mod_ids);
     put(L"Input", L"Mode", std::to_wstring((int)c.input));
@@ -671,20 +718,24 @@ std::wstring card_pack(int style) {
     wchar_t exe[32768];
     const DWORD n = GetModuleFileNameW(nullptr, exe, 32768);
     if (!n || n >= 32768) return {};
-    const auto dir = std::filesystem::path(exe).parent_path() / L"assets" / L"launcher" / L"cards" /
-                     (style == 1 ? L"anime_cards" : L"hd_anime_card_back_design");
+    const auto app = std::filesystem::path(exe).parent_path();
+    const auto resolved = bakugan::mods::resolve_pack(
+        std::filesystem::path(data_root()), app, std::string_view("anime_cards"));
+    const wchar_t *folder = style == 1 ? L"anime_cards" : L"hd_anime_card_back_design";
+    const auto dir = !resolved.empty() ? resolved / folder : app / L"assets" / L"launcher" /
+                                                                 L"cards" / folder;
     std::error_code ec;
-    for (const auto *file : {L"e6e82b363d233698.png", L"25393db6aded1ec1.png", L"2bbd13b42d56256f.png"})
+    for (const auto *file : {L"0ef18737970963bd.png", L"e6e82b363d233698.png",
+                             L"25393db6aded1ec1.png", L"2bbd13b42d56256f.png"})
         if (!std::filesystem::is_regular_file(dir / file, ec)) return {};
-    if (style == 1 && !std::filesystem::is_regular_file(dir / L"0ef18737970963bd.png", ec)) return {};
     return dir.wstring();
 }
 
-std::wstring pal_pack(const std::wstring &profile, bool naga) {
+std::wstring pal_pack(const std::wstring &profile, std::string_view kind) {
     wchar_t exe[32768];
     const DWORD n = GetModuleFileNameW(nullptr, exe, 32768);
     if (!n || n >= 32768) return {};
-    return bakugan::mods::resolve_pack(profile, std::filesystem::path(exe).parent_path(), naga).wstring();
+    return bakugan::mods::resolve_pack(profile, std::filesystem::path(exe).parent_path(), kind).wstring();
 }
 
 void apply_environment(const Config &c, const std::wstring &path, bool pal) {
@@ -714,10 +765,13 @@ void apply_environment(const Config &c, const std::wstring &path, bool pal) {
     env(L"PS3_ONLINE_MOD", c.online_multiplayer ? L"1" : L"0");
     {
         const auto profile = std::filesystem::path(path).parent_path().wstring();
-        const auto naga = pal && c.white_naga ? pal_pack(profile, true) : L"";
+        const auto naga = pal && c.white_naga ? pal_pack(profile, "white_naga") : L"";
         env(L"PS3_MOD_NAGA", naga.empty() ? L"0" : L"1");
         env(L"PS3_MOD_NAGA_DIR", naga);
-        env(L"PS3_EXTRA_PLAYERS", pal && c.extra_players ? pal_pack(profile, false) : L"");
+        env(L"PS3_EXTRA_PLAYERS", pal && c.extra_players ? pal_pack(profile, "extra_players") : L"");
+        const auto female = pal && c.female_mc ? pal_pack(profile, "female_mc") : L"";
+        env(L"PS3_MOD_FEMALE_MC", female.empty() ? L"0" : L"1");
+        env(L"PS3_MOD_FEMALE_MC_DIR", female);
     }
     env(L"PS3_SKIP_INTRO", c.skip_intro ? L"1" : L"0");
     env(L"PS3_CHALLENGE_MODE", c.challenge_mode);

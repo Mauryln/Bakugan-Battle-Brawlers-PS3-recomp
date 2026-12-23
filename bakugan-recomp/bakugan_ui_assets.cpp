@@ -72,6 +72,7 @@ bool find_par_gtf(const std::vector<uint8_t> &par, std::string_view target_name,
 
 std::string default_lang_suffix() {
     if (const char *env = std::getenv("PS3_LANG"); env && *env) {
+        if (_stricmp(env, "pt-br") == 0) return ""; // patched English base
         if (_stricmp(env, "es") == 0 || std::strcmp(env, "3") == 0) return "_spa";
         if (_stricmp(env, "fr") == 0 || std::strcmp(env, "2") == 0) return "_fre";
         if (_stricmp(env, "de") == 0 || std::strcmp(env, "4") == 0) return "_ger";

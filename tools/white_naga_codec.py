@@ -14,7 +14,7 @@ import struct
 from collections import Counter
 from pathlib import Path
 
-from build_naga_assets import compress_segs, decompress_segs
+from build_naga_assets import compress_segs, decompress_segs, rename_naga_sphere_textures
 
 GROUPS = ("body", "wing_l", "wing_r", "foot_r", "foot_l", "neck", "head", "horn")
 PARENTS = {"body": None, "wing_l": "body", "wing_r": "body", "foot_l": "body",
@@ -402,7 +402,7 @@ def build_sphere(model_path: Path,phase2_dir: Path) -> tuple[bytes,bytes]:
                 raise ValueError("The rigid group hierarchy disagrees with the guest")
     mesh_data=model["meshes"]
     meshes={key:prepare_mesh(mesh_data[key],pivots[key]) for key in GROUPS}
-    template=decompress_segs((phase2_dir/"814.bin").read_bytes())
+    template=rename_naga_sphere_textures(decompress_segs((phase2_dir/"814.bin").read_bytes()))
     motion=decompress_segs((phase2_dir/"813.bin").read_bytes())
     old=slots(template)
     source=[template[o:o+n] for o,n in old[:3]]

@@ -114,9 +114,8 @@ inline bool apply_hidden_bakugan_store_patch(uint8_t *vm, size_t vm_size) {
     // Terrorclaw (idx 29, sp=50): enable Ventus (WI); 50_Terrorclaw_WI is already linked at 0x5FE218.
     vm[kStoreTerrorclawVa + 17] = 1u;
 
-    // Manion (sp=56): D00.BIN 5391 (WA) and 5385 (DA) share the exact +0..+5 bundle layout of 655/661/667.
-    detail::write_be32(vm + kModelManionRowVa + 4, 5391u);
-    detail::write_be32(vm + kModelManionRowVa + 16, 5385u);
+    // Manion (sp=56): WA/DA keep vanilla bundle 655. D00 5391/5385 contain an
+    // unfinished sphere rig (Dragonoid outline mesh and mismatched bind poses).
 
     // Manion (idx 31, sp=56): 5000 BP, WA/EA/LI/DA/WI.
     detail::write_be32(vm + kStoreManionVa + 4, 5000u);

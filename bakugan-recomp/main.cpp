@@ -1359,12 +1359,17 @@ int main(int argc, char** argv)
             set_default("PS3_ONLINE_MOD", cfg.online_multiplayer ? L"1" : L"0");
             const auto profile = player::data_root();
             const auto naga = cfg.white_naga
-                                  ? player::pal_pack(profile, true) : L"";
+                                  ? player::pal_pack(profile, "white_naga") : L"";
             set_default("PS3_MOD_NAGA", naga.empty() ? L"0" : L"1");
             if (!naga.empty() && !getenv("PS3_MOD_NAGA_DIR"))
                 _wputenv_s(L"PS3_MOD_NAGA_DIR", naga.c_str());
             if (cfg.extra_players && !getenv("PS3_EXTRA_PLAYERS"))
-                _wputenv_s(L"PS3_EXTRA_PLAYERS", player::pal_pack(profile, false).c_str());
+                _wputenv_s(L"PS3_EXTRA_PLAYERS", player::pal_pack(profile, "extra_players").c_str());
+            const auto female = cfg.female_mc
+                                    ? player::pal_pack(profile, "female_mc") : L"";
+            set_default("PS3_MOD_FEMALE_MC", female.empty() ? L"0" : L"1");
+            if (!female.empty() && !getenv("PS3_MOD_FEMALE_MC_DIR"))
+                _wputenv_s(L"PS3_MOD_FEMALE_MC_DIR", female.c_str());
             set_default("PS3_SKIP_INTRO", cfg.skip_intro ? L"1" : L"0");
             set_default("PS3_CHALLENGE_MODE", cfg.challenge_mode);
             set_default("PS3_CHALLENGE_SEED", std::to_wstring(cfg.challenge_seed));
@@ -1374,6 +1379,15 @@ int main(int argc, char** argv)
                 _wputenv_s(L"PS3_PLAYER_CONFIG", wpath.c_str());
             }
             if (cfg.language != L"auto") set_default("PS3_LANG", cfg.language);
+            /* PT-BR patches the English base resources in memory; keep the
+             * locale-specific pack isolated from custom textures and HD packs. */
+            if (cfg.language == L"pt-br") {
+                const auto ptbr_dir = std::filesystem::path(player::data_root()) /
+                                      L"mods" / L"pt_br";
+                std::error_code ec;
+                if (std::filesystem::is_directory(ptbr_dir, ec))
+                    _wputenv_s(L"BAKUGAN_PT_BR_DIR", ptbr_dir.c_str());
+            }
         } else {
             fprintf(stderr, "[boot] invalid player.ini; using defaults\n");
         }
@@ -1444,6 +1458,7 @@ int main(int argc, char** argv)
                 PS3_ENV_FRAME_GEN, "PS3_FPS_CAP", "PS3_TICK_HZ", "PS3_WINDOW_MODE",
                 "PS3_WINDOW_MONITOR", "PS3_LANG", "PS3_ANISO",
                 "PS3_LOD_BIAS", "PS3_GRADE", "PS3_BUTTON_PROMPTS", "PS3_DS_MUSIC", "PS3_ONLINE_MOD",
+                "PS3_MOD_FEMALE_MC", "PS3_MOD_FEMALE_MC_DIR",
                 "SPU_INTERP_UNLIFTED", "RSX_ACCUM_FRAME", "GCM_FULL_FRAMES",
                 "RSX_PACK_WORKERS", "RSX_DXC_PATH", "RSX_VS_DUMP_HASH", "PAD_REPLAY", "PAD_CLOCK",
                 "PS3_SAVEDATA_CHOICE"};
@@ -1592,6 +1607,8 @@ int main(int argc, char** argv)
 #endif
     extern void bakugan_install_pause_trace();
     bakugan_install_pause_trace();
+    extern void bakugan_install_ptbr_language();
+    bakugan_install_ptbr_language();
     extern void bakugan_install_pc_input();
     bakugan_install_pc_input();
     if (store_patched) {

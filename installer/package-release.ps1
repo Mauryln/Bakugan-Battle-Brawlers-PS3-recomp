@@ -1,10 +1,10 @@
 ﻿# Assemble the Windows release without removing previous packages.
 param([string]$BuildDir, [switch]$Preview, [switch]$SkipReleaseNotes,
-      [string]$ReuseSetupPath, [string]$ReleaseDir)
+      [string]$ReuseSetupPath, [string]$ReuseUninstallerPath, [string]$ReleaseDir)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$version = '1.5.3'
+$version = '1.5.3.2'
 if ($ReleaseDir) {
     $rel = (Resolve-Path -LiteralPath $ReleaseDir).Path
     if (-not (Test-Path -LiteralPath $rel -PathType Container)) {
@@ -13,7 +13,7 @@ if ($ReleaseDir) {
 } else {
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmssfff'
     $rel = Join-Path $root "diagnostics\release-$version-$stamp"
-    & (Join-Path $PSScriptRoot 'build.ps1') -BuildDir $BuildDir -OutputDir $rel -ReuseSetupPath $ReuseSetupPath
+    & (Join-Path $PSScriptRoot 'build.ps1') -BuildDir $BuildDir -OutputDir $rel -ReuseSetupPath $ReuseSetupPath -ReuseUninstallerPath $ReuseUninstallerPath
 }
 
 foreach ($binary in @('BakuganSetup.exe', 'payload\BakuganSetup.exe', 'payload\BakuganLauncher.exe', 'payload\BakuganRecomp.exe', 'payload\BakuganRecomp-US.exe', 'payload\Uninstall.exe')) {

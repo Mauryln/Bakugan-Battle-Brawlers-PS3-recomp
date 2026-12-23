@@ -2,6 +2,7 @@
 #include <array>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <cstdint>
 #include "graphics_config.h"
 
@@ -53,6 +54,8 @@ enum class ButtonPromptStyle : int { PlayStation = 0, Xbox = 1, Nintendo = 2, Ke
 struct Config {
     std::wstring render_resolution = L"" PS3_DEFAULT_RENDER_RESOLUTION, display_mode = L"borderless";
     std::wstring aa_mode = L"smaa", language = L"auto", ui_language = L"auto";
+    std::wstring launcher_theme = L"default";
+    std::wstring disabled_plugins;
     std::wstring lod_bias = L"0", grade = L"off";
     std::wstring frame_gen = bakugan::FRAME_GEN_OFF;
     std::wstring button_prompts = L"auto";
@@ -80,6 +83,7 @@ struct Config {
     bool online_multiplayer = false;
     bool white_naga = true;
     bool extra_players = true;
+    bool female_mc = false;
     std::wstring seen_mod_ids;
     bool skip_intro = false;
     std::wstring game_path;
@@ -94,7 +98,7 @@ const BindingMap &gamepad_bindings(const Config &config, GamepadProfile profile,
 bool has_input_overrides(const Config& config);
 std::wstring data_root();
 std::wstring card_pack(int style);
-std::wstring pal_pack(const std::wstring &profile, bool naga);
+std::wstring pal_pack(const std::wstring &profile, std::string_view kind);
 bool save_data_root(const std::wstring &dir, std::wstring *error = nullptr);
 std::wstring config_path();
 bool load(Config &config, const std::wstring &path, std::wstring *error = nullptr, bool migrate = true);

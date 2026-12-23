@@ -266,7 +266,8 @@ inline uint16_t map_rgb565(uint16_t c565, PortraitStyle style)
  * 04_Tigrerra_LI, 13_Hydranoid_DA) so recolored Bakugan match native attribute
  * materials, preserve golden/metallic horns & eyes, and keep smooth shadows.
  * Attributes: 0=Pyrus(FI), 1=Aquos(WA), 2=Subterra(EA), 3=Haos(LI), 4=Darkus(DA), 5=Ventus(WI). */
-inline uint16_t map_rgb565_attr(uint16_t c565, uint32_t src_attr, uint32_t dst_attr)
+inline uint16_t map_rgb565_attr(uint16_t c565, uint32_t src_attr, uint32_t dst_attr,
+                                bool gold_as_accent = false)
 {
     if (src_attr == dst_attr || src_attr >= 6u || dst_attr >= 6u)
         return c565;
@@ -345,8 +346,12 @@ inline uint16_t map_rgb565_attr(uint16_t c565, uint32_t src_attr, uint32_t dst_a
     }
 
     /* Keep golden/metallic details (Dragonoid's horn, claws, crests, trims) golden! */
-    if (is_gold_detail)
-        return c565;
+    if (is_gold_detail) {
+        if (!gold_as_accent)
+            return c565;
+        is_gold_detail = false;
+        is_accent = true;
+    }
 
     /* Smooth continuous luminance normalization anchored at 0 (no shadow step or clipping).
      * Works for both dark spheres (V~0.14) and brighter battle monsters (V~0.30..0.85). */
@@ -436,6 +441,67 @@ inline uint16_t map_rgb565_attr(uint16_t c565, uint32_t src_attr, uint32_t dst_a
     const uint16_t gi = static_cast<uint16_t>(clamp01(g) * 63.0f + 0.5f);
     const uint16_t bi = static_cast<uint16_t>(clamp01(b) * 31.0f + 0.5f);
     return static_cast<uint16_t>((ri << 11) | (gi << 5) | bi);
+}
+
+/* Fortress only ships its native Pyrus bundle; for Darkus its golden wing
+ * blades/trim must become Darkus violet instead of staying gold. */
+inline uint16_t map_rgb565_fortress_darkus(uint16_t c565)
+{
+    return map_rgb565_attr(c565, 0u, 4u, true);
+}
+
+inline bool manion_sphere_wing_block(uint32_t block_index, size_t byte_len)
+{
+    if (byte_len < 524288u) // 1024x1024 DXT1 sphere level 0
+        return false;
+    size_t offset = 0;
+    size_t level_bytes = 524288u;
+    uint32_t grid = 256u;
+    while (level_bytes >= 8u && grid >= 1u) {
+        const size_t blocks = level_bytes / 8u;
+        if (block_index < offset + blocks) {
+            const uint32_t local = static_cast<uint32_t>(block_index - offset);
+            const uint32_t bx = local % grid;
+            const uint32_t by = local / grid;
+            const float u = (static_cast<float>(bx) + 0.5f) / static_cast<float>(grid);
+            const float v = (static_cast<float>(by) + 0.5f) / static_cast<float>(grid);
+            return u >= 0.405f && u <= 0.635f && v >= 0.060f && v <= 0.385f;
+        }
+        offset += blocks;
+        level_bytes /= 4u;
+        grid /= 2u;
+    }
+    return false;
+}
+
+/* Manion's EA/Subterra texture has golden wing blades spanning shaded values
+ * (hue ~44..64, e.g. h50 s70% v40..80) that the generic Subterra "bright gold"
+ * rule only preserves at v>=0.72, leaving them half-recolored. Keep that whole
+ * gold range intact only inside the wing blades' UV region, then delegate the
+ * rest to the native attribute palette. */
+inline uint16_t map_rgb565_manion_from_subterra(uint16_t c565, uint32_t dst_attr,
+                                                bool allow_gold)
+{
+    if (dst_attr == 2u || dst_attr >= 6u)
+        return c565;
+    if (allow_gold) {
+        float r = static_cast<float>((c565 >> 11) & 31u) / 31.0f;
+        float g = static_cast<float>((c565 >> 5) & 63u) / 63.0f;
+        float b = static_cast<float>(c565 & 31u) / 31.0f;
+        float h_deg = 0.0f, s = 0.0f, v = 0.0f;
+        rgb_to_hsv(r, g, b, h_deg, s, v);
+        if (s >= 0.40f && h_deg >= 44.0f && h_deg <= 64.0f && v >= 0.30f) {
+            if (dst_attr == 4u) {
+                hsv_to_rgb(268.0f, clamp01(std::max(s, 0.58f)), clamp01(0.28f + v * 0.52f), r, g, b);
+                const uint16_t ri = static_cast<uint16_t>(clamp01(r) * 31.0f + 0.5f);
+                const uint16_t gi = static_cast<uint16_t>(clamp01(g) * 63.0f + 0.5f);
+                const uint16_t bi = static_cast<uint16_t>(clamp01(b) * 31.0f + 0.5f);
+                return static_cast<uint16_t>((ri << 11) | (gi << 5) | bi);
+            }
+            return c565;
+        }
+    }
+    return map_rgb565_attr(c565, 2u, dst_attr);
 }
 
 inline const char* attr_code2(uint32_t attr)
@@ -685,6 +751,96 @@ inline void recolor_dxt5_rgb565_attr(uint8_t* blocks, size_t byte_len,
         const uint16_t c1 = portrait_detail::read_le16(blocks + p + 10u);
         portrait_detail::write_le16(blocks + p + 8u, portrait_detail::map_rgb565_attr(c0, src_attr, dst_attr));
         portrait_detail::write_le16(blocks + p + 10u, portrait_detail::map_rgb565_attr(c1, src_attr, dst_attr));
+    }
+}
+
+inline void recolor_dxt1_rgb565_manion_from_subterra(uint8_t* blocks, size_t byte_len,
+                                                     uint32_t dst_attr)
+{
+    if (dst_attr == 2u || dst_attr >= 6u)
+        return;
+    for (size_t p = 0; p + 8u <= byte_len; p += 8u) {
+        const uint16_t c0 = portrait_detail::read_le16(blocks + p);
+        const uint16_t c1 = portrait_detail::read_le16(blocks + p + 2u);
+        uint32_t cbits = portrait_detail::read_le32(blocks + p + 4u);
+        const bool allow_gold = portrait_detail::manion_sphere_wing_block(static_cast<uint32_t>(p / 8u), byte_len);
+        uint16_t nc0 = portrait_detail::map_rgb565_manion_from_subterra(c0, dst_attr, allow_gold);
+        uint16_t nc1 = portrait_detail::map_rgb565_manion_from_subterra(c1, dst_attr, allow_gold);
+        if (c0 > c1) {
+            if (nc0 < nc1) {
+                std::swap(nc0, nc1);
+                cbits ^= 0x55555555u;
+            } else if (nc0 == nc1) {
+                if (nc0 < 0xFFFFu)
+                    ++nc0;
+                else if (nc1 > 0u)
+                    --nc1;
+            }
+        } else if (nc0 > nc1) {
+            std::swap(nc0, nc1);
+            uint32_t swapped = 0;
+            for (unsigned k = 0; k < 32u; k += 2u) {
+                uint32_t v = (cbits >> k) & 3u;
+                if (v == 0u)
+                    v = 1u;
+                else if (v == 1u)
+                    v = 0u;
+                swapped |= (v << k);
+            }
+            cbits = swapped;
+        }
+        portrait_detail::write_le16(blocks + p, nc0);
+        portrait_detail::write_le16(blocks + p + 2u, nc1);
+        portrait_detail::write_le32(blocks + p + 4u, cbits);
+    }
+}
+
+inline void recolor_dxt1_rgb565_fortress_darkus(uint8_t* blocks, size_t byte_len)
+{
+    for (size_t p = 0; p + 8u <= byte_len; p += 8u) {
+        const uint16_t c0 = portrait_detail::read_le16(blocks + p);
+        const uint16_t c1 = portrait_detail::read_le16(blocks + p + 2u);
+        uint32_t cbits = portrait_detail::read_le32(blocks + p + 4u);
+        uint16_t nc0 = portrait_detail::map_rgb565_fortress_darkus(c0);
+        uint16_t nc1 = portrait_detail::map_rgb565_fortress_darkus(c1);
+        if (c0 > c1) {
+            if (nc0 < nc1) {
+                std::swap(nc0, nc1);
+                cbits ^= 0x55555555u;
+            } else if (nc0 == nc1) {
+                if (nc0 < 0xFFFFu)
+                    ++nc0;
+                else if (nc1 > 0u)
+                    --nc1;
+            }
+        } else if (nc0 > nc1) {
+            std::swap(nc0, nc1);
+            uint32_t swapped = 0;
+            for (unsigned k = 0; k < 32u; k += 2u) {
+                uint32_t v = (cbits >> k) & 3u;
+                if (v == 0u)
+                    v = 1u;
+                else if (v == 1u)
+                    v = 0u;
+                swapped |= (v << k);
+            }
+            cbits = swapped;
+        }
+        portrait_detail::write_le16(blocks + p, nc0);
+        portrait_detail::write_le16(blocks + p + 2u, nc1);
+        portrait_detail::write_le32(blocks + p + 4u, cbits);
+    }
+}
+
+inline void recolor_dxt5_rgb565_fortress_darkus(uint8_t* blocks, size_t byte_len)
+{
+    for (size_t p = 0; p + 16u <= byte_len; p += 16u) {
+        const uint16_t c0 = portrait_detail::read_le16(blocks + p + 8u);
+        const uint16_t c1 = portrait_detail::read_le16(blocks + p + 10u);
+        portrait_detail::write_le16(blocks + p + 8u,
+                                    portrait_detail::map_rgb565_fortress_darkus(c0));
+        portrait_detail::write_le16(blocks + p + 10u,
+                                    portrait_detail::map_rgb565_fortress_darkus(c1));
     }
 }
 
@@ -1043,10 +1199,18 @@ inline size_t patch_bakugan_model_par_for_attr(uint8_t* par, size_t par_size,
                 name_mut[end - 1u] = code[1];
             }
         }
-        if (v.fmt == 0x86u)
-            recolor_dxt1_rgb565_attr(v.pixels, v.size, src_attr, target_attr);
-        else
+        if (v.fmt == 0x86u) {
+            const bool is_fortress = (std::strncmp(tname, "28_Fortress_", 12u) == 0 ||
+                                      std::strncmp(tname, "28Fortress_u_", 13u) == 0);
+            if (src_attr == 2u && std::strncmp(tname, "56_Manion_", 10u) == 0)
+                recolor_dxt1_rgb565_manion_from_subterra(v.pixels, v.size, target_attr);
+            else if (src_attr == 0u && target_attr == 4u && is_fortress)
+                recolor_dxt1_rgb565_fortress_darkus(v.pixels, v.size);
+            else
+                recolor_dxt1_rgb565_attr(v.pixels, v.size, src_attr, target_attr);
+        } else {
             recolor_dxt5_rgb565_attr(v.pixels, v.size, src_attr, target_attr);
+        }
         const uint64_t post_hash = portrait_detail::fnv1a64(v.pixels, v.size);
         {
             std::lock_guard<std::mutex> lock(s_patched_mtx);
@@ -1118,6 +1282,7 @@ inline size_t patch_bakugan_portrait_par(uint8_t* par, size_t par_size,
             return 0;
         const PortraitPack3* src = nullptr;
         bool use_generic_recolor = false;
+        uint32_t generic_sp = 0xFFu;
         uint32_t generic_src_attr = 0xFFu;
         uint32_t generic_dst_attr = 0xFFu;
         if (std::strncmp(name0, "baku1_56_WA.gtf", 32) == 0) {
@@ -1136,6 +1301,7 @@ inline size_t patch_bakugan_portrait_par(uint8_t* par, size_t par_size,
                 return 0;
             }
             src = &cache->species_base[sp];
+            generic_sp = sp;
             generic_src_attr = cache->species_base_attr[sp];
             generic_dst_attr = dst_attr;
             use_generic_recolor = true;
@@ -1153,8 +1319,12 @@ inline size_t patch_bakugan_portrait_par(uint8_t* par, size_t par_size,
             if (require_dummy_hash && !portrait_detail::is_dummy_portrait_payload(dst.pixels, dst.size, k))
                 continue;
             std::memcpy(dst.pixels, src->pixels[k].data(), dst.size);
-            if (use_generic_recolor)
-                recolor_dxt5_rgb565_attr(dst.pixels, dst.size, generic_src_attr, generic_dst_attr);
+            if (use_generic_recolor) {
+                if (generic_sp == 28u && generic_src_attr == 0u && generic_dst_attr == 4u)
+                    recolor_dxt5_rgb565_fortress_darkus(dst.pixels, dst.size);
+                else
+                    recolor_dxt5_rgb565_attr(dst.pixels, dst.size, generic_src_attr, generic_dst_attr);
+            }
             ++patched;
         }
         return patched;
@@ -1240,7 +1410,10 @@ inline size_t patch_bakugan_portrait_par(uint8_t* par, size_t par_size,
                             continue;
                         std::memcpy(dst.pixels, src.pixels, dst.size);
                     }
-                    recolor_dxt5_rgb565_attr(dst.pixels, dst.size, src_attr, dst_attr);
+                    if (sp18 == 28u && src_attr == 0u && dst_attr == 4u)
+                        recolor_dxt5_rgb565_fortress_darkus(dst.pixels, dst.size);
+                    else
+                        recolor_dxt5_rgb565_attr(dst.pixels, dst.size, src_attr, dst_attr);
                     ++patched;
                 }
             }
