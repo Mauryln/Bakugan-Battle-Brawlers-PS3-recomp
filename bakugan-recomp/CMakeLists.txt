@@ -555,6 +555,11 @@ if(WIN32)
         target_compile_options(bakugan_fidelityfx PRIVATE /guard:cf)
         target_compile_options(BakuganLauncher PRIVATE /O2 /guard:cf)
     endif()
+    # Launcher sources and their embedded UTF-8 literals are UTF-8 without BOM.
+    target_compile_options(BakuganLauncher PRIVATE /utf-8)
+    target_compile_options(ModCatalogTest PRIVATE /utf-8)
+    target_compile_options(BakuganTestLocale PRIVATE /utf-8)
+    target_compile_options(LauncherPluginsTest PRIVATE /utf-8)
     set_property(TARGET BakuganLauncher PROPERTY MSVC_RUNTIME_LIBRARY
         "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     add_custom_target(bakugan_launcher_assets

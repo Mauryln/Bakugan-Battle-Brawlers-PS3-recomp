@@ -33,11 +33,11 @@ A focused update that fixes several Bakugan model/texture issues, introduces a m
 |---|---:|---:|---|---|
 | `BakuganRecomp.exe` | 60,092,416 | `0x395A4CD` | `782cfaffcc9fa0194ab4bcd4a1aefb2dca31e14f4a3ca70745114de6cdb79929` | [0/74](https://www.virustotal.com/gui/file/782cfaffcc9fa0194ab4bcd4a1aefb2dca31e14f4a3ca70745114de6cdb79929) |
 | `BakuganRecomp-US.exe` | 60,075,008 | `0x39517E6` | `6a7269a00a4b9fe7cbc0396e250fb208df66cba7bd63563667db18fcdf538ee7` | [0/74](https://www.virustotal.com/gui/file/6a7269a00a4b9fe7cbc0396e250fb208df66cba7bd63563667db18fcdf538ee7) |
-| `BakuganLauncher.exe` | 872,448 | `0xD5D29` | `f1baec4368631913f6754c038db922aceaee94379f49fa0fba2f8e97264f895a` | [0/74](https://www.virustotal.com/gui/file/f1baec4368631913f6754c038db922aceaee94379f49fa0fba2f8e97264f895a) |
+| `BakuganLauncher.exe` | 876,544 | `0xE173A` | `82a5aac42a21d85935d90d40c93d772ec578fc61879967f4197b14a498402216` | [0/74](https://www.virustotal.com/gui/file/82a5aac42a21d85935d90d40c93d772ec578fc61879967f4197b14a498402216) |
 | `BakuganThemes.dll` | 104,448 | `0x23DBE` | `4688a911646546a50ed81cf07c1eccd1f7ddadadd9ab5dad46f6cb8a218b80c7` | [0/74](https://www.virustotal.com/gui/file/4688a911646546a50ed81cf07c1eccd1f7ddadadd9ab5dad46f6cb8a218b80c7) |
 | `BakuganSetup.exe` | 78,848 | `0x22666` | `79415d902f287396b1fd9cc6496d433383755bb19f0c3b3d40becf5984a3f16e` | [0/74](https://www.virustotal.com/gui/file/79415d902f287396b1fd9cc6496d433383755bb19f0c3b3d40becf5984a3f16e) |
 | `Uninstall.exe` | 34,816 | `0x166C6` | `614d1522413fff8ed2cc2c4d960c01c0a9d4ee3de5c56fabc830900ef75df78b` | [0/74](https://www.virustotal.com/gui/file/614d1522413fff8ed2cc2c4d960c01c0a9d4ee3de5c56fabc830900ef75df78b) |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.3.2-win64.zip` | 158,630,767 | N/A | `6a6702dba8b10973d59df078c961be68d34bc8e590b0a78d0f3a021df4ab4281` | [0/74](https://www.virustotal.com/gui/file/6a6702dba8b10973d59df078c961be68d34bc8e590b0a78d0f3a021df4ab4281) |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.3.2-win64.zip` | 158,617,786 | N/A | `0b3dd0a693a3b9516aa65b419da1b4beb50cf10113f0873fc6e3410665b63137` | [0/74](https://www.virustotal.com/gui/file/0b3dd0a693a3b9516aa65b419da1b4beb50cf10113f0873fc6e3410665b63137) |
 | `Bakugan-Battle-Brawlers-Recomp-1.5.3.2-x86_64.AppImage` | 128,297,464 | N/A | `b90758bdf7ced350bc7586225f79372fe712c63a1f29fd3f4b03a87594495fd9` | Linux AppImage |
 
 ---

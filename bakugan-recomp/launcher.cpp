@@ -250,12 +250,16 @@ std::wstring ui_language_label(const std::wstring &code) {
     return label.empty() ? code : label;
 }
 
+bool pt_br_mod_installed();
+
 std::vector<std::wstring> active_language_codes() {
     std::vector<std::wstring> codes{L"auto"};
     if (region_is_ntscu()) {
         codes.insert(codes.end(), {L"en", L"fr"});
     } else {
-        codes.insert(codes.end(), {L"es", L"en", L"fr", L"de", L"it", L"nl", L"sv", L"pt-br"});
+        codes.insert(codes.end(), {L"es", L"en", L"fr", L"de", L"it", L"nl", L"sv"});
+        if (pt_br_mod_installed())
+            codes.push_back(L"pt-br");
     }
     for (const auto &language : launcher_plugins::game_languages()) {
         const auto code = launcher_plugins::utf8_to_wide(language.code);
@@ -263,6 +267,11 @@ std::vector<std::wstring> active_language_codes() {
             codes.push_back(code);
     }
     return codes;
+}
+
+bool language_is_available(const std::wstring &code) {
+    const auto codes = active_language_codes();
+    return std::find(codes.begin(), codes.end(), code) != codes.end();
 }
 
 std::vector<std::wstring> ui_language_codes() {
@@ -601,6 +610,8 @@ void fill_controls() {
         for (size_t i = 0; i < codes.size(); ++i)
             if (config.language == codes[i])
                 found = static_cast<int>(i);
+        if (std::find(codes.begin(), codes.end(), config.language) == codes.end())
+            config.language = L"auto";
         choose(ID_LANG, found);
     }
     {
@@ -647,6 +658,26 @@ void fill_controls() {
     update_mods_tab_badge();
     sync_mapping_modes();
     refresh_devices(true);
+}
+
+void refresh_language_combo() {
+    const HWND box = window ? GetDlgItem(window, ID_LANG) : nullptr;
+    if (!box)
+        return;
+    SendMessageW(box, CB_RESETCONTENT, 0, 0);
+    const auto codes = active_language_codes();
+    int found = 0;
+    for (size_t i = 0; i < codes.size(); ++i) {
+        const std::wstring text = language_label(codes[i]);
+        SendMessageW(box, CB_ADDSTRING, 0, (LPARAM)text.c_str());
+        if (config.language == codes[i])
+            found = static_cast<int>(i);
+    }
+    if (std::find(codes.begin(), codes.end(), config.language) == codes.end()) {
+        config.language = L"auto";
+        found = 0;
+    }
+    SendMessageW(box, CB_SETCURSEL, found, 0);
 }
 
 std::filesystem::path mods_root_dir() {
@@ -801,6 +832,10 @@ bool dir_has_any_file(const std::filesystem::path &dir) {
         }
     }
     return false;
+}
+
+bool pt_br_mod_installed() {
+    return dir_has_any_file(find_mod_dir(L"pt_br"));
 }
 
 bakugan::mods::InstalledMeta inspect_mod_state(const bakugan::mods::ModEntry &entry) {
@@ -1927,6 +1962,8 @@ void remove_mod_entry(const bakugan::mods::ModEntry &entry) {
     refresh_mods_list();
     refresh_selected_mod_ui();
     update_mods_tab_badge();
+    if (entry.id == "pt_br")
+        refresh_language_combo();
 }
 
 void trigger_selected_mod_action() {
@@ -3673,7 +3710,11 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         else if (id == ID_UPDATE_OPEN)
             start_game_update();
-        else if ((id == ID_UI_LANG || id == ID_LAUNCHER_THEME) && HIWORD(wp) == CBN_SELCHANGE) {
+        else if (id == ID_LANG && HIWORD(wp) == CBN_SELCHANGE) {
+            const auto codes = active_language_codes();
+            const int idx = std::clamp(selected(ID_LANG), 0, static_cast<int>(codes.size()) - 1);
+            config.language = codes[idx];
+        } else if ((id == ID_UI_LANG || id == ID_LAUNCHER_THEME) && HIWORD(wp) == CBN_SELCHANGE) {
             read_controls();
             apply_ui_language();
             apply_launcher_theme();
@@ -3770,6 +3811,8 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         refresh_mods_list();
         refresh_selected_mod_ui();
         update_mods_tab_badge();
+        if (res && res->ok && res->id == "pt_br")
+            refresh_language_combo();
         return 0;
     }
     case WM_APP_UPDATE_AVAILABLE: {
@@ -4026,6 +4069,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
         launcher_plugins::initialize(profile_root / L"mods", profile_root,
                                      launcher_plugins::wide_to_utf8(config.disabled_plugins));
     }
+    if (!language_is_available(config.language))
+        config.language = L"auto";
     // Store appends the optional launcher choice to the usual --play arguments.
     if (show_launcher && !game_arg.empty())
         SetEnvironmentVariableW(L"PS3_VFS_ROOT", game_arg.c_str());

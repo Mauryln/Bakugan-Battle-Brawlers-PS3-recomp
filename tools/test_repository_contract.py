@@ -49,6 +49,28 @@ def main():
     for option in manifest["prepare"]["options"]:
         if option["id"] in ("ds_music", "save_editor") and option.get("os") != ["windows"]:
             failures.append(f"AppRun cannot install {option['id']}")
+    mojibake = ("\u00c3\u00b1", "\u00c3\u00a7", "\u00c3\u00aa", "\u00e2\u20ac\u201d",
+                "\u00c2\u00b7", "\u00e2\u2013")
+    utf8_sources = [
+        "bakugan-recomp/launcher.cpp", "bakugan-recomp/launcher_theme.cpp",
+        "bakugan-recomp/launcher_plugins.cpp", "bakugan-recomp/launcher_theme.h",
+        "bakugan-recomp/launcher_plugins.h", "bakugan-recomp/player_config.cpp",
+        "bakugan-recomp/mod_catalog.h",
+        "tools/tests/launcher_plugins_test.cpp",
+        "tools/tests/fixtures/launcher_test_locale.cpp",
+    ]
+    for name in utf8_sources:
+        try:
+            text = (root / name).read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            failures.append(f"{name}: not valid UTF-8")
+            continue
+        for pattern in mojibake:
+            if pattern in text:
+                failures.append(f"{name}: mojibake sequence {pattern!r}")
+    cmake = (root / "bakugan-recomp/CMakeLists.txt").read_text(encoding="utf-8")
+    if not re.search(r"target_compile_options\(BakuganLauncher\b[^)]*/utf-8", cmake):
+        failures.append("BakuganLauncher must be compiled with /utf-8")
     if failures:
         raise SystemExit("\n".join(failures))
     print("PASS: maintained documentation links, game entry points and Store defaults")
