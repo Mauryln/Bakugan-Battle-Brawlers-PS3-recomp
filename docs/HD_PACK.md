@@ -61,7 +61,9 @@ release.
 El runtime busca el pack, por este orden, en `BAKUGAN_HD_TEXTURES_DIR`,
 `%LOCALAPPDATA%\BakuganRecomp\mods\hd_textures` (o `{data}/mods/hd_textures` con
 `RECOMPLAUNCHER_DATA`), `{data}/hd_textures` (instalaciones anteriores),
-`assets\hd_textures` junto al ejecutable y el directorio de trabajo.
+`assets\hd_textures` junto al ejecutable y el directorio de trabajo. También
+fusiona `mods\<mod>\hd_textures` de cada mod instalado para que aporte sus
+propios deltas HDP sin contaminar el pack vanilla.
 
 Herramientas:
 
@@ -71,6 +73,9 @@ Herramientas:
 - `tools/hd_manifest_union.py` — une manifiestos de varias sesiones.
 - `tools/hd_pack_release.py` — empaqueta el zip del mod (`hd_textures/manifest.json`
   + DDS) e imprime la URL y el SHA-256 para `recomplauncher.json`.
+- `tools/hd_pack_extra_players.py` — genera los `.hdp` del selector de personajes
+  modificado por el mod Alice & Hal-G (`selector/2321..2328.bin`) contra el atlas
+  HD `ab81…` y rellena `analysis/alice_hal_g/players/hd_textures`.
 
 ```powershell
 # 1) dump: BAKUGAN_DUMP_TEX=1 durante el recorrido; 2) unir sesiones

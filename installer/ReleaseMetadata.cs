@@ -6,5 +6,5 @@ using System.Reflection;
 
 internal static class ReleaseMetadata
 {
-    internal const string Version = "1.5.3.1";
+    internal const string Version = "1.5.3.2";
 }

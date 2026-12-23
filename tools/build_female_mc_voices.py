@@ -3,6 +3,10 @@
 Reads the seven PAL sound/<language>/gv_hero.pas banks from D00, applies a
 duration-exact pitch/formant transform and writes native PAR/SNDP banks under
 mods/female-mc/work. No source game file is modified.
+
+For external conversion, supply 7 x 4 files as english_AB.wav, spanish_CB.wav,
+etc. or english/VO_BATTLE_AB_HERO.wav under --input-wav-dir. Use the exported
+*_before.wav files as conversion sources, preserving the original timing.
 """
 from __future__ import annotations
 
@@ -178,100 +182,22 @@ def encode_adpcm(samples: np.ndarray, flags: bytes) -> bytes:
     return bytes(output)
 
 
-def resample_ratio(samples: np.ndarray, ratio: float) -> np.ndarray:
-    length = len(samples)
-    count = max(1, int(round(length / ratio)))
-    positions = np.arange(count, dtype=np.float64) * ratio
-    first = np.floor(positions).astype(np.int64)
-    taps = 8
-    offsets = np.arange(-taps + 1, taps + 1)
-    indices = first[:, None] + offsets[None, :]
-    distance = positions[:, None] - indices
-    weights = np.sinc(distance) * np.sinc(distance / taps)
-    weights[np.abs(distance) >= taps] = 0.0
-    weights /= weights.sum(axis=1, keepdims=True)
-    valid = (indices >= 0) & (indices < length)
-    values = np.where(valid, samples[np.clip(indices, 0, length - 1)], 0.0)
-    return np.sum(values * weights, axis=1)
+def pitch_median(samples, rate):
+    import parselmouth as pm
+
+    sound = pm.Sound(samples.astype(float), rate)
+    hz = sound.to_pitch(pitch_floor=85, pitch_ceiling=550).selected_array["frequency"]
+    if not np.any(hz > 0):
+        raise ValueError("No voiced frames detected")
+    return float(np.median(hz[hz > 0]))
 
 
-def wsola_stretch(samples: np.ndarray, output_length: int, rate: int) -> np.ndarray:
-    stretch = output_length / len(samples)
-    frame = 2 * max(64, int(round(0.016 * rate)))
-    hop = frame // 2
-    window = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(frame) / frame)
-    search = max(16, int(round(0.008 * rate)))
-    padded = np.concatenate([samples, np.zeros(frame + 2 * search + hop)])
-    output = np.zeros(output_length + frame)
-    norm = np.zeros_like(output)
-    previous = 0
-    index = 0
-    output_pos = 0
-    while output_pos < output_length:
-        ideal = int(round(output_pos / stretch))
-        if index == 0:
-            position = 0
-        else:
-            guide = padded[previous + hop:previous + hop + hop]
-            low = max(0, ideal - search)
-            high = min(len(padded) - frame, ideal + search)
-            if high < low:
-                position = max(0, min(len(padded) - frame, ideal))
-            else:
-                segment = padded[low:high + hop]
-                candidates = np.lib.stride_tricks.sliding_window_view(segment, hop)[:high - low + 1]
-                dots = candidates @ guide
-                energy = np.einsum("ij,ij->i", candidates, candidates)
-                correlation = dots / np.sqrt(energy * (guide @ guide) + 1e-12)
-                position = low + int(np.argmax(correlation))
-        output[output_pos:output_pos + frame] += padded[position:position + frame] * window
-        norm[output_pos:output_pos + frame] += window
-        previous = position
-        index += 1
-        output_pos += hop
-    result = np.zeros(output_length)
-    valid = norm[:output_length] > 1e-9
-    result[valid] = output[:output_length][valid] / norm[:output_length][valid]
-    return result
-
-
-def warp_formants(samples: np.ndarray, rate: int, ratio: float) -> np.ndarray:
-    if abs(ratio - 1.0) < 1e-6:
-        return samples.copy()
-    frame = 1024 if rate <= 32000 else 2048
-    hop = frame // 4
-    window = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(frame) / frame)
-    padding = frame
-    padded = np.concatenate([np.zeros(padding), samples, np.zeros(padding + frame)])
-    count = 1 + (len(padded) - frame) // hop
-    indices = np.arange(frame)[None, :] + hop * np.arange(count)[:, None]
-    frames = padded[indices] * window[None, :]
-    spectrum = np.fft.rfft(frames, axis=1)
-    log_magnitude = np.log(np.maximum(np.abs(spectrum), 1e-12))
-    cepstrum = np.fft.irfft(log_magnitude, n=frame, axis=1)
-    lifter = np.zeros(frame)
-    cutoff = max(8, int(round(rate / 500)))
-    lifter[:cutoff + 1] = 1.0
-    lifter[frame - cutoff:] = 1.0
-    envelope = np.fft.rfft(cepstrum * lifter[None, :], axis=1).real
-    bins = np.arange(envelope.shape[1], dtype=np.float64)
-    source = bins / ratio
-    lower = np.clip(np.floor(source).astype(np.int64), 0, envelope.shape[1] - 1)
-    upper = np.clip(lower + 1, 0, envelope.shape[1] - 1)
-    fraction = np.clip(source - np.floor(source), 0.0, 1.0)
-    warped = envelope[:, lower] * (1.0 - fraction)[None, :] + envelope[:, upper] * fraction[None, :]
-    gain = np.exp(np.clip(warped - envelope, -2.5, 2.5))
-    spectrum *= gain
-    filtered = np.fft.irfft(spectrum, n=frame, axis=1) * window[None, :]
-    output = np.zeros(len(padded))
-    norm = np.zeros(len(padded))
-    for index in range(count):
-        start = index * hop
-        output[start:start + frame] += filtered[index]
-        norm[start:start + frame] += window * window
-    valid = norm > 1e-9
-    output[valid] /= norm[valid]
-    return output[padding:padding + len(samples)]
+def pitch_adjustment(hz, semitones, fixed=False):
+    if fixed:
+        return semitones
+    # Battle cries already have a high fundamental. Taper the amount, not the
+    # voiced/unvoiced mix, to avoid pushing those cries up another major third.
+    return semitones * float(np.interp(hz, [225, 300, 350], [1., .71, .48]))
 
 
 def normalize_and_limit(samples: np.ndarray, reference: np.ndarray, rate: int, ceiling_db: float) -> np.ndarray:
@@ -296,20 +222,81 @@ def normalize_and_limit(samples: np.ndarray, reference: np.ndarray, rate: int, c
 
 
 def transform_voice(samples: np.ndarray, rate: int, pitch_semitones: float, formant_ratio: float,
-                    ceiling_db: float) -> np.ndarray:
+                    ceiling_db: float, fixed=False) -> np.ndarray:
     source = samples.astype(np.float64) / 32768.0
-    pitch_ratio = 2.0 ** (pitch_semitones / 12.0)
-    shifted = resample_ratio(source, pitch_ratio)
-    stretched = wsola_stretch(shifted, len(source), rate)
-    relative_formant = formant_ratio / pitch_ratio
-    if abs(relative_formant - 1.0) >= 1e-6:
-        stretched = warp_formants(stretched, rate, relative_formant)
+    import parselmouth as pm
+    from parselmouth.praat import call
+
+    median = pitch_median(source, rate)
+    target = median * 2**(pitch_adjustment(median, pitch_semitones, fixed)/12)
+    # Praat PSOLA uses separate controls for formant scale, median F0,
+    # pitch range and duration. Leave the last two at unity.
+    sound = call(pm.Sound(source, rate), "Change gender", 85, 550,
+                 formant_ratio, target, 1., 1.)
+    stretched = sound.values[0]
+    if sound.sampling_frequency != rate or abs(len(stretched)-len(source)) > 1:
+        raise ValueError("PSOLA altered the sample clock")
+    stretched = np.pad(stretched[:len(source)], (0, max(0, len(source)-len(stretched))))
+    if not np.isfinite(stretched).all():
+        raise ValueError("Invalid PSOLA output")
     result = normalize_and_limit(stretched, source, rate, ceiling_db)
     leading = 0
     while leading < len(source) and source[leading] == 0.0:
         leading += 1
     if leading >= 28:
         result[:28] = 0.0
+    return result
+
+
+def external_sources(directory: Path) -> dict:
+    """Check the entire input set before writing any banks."""
+    import parselmouth as pm
+
+    sources = {}
+    for language in LANGUAGES:
+        for name in CLIP_ORDER:
+            code = name.split("_")[2]
+            paths = (directory / f"{language}_{code}.wav",
+                     directory / language / Path(name).with_suffix(".wav"))
+            matches = [path for path in paths if path.is_file()]
+            if len(matches) != 1:
+                raise ValueError(f"Expected exactly one of {paths[0]} or {paths[1]}")
+            path = matches[0]
+            sound = pm.Sound(str(path))
+            mono = sound.values.mean(axis=0)
+            if not mono.size or not np.isfinite(mono).all() or np.ptp(mono) < 1e-7:
+                raise ValueError(f"Empty, silent or invalid audio: {path}")
+            sources[language, name] = (pm.Sound(mono, sound.sampling_frequency), {
+                "input_wav": path.relative_to(directory).as_posix(),
+                "input_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                "input_rate": sound.sampling_frequency,
+                "input_samples": len(mono),
+                "input_channels": sound.n_channels,
+            })
+    return sources
+
+
+def fit_external(sound, reference, rate, ceiling_db):
+    import parselmouth as pm
+
+    if sound.sampling_frequency != rate:
+        sound = sound.resample(rate, 50)
+    values = sound.values[0]
+    count = len(reference)
+    # Keep the original timing of short conversions. For longer takes remove
+    # trailing silence first, then compress time without raising the pitch.
+    if len(values) > count:
+        active = np.flatnonzero(np.abs(values) > np.max(np.abs(values)) * 1e-4)
+        if not len(active):
+            raise ValueError("Silent after resampling")
+        values = values[:max(count, int(active[-1]) + 1)]
+        if len(values) > count:
+            values = pm.Sound(values, rate).lengthen(85, 550, count / len(values)).values[0]
+    fitted = np.pad(values[:count], (0, max(0, count - len(values))))
+    result = normalize_and_limit(fitted, reference.astype(float) / 32768., rate, ceiling_db)
+    result[:28] = 0  # native silent PS-ADPCM block
+    if not np.isfinite(result).all() or np.ptp(result[28:]) < 1e-7:
+        raise ValueError("Invalid or silent fitted WAV")
     return result
 
 
@@ -325,17 +312,31 @@ def main() -> None:
     parser.add_argument("--usrdir", type=Path, default=ROOT / "game/PS3_GAME/USRDIR")
     parser.add_argument("--out", type=Path, default=ROOT / "mods/female-mc/work/voices")
     parser.add_argument("--analysis", type=Path, default=ROOT / "analysis/female_mc/voices")
-    parser.add_argument("--pitch-semitones", type=float, default=4.0)
-    parser.add_argument("--formant-ratio", type=float, default=1.15)
+    parser.add_argument("--input-wav-dir", type=Path,
+                        help="Import 28 converted WAVs, bypassing pitch and formant processing")
+    parser.add_argument("--pitch-semitones", type=float, default=2.8)
+    parser.add_argument("--fixed-pitch-shift", action="store_true",
+                        help="Apply the full semitone shift even to high battle cries")
+    parser.add_argument("--formant-ratio", type=float, default=1.06)
     parser.add_argument("--ceiling-db", type=float, default=-1.0)
     args = parser.parse_args()
 
+    try:
+        import parselmouth as pm
+    except ImportError:
+        parser.error("Use Python 3.12 with numpy and praat-parselmouth==0.4.7")
+    try:
+        sources = external_sources(args.input_wav_dir) if args.input_wav_dir else {}
+    except (ValueError, pm.PraatError) as exc:
+        parser.error(str(exc))
     entries = parse_d00_bin(args.usrdir / "D00.BIN")
     arc = args.usrdir / "D00.ARC"
     by_path = {name: (index, name) for index, name, _, _ in entries}
     manifest = {
         "format": "PAR v2 / SNDP PS-ADPCM mono",
         "parameters": {
+            "algorithm": "Praat PSOLA / fixed shift" if args.fixed_pitch_shift else "Praat PSOLA / adaptive median F0",
+            "parselmouth": pm.__version__,
             "pitch_semitones": args.pitch_semitones,
             "pitch_ratio": 2.0 ** (args.pitch_semitones / 12.0),
             "formant_ratio": args.formant_ratio,
@@ -346,6 +347,9 @@ def main() -> None:
         "total_clips": 0,
         "total_bytes": 0,
     }
+    if sources:
+        manifest["parameters"] = {"algorithm": "External WAV / mono resample and duration fit",
+                                  "parselmouth": pm.__version__, "ceiling_db": args.ceiling_db}
     ceiling = 10.0 ** (args.ceiling_db / 20.0)
     ceiling_int = int(math.floor(32767.0 * ceiling))
 
@@ -360,10 +364,15 @@ def main() -> None:
         output = bytearray(raw)
         language_record = {"language": language, "d00_id": index, "path": path, "bytes": len(raw),
                            "sha256": hashlib.sha256(raw).hexdigest(), "clips": []}
-        for clip_index, clip in enumerate(clips):
+        comparison = []
+        for clip in clips:
             decoded = decode_adpcm(clip["payload"])
-            transformed = transform_voice(decoded, clip["rate"], args.pitch_semitones,
-                                          args.formant_ratio, args.ceiling_db)
+            if sources:
+                sound, metadata = sources[language, clip["name"]]
+                transformed = fit_external(sound, decoded, clip["rate"], args.ceiling_db)
+            else:
+                transformed = transform_voice(decoded, clip["rate"], args.pitch_semitones,
+                                              args.formant_ratio, args.ceiling_db, args.fixed_pitch_shift)
             target = np.clip(np.rint(transformed * 32768.0), -32767, 32767).astype(np.int16)
             encoded = encode_adpcm(target, clip["flags"])
             roundtrip = decode_adpcm(encoded)
@@ -389,7 +398,15 @@ def main() -> None:
             signal_power = float(np.mean(target_float * target_float))
             error_power = float(np.mean(error * error))
             snr = 10.0 * math.log10(signal_power / max(error_power, 1e-12)) if signal_power else 0.0
+            if not sources:
+                f0 = pitch_median(decoded, clip["rate"])
+                metadata = {
+                    "f0_before_hz": round(f0, 2),
+                    "f0_after_hz": round(pitch_median(roundtrip, clip["rate"]), 2),
+                    "target_semitones": round(pitch_adjustment(f0, args.pitch_semitones, args.fixed_pitch_shift), 3),
+                }
             clip_record = {
+                **metadata,
                 "name": clip["name"],
                 "rate": clip["rate"],
                 "samples": len(decoded),
@@ -408,6 +425,11 @@ def main() -> None:
             stem = f"{language}_{clip['name'].removeprefix('VO_BATTLE_').removesuffix('_HERO.vag')}"
             save_wave(args.analysis / f"{stem}_before.wav", clip["rate"], decoded)
             save_wave(args.analysis / f"{stem}_after.wav", clip["rate"], roundtrip)
+            if language in ("english", "spanish"):
+                rate = clip["rate"]
+                comparison.extend((decoded, np.zeros(rate // 3, np.int16), roundtrip, np.zeros(rate, np.int16)))
+        if comparison:
+            save_wave(args.analysis / f"{language}_comparison.wav", rate, np.concatenate(comparison))
         target_path = args.out / language / "gv_hero.pas"
         target_path.parent.mkdir(parents=True, exist_ok=True)
         target_path.write_bytes(bytes(output))

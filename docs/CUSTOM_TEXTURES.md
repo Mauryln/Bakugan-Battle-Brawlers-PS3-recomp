@@ -26,17 +26,23 @@ El runtime soporta una carpeta de texturas personalizadas sin pasar por la lista
 
 El runtime fusiona ahora las raíces en orden de prioridad: `mods/custom_textures` → `BAKUGAN_HD_TEXTURES_DIR` → `mods/hd_textures` → `assets/hd_textures`. Así, si un pack instalado en `mods/hd_textures` no incluye los deltas de idioma (`*.hdp`), los `.hdp` presentes en `assets/hd_textures` se cargan igualmente.
 
-## Cartas del anime sin conexión
+## Cartas del anime
 
 En **Mods → Cartas del anime**, elige **Anime** (reverso y frente Gate), **Anime HD**
-(solo reverso) o **Usar cartas originales**. Pulsa Guardar o Jugar. La opción se
-guarda en la sección `[Mods]` de `player.ini` como `CardStyle` (1, 2 o 0).
+(reverso y frente Gate en HD) o **Usar cartas originales**. Pulsa Guardar o Jugar. La
+opción se guarda en la sección `[Mods]` de `player.ini` como `CardStyle` (1, 2 o 0).
 El mod usa la carpeta de texturas prioritarias del proceso y deja intactos los
 archivos de `mods/custom_textures`. Si se ha definido manualmente
 `BAKUGAN_CUSTOM_TEXTURES_DIR`, prevalece esa ruta.
 
+El paquete incluye una copia offline en `bundled_mods/anime_cards` y se puede
+actualizar desde **Mods → Cartas del anime** con el botón **Actualizar** cuando el
+catálogo remoto publique una versión nueva; la copia descargada queda en
+`mods/anime_cards` y tiene prioridad sobre la offline.
+
 Con los dos paquetes descomprimidos en `360-data/Cards` y el dump PAL en
-`game/PS3_GAME/USRDIR`, compilar BakuganLauncher genera las vistas previas y los
-PNG en `assets/launcher/cards`. Para regenerarlos manualmente, ejecuta
-`python tools/build_anime_cards.py` (Pillow y NumPy) y recompila el launcher.
-El instalador incluye esa carpeta. Los archivos generados son locales.
+`game/PS3_GAME/USRDIR`, ejecuta `python tools/build_anime_cards.py` para generar las
+vistas previas y los PNG en `assets/launcher/cards` (ambos estilos incluyen
+`0ef18737970963bd.png`, el frente de la carta Gate). Para empaquetar el mod y
+actualizar el catálogo: `python tools/package_anime_cards.py --catalog`. El instalador
+incluye esa carpeta como mod offline. Los archivos generados son locales.

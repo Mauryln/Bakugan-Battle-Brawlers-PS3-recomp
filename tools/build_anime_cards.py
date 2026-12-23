@@ -1,4 +1,4 @@
-"""Build the two offline card styles from the supplied packs and the local PAL dump."""
+"""Build the offline Anime Cards pack (two styles + previews)."""
 from pathlib import Path
 from PIL import Image
 
@@ -12,17 +12,22 @@ SOURCE = ROOT / "360-data/Cards"
 OUTPUT = ROOT / "bakugan-recomp/assets/launcher/cards"
 BACK = "e6e82b363d233698"
 FRONT = "0ef18737970963bd"
-# PS3 shares the card sprites with unrelated HUD icons. Keep their original alpha.
 ATLASES = {
-    "spani/game/game.dat": ("g_256.gtf", "25393db6aded1ec1", [(0, 0, 225, 300), (1, 303, 114, 453)]),
-    "spani/card/card.dat": ("card_256.gtf", "2bbd13b42d56256f", [(270, 11, 495, 311)]),
+    "anime_cards": {
+        "spani/game/game.dat": ("g_256.gtf", "25393db6aded1ec1", [(0, 0, 225, 300), (1, 303, 114, 453)]),
+        "spani/card/card.dat": ("card_256.gtf", "2bbd13b42d56256f", [(270, 11, 495, 311)]),
+    },
+    "hd_anime_card_back_design": {
+        "spani/game/game.dat": ("g_256.gtf", "25393db6aded1ec1", [(0, 0, 225, 300), (1, 303, 114, 453)]),
+        "spani/card/card.dat": ("card_256.gtf", "2bbd13b42d56256f", [(270, 11, 495, 311)]),
+    },
 }
 
 
 def read_atlases():
     entries = read_paa_entries(GAME / "D00.BIN")
     with (GAME / "D00.ARC").open("rb") as arc:
-        for archive, (name, key, boxes) in ATLASES.items():
+        for archive, (name, key, boxes) in ATLASES["anime_cards"].items():
             entry = next(e for e in entries if e.name == archive)
             arc.seek(entry.arc_offset)
             data = decompress_segs(arc.read(entry.arc_size))
@@ -30,6 +35,16 @@ def read_atlases():
             if fnv1a64_tex(raw, w, h, fmt) != int(key, 16):
                 raise ValueError(f"Unexpected PS3 atlas: {name}")
             yield key, decode_rsx_level0(raw, w, h, fmt), boxes
+
+
+def build_hd_front(dest: Path):
+    src = Image.open(SOURCE / "hd_anime_card_back_design" / "front desing.png").convert("RGBA")
+    height = 505 * 2
+    width = round(src.width * height / src.height)
+    card = src.resize((width, height), Image.Resampling.LANCZOS)
+    canvas = Image.new("RGBA", (1024, 1024), (0, 0, 0, 255))
+    canvas.paste(card, (6, 2))
+    canvas.save(dest)
 
 
 def build():
@@ -46,6 +61,8 @@ def build():
         if style == "anime_cards":
             front = Image.open(src / "tex1_512x512_b8f6a783fbd3de68_14.png")
             front.convert("RGBA").save(dest / f"{FRONT}.png")
+        else:
+            build_hd_front(dest / f"{FRONT}.png")
         sprite = Image.open(src / "tex1_256x256_7bbffae371b2074f_14.png").convert("RGBA")
         sprite = sprite.crop(sprite.getbbox())
         for key, atlas, boxes in atlases:
@@ -54,6 +71,9 @@ def build():
                 size = ((right - x) * 4, (bottom - y) * 4)
                 result.paste(sprite.resize(size, Image.Resampling.LANCZOS), (x * 4, y * 4))
             result.save(dest / f"{key}.png")
+        for key in (BACK, FRONT, "25393db6aded1ec1", "2bbd13b42d56256f"):
+            if not (dest / f"{key}.png").is_file():
+                raise FileNotFoundError(dest / f"{key}.png")
 
 
 if __name__ == "__main__":

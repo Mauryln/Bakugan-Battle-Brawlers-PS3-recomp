@@ -24,6 +24,7 @@ struct ModEntry {
     std::string version;
     std::string tag;
     std::string url;
+    std::string b2_url;
     std::string sha256;
     std::string page;
     std::string install_dir;
@@ -403,7 +404,7 @@ inline bool is_safe_zip_prefix(std::string_view prefix) {
     return true;
 }
 
-inline bool is_safe_github_url(std::string_view url) {
+inline bool is_safe_host_url(std::string_view url, bool allow_backblaze) {
     if (url.empty())
         return true;
     constexpr std::string_view kScheme = "https://";
@@ -430,7 +431,35 @@ inline bool is_safe_github_url(std::string_view url) {
         if (detail::iequals(host, allowed))
             return true;
     }
+    if (allow_backblaze) {
+        static constexpr const char *kBackblazeHosts[] = {
+            "f005.backblazeb2.com",
+            "recomp-storage.s3.us-east-005.backblazeb2.com",
+        };
+        for (const char *allowed : kBackblazeHosts) {
+            if (detail::iequals(host, allowed))
+                return true;
+        }
+    }
     return false;
+}
+
+inline bool is_safe_github_url(std::string_view url) {
+    return is_safe_host_url(url, false);
+}
+
+inline bool is_safe_download_url(std::string_view url) {
+    return is_safe_host_url(url, true);
+}
+
+inline std::vector<std::string> candidate_download_urls(const ModEntry &entry) {
+    std::vector<std::string> urls;
+    if (!entry.b2_url.empty() && is_safe_download_url(entry.b2_url))
+        urls.push_back(entry.b2_url);
+    if (!entry.url.empty() && is_safe_download_url(entry.url) &&
+        std::find(urls.begin(), urls.end(), entry.url) == urls.end())
+        urls.push_back(entry.url);
+    return urls;
 }
 
 inline bool is_valid_sha256(std::string_view sha) {
@@ -474,6 +503,7 @@ inline std::vector<ModEntry> builtin_catalog() {
     mods.push_back({
         "hd_textures", "hd_textures", "2.1", "hd-textures-2.1",
         "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/hd-textures-2.1/bakugan-hd-textures-2.1.zip",
+        "https://f005.backblazeb2.com/file/recomp-storage/mods/hd_textures/2.1/bakugan-hd-textures-2.1.zip",
         "937e4791a5b0958ef953748a80ba5f8872a90b1dbfc29ba01d5347d64f32e7ed",
         "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/hd-textures-2.1",
         "hd_textures", "hd_textures/", "1.5.2.9",
@@ -485,6 +515,7 @@ inline std::vector<ModEntry> builtin_catalog() {
     mods.push_back({
         "ds_music", "ds_music", "1.0", "ds-music-1.0",
         "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/ds-music-1.0/bakugan-ds-music-1.0.zip",
+        "https://f005.backblazeb2.com/file/recomp-storage/mods/ds_music/1.0/bakugan-ds-music-1.0.zip",
         "1d6458e490c1a5602d7493ffd229afb40a21868a20bdb5c16a389ecd494eb126",
         "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/ds-music-1.0",
         "ds_music", "ds_music/", "1.5.2.9",
@@ -496,6 +527,7 @@ inline std::vector<ModEntry> builtin_catalog() {
     mods.push_back({
         "save_editor", "save_editor", "1.1", "save-editor-1.1",
         "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/save-editor-1.1/bakugan-save-editor-1.1.zip",
+        "https://f005.backblazeb2.com/file/recomp-storage/mods/save_editor/1.1/bakugan-save-editor-1.1.zip",
         "2f9c502238beb999b5683a2db61b2409541690f94f06de48a6abc674dee50752",
         "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/save-editor-1.1",
         "save_editor", "", "",
@@ -505,10 +537,11 @@ inline std::vector<ModEntry> builtin_catalog() {
         11, false, true
     });
     mods.push_back({
-        "white_naga", "white_naga", "1.0", "white-naga-1.0",
-        "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/white-naga-1.0/bakugan-white-naga-1.0.zip",
-        "2d0ffc4810c9d0b3062592874bb407b0317e1786cf0679c28c25fd286cccc0f3",
-        "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/white-naga-1.0",
+        "white_naga", "white_naga", "1.2", "white-naga-1.2",
+        "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/white-naga-1.2/bakugan-white-naga-1.2.zip",
+        "",
+        "7f772309d46afd084e4b231798368a9d31457bd103a7f93fe04d3335c68ac212",
+        "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/white-naga-1.2",
         "white_naga", "white_naga/", "1.5.3",
         "White Naga jugable", "Playable White Naga",
         "Añade a White Naga (Darkus, especie 66, ranura 38 de la tienda, 500 BP, 470 G) con esfera, apertura y retrato propios (PAL BLES00758 y NTSC-U BLUS30356).",
@@ -516,10 +549,11 @@ inline std::vector<ModEntry> builtin_catalog() {
         2, false, true, true
     });
     mods.push_back({
-        "alice_hal_g", "extra_players", "1.0", "alice-hal-g-1.0",
-        "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/alice-hal-g-1.0/bakugan-alice-hal-g-1.0.zip",
-        "664ef2e75bb1975f7e47a3676eda76d8f3219f4cf5aaceee2273e613bef2796b",
-        "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/alice-hal-g-1.0",
+        "alice_hal_g", "extra_players", "1.1", "alice-hal-g-1.1",
+        "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/alice-hal-g-1.1/bakugan-alice-hal-g-1.1.zip",
+        "https://f005.backblazeb2.com/file/recomp-storage/mods/alice_hal_g/1.1/bakugan-alice-hal-g-1.1.zip",
+        "34a31ad981700a66ba990d209389cc53eadde7ab9f2c0003477380c08a085856",
+        "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/alice-hal-g-1.1",
         "alice_hal_g", "alice_hal_g/", "1.5.3",
         "Alice y Hal-G jugables", "Playable Alice & Hal-G",
         "Añade a Alice y Hal-G como personajes seleccionables en la Arena de batalla con voces (PAL BLES00758 y NTSC-U BLUS30356).",
@@ -527,7 +561,19 @@ inline std::vector<ModEntry> builtin_catalog() {
         14, false, true, true
     });
     mods.push_back({
-        "online_multiplayer", "online_multiplayer", "", "", "", "", "",
+        "female_mc", "female_mc", "1.0", "female-mc-1.0",
+        "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/female-mc-1.0/bakugan-female-mc-1.0.zip",
+        "https://f005.backblazeb2.com/file/recomp-storage/mods/female_mc/1.0/bakugan-female-mc-1.0.zip",
+        "3c28b5d74fcf8f557ccafc536467ea5409ea4ecaff8cbebab4b5e914a0939741",
+        "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/female-mc-1.0",
+        "female_mc", "female_mc/", "1.5.3",
+        "Protagonista femenina", "Female Protagonist",
+        "Sustituye al protagonista editable por una protagonista femenina con 24 selectores, color por atributo, animaciones ajustadas y voces en los 7 idiomas. No modifica partidas ni archivos originales.",
+        "Replaces the editable protagonist with a female protagonist with all 24 selectors, attribute colors, adapted animations and voices in the 7 languages. Saves and original files stay untouched.",
+        39, true, true
+    });
+    mods.push_back({
+        "online_multiplayer", "online_multiplayer", "", "", "", "", "", "",
         "online_multiplayer", "", "1.5.3",
         "Multijugador Online (Beta)", "Online Multiplayer (Beta)",
         "Battle Arena online (Internet/LAN) con salas públicas o privadas y mando independiente para J2. Pide admin (UAC) 1 vez para Firewall y sustituye Mi sala mientras está activo.",
@@ -535,20 +581,36 @@ inline std::vector<ModEntry> builtin_catalog() {
         0, false, true, false
     });
     mods.push_back({
-        "anime_cards", "anime_cards", "1.0", "", "", "", "",
-        "anime_cards", "", "",
+        "anime_cards", "anime_cards", "1.1", "anime-cards-1.1",
+        "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/anime-cards-1.1/bakugan-anime-cards-1.1.zip",
+        "https://f005.backblazeb2.com/file/recomp-storage/mods/anime_cards/1.1/bakugan-anime-cards-1.1.zip",
+        "1ba8e64515bf66cc555780fe9a780144fb011b10880ed60781935d4fe3eb628b",
+        "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/anime-cards-1.1",
+        "anime_cards", "anime_cards/", "1.5.3.2",
         "Cartas del anime", "Anime Cards",
-        "Elige un diseño y pulsa Guardar o Jugar. Anime también cambia el frente de la carta Gate.",
-        "Choose a design and press Save or Play. Anime also replaces the Gate Card front.",
-        0, false, true
+        "Elige un diseño y pulsa Guardar o Jugar. Anime y Anime HD incluyen el frente de la carta Gate. Actualizable desde Mods.",
+        "Choose a design and press Save or Play. Anime and Anime HD include the Gate Card front. Updatable from Mods.",
+        9, false, true
     });
     mods.push_back({
-        "challenge_mode", "challenge_mode", "1.0", "", "", "", "",
+        "challenge_mode", "challenge_mode", "1.0", "", "", "", "", "",
         "challenge_mode", "", "",
         "Dificultades", "Difficulty Modes",
         "Elige Hard, Nuzlocke o Randomlock. Vuelve a Normal para desactivar el mod. Pulsa Guardar o Jugar para aplicar los cambios.",
         "Choose Hard, Nuzlocke or Randomlock. Select Normal to disable the mod. Press Save or Play to apply your changes.",
         0, false, true
+    });
+    mods.push_back({
+        "themes", "plugin", "1.0", "themes-1.0",
+        "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/themes-1.0/bakugan-themes-1.0.zip",
+        "https://f005.backblazeb2.com/file/recomp-storage/mods/themes/1.0/bakugan-themes-1.0.zip",
+        "b60f903b155f52229c942f99af53b61cdda4b7b263fb2e89447ec2863b947472",
+        "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/themes-1.0",
+        "themes", "themes/", "1.5.3.2",
+        "Temas del launcher", "Launcher themes",
+        "Añade temas visuales al launcher. Incluye Tokyo Night y Tokyo Night Storm; se actualiza sin recompilar el launcher.",
+        "Adds visual themes to the launcher. Includes Tokyo Night and Tokyo Night Storm; updates without rebuilding the launcher.",
+        1, false, true
     });
     return mods;
 }
@@ -576,6 +638,8 @@ inline bool parse_mod_object(detail::JsonCursor &cur, ModEntry &entry) {
             if (!cur.parse_string(entry.tag)) return false;
         } else if (key == "url") {
             if (!cur.parse_string(entry.url)) return false;
+        } else if (key == "b2_url") {
+            if (!cur.parse_string(entry.b2_url)) return false;
         } else if (key == "sha256") {
             if (!cur.parse_string(entry.sha256)) return false;
         } else if (key == "page") {
@@ -626,7 +690,9 @@ inline bool is_valid_entry(const ModEntry &e) {
         return false;
     if (!is_valid_sha256(e.sha256))
         return false;
-    if (!e.url.empty() && !is_safe_github_url(e.url))
+    if (!e.url.empty() && !is_safe_download_url(e.url))
+        return false;
+    if (!e.b2_url.empty() && !is_safe_download_url(e.b2_url))
         return false;
     if (!e.page.empty() && !is_safe_github_url(e.page))
         return false;
@@ -687,14 +753,14 @@ inline bool parse_catalog_json(std::string_view json, std::vector<ModEntry> &out
 inline std::vector<ModEntry> merge_catalog(const std::vector<ModEntry> &remote) {
     std::vector<ModEntry> merged = builtin_catalog();
     for (const auto &r : remote) {
-        // Anime cards ship with the game and have no downloadable payload.
-        if (r.id == "anime_cards" || !is_valid_entry(r))
+        if (!is_valid_entry(r))
             continue;
         auto it = std::find_if(merged.begin(), merged.end(),
                                [&](const ModEntry &m) { return m.id == r.id; });
         if (it != merged.end()) {
             ModEntry updated = r;
             updated.builtin = true;
+            if (updated.b2_url.empty()) updated.b2_url = it->b2_url;
             if (updated.kind.empty()) updated.kind = it->kind;
             if (updated.install_dir.empty()) updated.install_dir = it->install_dir;
             if (updated.name_es.empty()) updated.name_es = it->name_es;
@@ -785,7 +851,7 @@ inline bool write_installed_meta(const std::filesystem::path &mod_dir,
 }
 
 inline bool has_update(const ModEntry &entry, const InstalledMeta &local) {
-    if (!local.installed || entry.url.empty())
+    if (!local.installed || (entry.url.empty() && entry.b2_url.empty()))
         return false;
     if (!local.version.empty() && !entry.version.empty())
         return compare_versions_newer(entry.version, local.version);

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.23)
 project(BakuganRecomp
-    VERSION 1.5.3.1
+    VERSION 1.5.3.2
     LANGUAGES C CXX
     DESCRIPTION "Bakugan: Battle Brawlers (BLES00758) native port - ps3recomp"
 )
@@ -492,10 +492,10 @@ if(WIN32)
         PROPERTIES INCLUDE_DIRECTORIES "${BAKUGAN_SDL3_ROOT}/include")
     target_link_libraries(${PROJECT_NAME} PRIVATE "${BAKUGAN_SDL3_LIBRARY}")
     target_link_options(${PROJECT_NAME} PRIVATE
-        /RELEASE /OPT:REF /OPT:NOICF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /CETCOMPAT /MANIFEST:NO
+        /RELEASE /OPT:REF /OPT:NOICF /FILEALIGN:4096 /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /MANIFEST:NO
         /VERSION:${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
     bakugan_copy_sdl3(${PROJECT_NAME})
-    add_executable(BakuganLauncher WIN32 launcher.cpp launcher_theme.cpp player_config.cpp gamepad_devices.cpp)
+    add_executable(BakuganLauncher WIN32 launcher.cpp launcher_theme.cpp launcher_plugins.cpp player_config.cpp gamepad_devices.cpp)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/launcher.rc")
         target_sources(BakuganLauncher PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/launcher.rc")
         set(_launcher_rc_deps)
@@ -518,8 +518,26 @@ if(WIN32)
     target_include_directories(BakuganLauncher PRIVATE "${BAKUGAN_SDL3_ROOT}/include")
     target_link_libraries(BakuganLauncher PRIVATE
         user32 comdlg32 gdi32 gdiplus comctl32 shell32 ole32 winhttp bcrypt "${BAKUGAN_SDL3_LIBRARY}")
+    add_library(BakuganThemes SHARED plugins/themes/themes_plugin.cpp)
+    target_include_directories(BakuganThemes PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(BakuganThemes PRIVATE "BAKUGAN_VERSION=\"${PROJECT_VERSION}\"")
+    set_target_properties(BakuganThemes PROPERTIES PREFIX "" OUTPUT_NAME "BakuganThemes"
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_link_options(BakuganThemes PRIVATE /RELEASE /OPT:REF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /CETCOMPAT)
     add_executable(ModCatalogTest EXCLUDE_FROM_ALL ../tools/tests/mod_catalog_test.cpp)
     target_include_directories(ModCatalogTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    add_library(BakuganTestLocale SHARED ../tools/tests/fixtures/launcher_test_locale.cpp)
+    target_include_directories(BakuganTestLocale PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    set_target_properties(BakuganTestLocale PROPERTIES PREFIX "" OUTPUT_NAME "BakuganTestLocale")
+    add_executable(LauncherPluginsTest EXCLUDE_FROM_ALL
+        ../tools/tests/launcher_plugins_test.cpp launcher_plugins.cpp)
+    target_include_directories(LauncherPluginsTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(LauncherPluginsTest PRIVATE
+        "BAKUGAN_TEST_THEMES_DLL=\"${CMAKE_CURRENT_BINARY_DIR}/BakuganThemes.dll\""
+        "BAKUGAN_TEST_LOCALE_DLL=\"${CMAKE_CURRENT_BINARY_DIR}/BakuganTestLocale.dll\"")
+    add_dependencies(LauncherPluginsTest BakuganThemes BakuganTestLocale)
+    add_executable(FemaleMcOverlayTest EXCLUDE_FROM_ALL ../tools/tests/female_mc_overlay_test.cpp)
+    target_include_directories(FemaleMcOverlayTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_options(BakuganLauncher PRIVATE
         /RELEASE /OPT:REF /OPT:NOICF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /CETCOMPAT /MANIFEST:NO
         /VERSION:${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
@@ -530,13 +548,15 @@ if(WIN32)
         target_compile_options(${PROJECT_NAME} PRIVATE /guard:cf,nochecks)
         target_compile_options(ps3recomp_runtime PRIVATE /guard:cf,nochecks)
         target_compile_options(bakugan_fidelityfx PRIVATE /guard:cf,nochecks)
-        target_compile_options(BakuganLauncher PRIVATE /O1 /guard:cf)
+        target_compile_options(BakuganLauncher PRIVATE /O2 /guard:cf)
     elseif(MSVC)
         target_compile_options(${PROJECT_NAME} PRIVATE /guard:cf)
         target_compile_options(ps3recomp_runtime PRIVATE /guard:cf)
         target_compile_options(bakugan_fidelityfx PRIVATE /guard:cf)
-        target_compile_options(BakuganLauncher PRIVATE /O1 /guard:cf)
+        target_compile_options(BakuganLauncher PRIVATE /O2 /guard:cf)
     endif()
+    set_property(TARGET BakuganLauncher PROPERTY MSVC_RUNTIME_LIBRARY
+        "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     add_custom_target(bakugan_launcher_assets
         COMMAND "${CMAKE_COMMAND}" -E copy_directory
                 "${CMAKE_CURRENT_SOURCE_DIR}/assets/launcher"
@@ -548,7 +568,8 @@ if(WIN32)
     if(EXISTS "${card_sources}/anime_cards" AND EXISTS "${card_sources}/hd_anime_card_back_design"
        AND EXISTS "${card_disc}/D00.ARC" AND EXISTS "${card_disc}/D00.BIN")
         set(card_tools "${CMAKE_CURRENT_SOURCE_DIR}/../tools")
-        file(GLOB card_pngs CONFIGURE_DEPENDS "${card_sources}/*/tex1_*.png")
+        file(GLOB card_pngs CONFIGURE_DEPENDS "${card_sources}/*/tex1_*.png"
+            "${card_sources}/hd_anime_card_back_design/front desing.png")
         add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/anime_cards.stamp"
             COMMAND "${Python3_EXECUTABLE}" "${card_tools}/build_anime_cards.py"
             COMMAND "${CMAKE_COMMAND}" -E touch "${CMAKE_CURRENT_BINARY_DIR}/anime_cards.stamp"

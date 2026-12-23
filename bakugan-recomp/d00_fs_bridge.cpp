@@ -5,6 +5,7 @@
 #include "arena_archive.h"
 #include "ds_music_mod.h"
 #include "extra_players_audio.h"
+#include "female_mc_mod.h"
 #include "portrait_patch.h"
 #include "pt_br_mod.h"
 
@@ -565,6 +566,16 @@ extern "C" void ppu_fs_register(void) {
     } else {
         g_ptbr.reset();
         bakugan::ptbr::caption_runtime().reset();
+    }
+    if (bakugan::female_mc::is_enabled()) {
+        const auto dir = bakugan::female_mc::resolve_dir(ppu_vfs_root);
+        if (!dir.empty() && bakugan::female_mc::mount(
+                g_d00_overlay, bakugan::resolve_d00_bin_path(ppu_vfs_root), dir)) {
+            printf("[female-mc] D00 overlay active (%zu entries, %zu blobs from %s)\n",
+                   g_d00_overlay.patched_entries, g_d00_overlay.virtual_files.size(), dir.c_str());
+        } else {
+            fprintf(stderr, "[female-mc] overlay skipped (dir='%s')\n", dir.c_str());
+        }
     }
     const auto players = bakugan::d00_detail::get_env_string("PS3_EXTRA_PLAYERS");
     if (!players.empty()) {

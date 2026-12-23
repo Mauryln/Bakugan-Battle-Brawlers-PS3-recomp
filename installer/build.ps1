@@ -13,11 +13,16 @@ if (-not (Test-Path $csc)) {
     $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
 }
 if (-not (Test-Path $csc)) { throw 'No se encontró csc.exe (.NET Framework 4)' }
+$editbin = Get-ChildItem 'C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\editbin.exe' -ErrorAction SilentlyContinue |
+    Sort-Object FullName -Descending | Select-Object -First 1
+if (-not $editbin) { throw 'No se encontró editbin.exe para aplicar /GUARD:CF' }
 
 $outDir = if ($OutputDir) { $OutputDir } else { Join-Path $root 'diagnostics\installer' }
 $payload = Join-Path $outDir 'payload'
 New-Item -ItemType Directory -Force -Path $payload, (Join-Path $payload 'shaders'), (Join-Path $payload 'licenses'), (Join-Path $payload 'assets') | Out-Null
 
+& python (Join-Path $root 'tools\package_female_mc.py') --payload $payload
+if ($LASTEXITCODE -ne 0) { throw 'No se pudo preparar el mod de protagonista femenina.' }
 & python (Join-Path $root 'tools\package_bundled_mods.py') --payload $payload
 if ($LASTEXITCODE -ne 0) { throw 'No se pudieron preparar los mods PAL.' }
 
@@ -62,13 +67,40 @@ if (-not $crtDir) {
 foreach ($crtDll in @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
     $srcDll = Join-Path $crtDir.FullName $crtDll
     if (-not (Test-Path $srcDll)) { throw "Falta runtime DLL de Microsoft: $srcDll" }
-    Copy-Item $srcDll $payload -Force
 }
+Get-ChildItem -LiteralPath $crtDir.FullName -File | Where-Object {
+    $_.Name -match '^(msvcp140.*|vcruntime140.*|concrt140)\.dll$'
+} | ForEach-Object { Copy-Item $_.FullName $payload -Force }
 $launcherAssets = Join-Path $build 'assets\launcher'
 if (-not (Test-Path -LiteralPath (Join-Path $launcherAssets 'Control.png') -PathType Leaf)) {
     throw "Falta $launcherAssets\Control.png. Compila el launcher primero."
 }
 Copy-Item -LiteralPath $launcherAssets -Destination (Join-Path $payload 'assets') -Recurse -Force
+$cardsSource = Join-Path $launcherAssets 'cards'
+if (-not (Test-Path -LiteralPath (Join-Path $cardsSource 'hd_anime_card_back_design\0ef18737970963bd.png') -PathType Leaf)) {
+    throw "Falta el frente HD en $cardsSource. Ejecuta tools/build_anime_cards.py y recompila el launcher."
+}
+$bundledCards = Join-Path $payload 'bundled_mods\anime_cards'
+if (Test-Path -LiteralPath $bundledCards) {
+    Remove-Item -LiteralPath $bundledCards -Recurse -Force
+}
+New-Item -ItemType Directory -Force -Path $bundledCards | Out-Null
+Copy-Item -Path (Join-Path $cardsSource '*') -Destination $bundledCards -Recurse -Force
+$cardsPayload = Join-Path $payload 'assets\launcher\cards'
+if (Test-Path -LiteralPath $cardsPayload) {
+    Remove-Item -LiteralPath $cardsPayload -Recurse -Force
+}
+Set-Content -LiteralPath (Join-Path $bundledCards '.mod_version') -Encoding ascii -NoNewline -Value @"
+version=1.1
+sha256=1ba8e64515bf66cc555780fe9a780144fb011b10880ed60781935d4fe3eb628b
+"@
+Set-Content -LiteralPath (Join-Path $bundledCards 'mod.json') -Encoding ascii -Value @"
+{
+    "id": "anime_cards",
+    "version": "1.1",
+    "kind": "anime_cards"
+}
+"@
 $promptAssets = Join-Path $build 'assets\button_prompts'
 if (-not (Test-Path -LiteralPath (Join-Path $promptAssets 'xbox\a748b20fa470925a.png') -PathType Leaf) -or
     -not (Test-Path -LiteralPath (Join-Path $promptAssets 'nintendo\a748b20fa470925a.png') -PathType Leaf) -or
@@ -167,8 +199,16 @@ public static class PeChecksumHelper {
     }
 }
 "@
-if (-not $ReuseSetupPath) { [PeChecksumHelper]::Apply($exe) }
-if (-not $ReuseUninstallerPath) { [PeChecksumHelper]::Apply($uninstaller) }
+if (-not $ReuseSetupPath) {
+    & $editbin.FullName /nologo /GUARD:CF $exe
+    if ($LASTEXITCODE -ne 0) { throw "editbin /GUARD:CF falló en BakuganSetup.exe con $LASTEXITCODE" }
+    [PeChecksumHelper]::Apply($exe)
+}
+if (-not $ReuseUninstallerPath) {
+    & $editbin.FullName /nologo /GUARD:CF $uninstaller
+    if ($LASTEXITCODE -ne 0) { throw "editbin /GUARD:CF falló en Uninstall.exe con $LASTEXITCODE" }
+    [PeChecksumHelper]::Apply($uninstaller)
+}
 [PeChecksumHelper]::Verify($exe)
 [PeChecksumHelper]::Verify($uninstaller)
 # BakuganLauncher.exe offers the optional HD texture pack and delegates the

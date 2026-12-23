@@ -89,6 +89,15 @@ la espera de liberación al salir. Para navegar con teclado y ratón, activa el 
 nativo de PC antes de abrir el juego.
 Al perder el foco se neutralizan botones, palancas, movimiento y captura de ratón.
 
+## Plugins y temas del launcher
+
+La cabecera incluye los selectores **Idioma** y **Tema**. El tema por defecto es
+**Bakugan**; los temas y locales adicionales los aportan plugins nativos instalados en
+`mods/` sin recompilar el launcher. **Mods** permite instalar, actualizar, activar o
+quitar el mod descargable **Temas del launcher** (`themes`), que incluye Tokyo Night y
+Tokyo Night Storm. Los cambios se aplican al reiniciar el launcher. Consulta
+[Plugins nativos](PLUGINS.md) para el manifiesto y el ABI.
+
 ## Pestaña Mods (Banda sonora de Nintendo DS)
 
 La cabecera del launcher incluye las pestañas **Ajustes** y **Mods**. En **Mods** está la casilla **«Usar música de Nintendo DS (desmarcado: banda sonora original de PS3)»**, guardada como `[Audio] DsMusic=0|1` en `player.ini` (y expuesta como `PS3_DS_MUSIC=1|0` al juego y en `recomplauncher.json`).

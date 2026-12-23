@@ -30,13 +30,14 @@ int main() {
                                std::istreambuf_iterator<char>());
         std::vector<ModEntry> parsed;
         CHECK(parse_catalog_json(json, parsed));
-        CHECK(parsed.size() == 8);
+        CHECK(parsed.size() == 11);
         const auto offline = builtin_catalog();
         const auto cards = std::find_if(offline.begin(), offline.end(), [](const ModEntry &e) {
             return e.id == "anime_cards";
         });
-        CHECK(cards != offline.end() && cards->builtin && cards->url.empty());
-        CHECK(merge_catalog(parsed).size() == offline.size());
+        CHECK(cards != offline.end() && cards->builtin && !cards->url.empty() &&
+              cards->version == "1.1");
+        CHECK(merge_catalog(parsed).size() == offline.size() + 1); // pt_br only in remote catalog
 
         auto find_id = [&](const char *id) -> const ModEntry * {
             for (const auto &e : parsed)
@@ -45,15 +46,23 @@ int main() {
             return nullptr;
         };
         const auto *challenge = find_id("challenge_mode");
-        CHECK(challenge && challenge->kind == "challenge_mode" && challenge->url.empty());
+        CHECK(challenge && challenge->kind == "challenge_mode" && challenge->version == "1.1" &&
+              !challenge->url.empty() && !challenge->b2_url.empty());
         CHECK(std::any_of(offline.begin(), offline.end(), [](const ModEntry &e) {
             return e.id == "challenge_mode" && e.builtin && e.url.empty();
         }));
         const auto *local_cards = find_id("anime_cards");
-        CHECK(local_cards && local_cards->kind == "anime_cards" && local_cards->url.empty());
+        CHECK(local_cards && local_cards->kind == "anime_cards" &&
+              local_cards->version == "1.1" && !local_cards->url.empty() &&
+              local_cards->zip_prefix == "anime_cards/");
         const auto *hd = find_id("hd_textures");
         CHECK(hd && hd->version == "2.1" &&
               hd->sha256 == "937e4791a5b0958ef953748a80ba5f8872a90b1dbfc29ba01d5347d64f32e7ed");
+        CHECK(hd && hd->b2_url == "https://f005.backblazeb2.com/file/recomp-storage/mods/hd_textures/2.1/bakugan-hd-textures-2.1.zip");
+        if (hd) {
+            const auto urls = candidate_download_urls(*hd);
+            CHECK(urls.size() == 2 && urls[0] == hd->b2_url && urls[1] == hd->url);
+        }
         const auto *ds = find_id("ds_music");
         CHECK(ds && ds->version == "1.0" &&
               ds->sha256 == "1d6458e490c1a5602d7493ffd229afb40a21868a20bdb5c16a389ecd494eb126");
@@ -64,8 +73,13 @@ int main() {
         CHECK(wn && wn->kind == "white_naga" && !wn->pal_only);
         const auto *ah = find_id("alice_hal_g");
         CHECK(ah && ah->kind == "extra_players" && !ah->pal_only);
+        const auto *fm = find_id("female_mc");
+        CHECK(fm && fm->kind == "female_mc" && fm->version == "1.0" && fm->pal_only);
         const auto *online_local = find_id("online_multiplayer");
         CHECK(online_local && online_local->kind == "online_multiplayer" && !online_local->enabled);
+        const auto *themes = find_id("themes");
+        CHECK(themes && themes->kind == "plugin" && themes->install_dir == "themes" &&
+              themes->zip_prefix == "themes/");
     }
 
     // 2. Merge remote catalog with updated hd_textures and a new future mod.
@@ -78,6 +92,7 @@ int main() {
                     "kind": "hd_textures",
                     "version": "2.2",
                     "url": "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/hd-textures-2.2/pack.zip",
+                    "b2_url": "https://f005.backblazeb2.com/file/recomp-storage/mods/hd_textures/2.2/bakugan-hd-textures-2.2.zip",
                     "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                     "install_dir": "hd_textures",
                     "zip_prefix": "hd_textures/",
@@ -102,7 +117,7 @@ int main() {
         CHECK(remote.size() == 2);
 
         const auto merged = merge_catalog(remote);
-        CHECK(merged.size() == 9); // 8 builtin + 1 new
+        CHECK(merged.size() == 11); // 10 builtin + 1 new
 
         const ModEntry *hd = nullptr;
         const ModEntry *online = nullptr;
@@ -112,7 +127,8 @@ int main() {
             if (e.id == "online_multiplayer") online = &e;
             if (e.id == "other_cards") anime = &e;
         }
-        CHECK(hd && hd->builtin && hd->version == "2.2");
+        CHECK(hd && hd->builtin && hd->version == "2.2" &&
+              hd->b2_url == "https://f005.backblazeb2.com/file/recomp-storage/mods/hd_textures/2.2/bakugan-hd-textures-2.2.zip");
         CHECK(online && online->builtin && !online->enabled);
         CHECK(anime && !anime->builtin && anime->kind == "custom_textures");
 
@@ -192,6 +208,26 @@ int main() {
         CHECK(!is_safe_github_url("https://github.com/a'b.zip"));
         CHECK(is_safe_github_url("https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/t/a.zip"));
         CHECK(is_safe_github_url("https://raw.githubusercontent.com/Mauryln/repo/main/catalog.json"));
+        CHECK(is_safe_download_url("https://f005.backblazeb2.com/file/recomp-storage/mods/anime_cards/1.1/bakugan-anime-cards-1.1.zip"));
+        CHECK(is_safe_download_url("https://recomp-storage.s3.us-east-005.backblazeb2.com/mods/x.zip"));
+        CHECK(!is_safe_github_url("https://f005.backblazeb2.com/file/recomp-storage/mods/x.zip"));
+        CHECK(!is_safe_download_url("https://f005.backblazeb2.com.evil.example/x.zip"));
+        CHECK(!is_safe_download_url("http://f005.backblazeb2.com/file/recomp-storage/x.zip"));
+        {
+            ModEntry pruned;
+            pruned.id = "hd_textures";
+            pruned.kind = "hd_textures";
+            pruned.version = "2.2";
+            pruned.b2_url = "https://f005.backblazeb2.com/file/recomp-storage/mods/hd_textures/2.2/bakugan-hd-textures-2.2.zip";
+            pruned.sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+            pruned.install_dir = "hd_textures";
+            pruned.zip_prefix = "hd_textures/";
+            CHECK(is_valid_entry(pruned));
+            CHECK(has_update(pruned, InstalledMeta{true, "2.1", ""}));
+            CHECK(!has_update(pruned, InstalledMeta{true, "2.2", ""}));
+            const auto only_b2 = candidate_download_urls(pruned);
+            CHECK(only_b2.size() == 1 && only_b2[0] == pruned.b2_url);
+        }
 
         CHECK(!is_valid_sha256("1234"));
         CHECK(!is_valid_sha256("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"));
@@ -267,6 +303,37 @@ int main() {
         CHECK(resolve_pack(profile, dir, true) == local);
         CHECK(!has_update(update, read_installed_meta(local)));
         CHECK(read_installed_meta(base).version == "1.0");
+        std::filesystem::remove_all(dir, ec);
+    }
+
+    // 6. Anime Cards bundled/offline package and profile update precedence.
+    {
+        const auto dir = std::filesystem::temp_directory_path() / "bakugan-anime-cards-pack-test";
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+        const auto base = dir / "bundled_mods/anime_cards";
+        const auto profile = dir / "profile";
+        const auto local = profile / "mods/anime_cards";
+        const std::string sha =
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        auto make_cards = [&](const auto &path, const char *version) {
+            CHECK(write_installed_meta(path, version, sha));
+            for (auto style : {"anime_cards", "hd_anime_card_back_design"}) {
+                std::filesystem::create_directories(path / style, ec);
+                for (auto file : {"0ef18737970963bd.png", "e6e82b363d233698.png",
+                                  "25393db6aded1ec1.png", "2bbd13b42d56256f.png"})
+                    std::ofstream(path / style / file) << "test";
+                std::ofstream(path / (std::string(style) + ".png")) << "test";
+            }
+        };
+        const std::string_view anime_kind = "anime_cards";
+        make_cards(base, "1.1");
+        CHECK(pack_present(base, "anime_cards"));
+        CHECK(resolve_pack(profile, dir, anime_kind) == base);
+        make_cards(local, "1.0");
+        CHECK(resolve_pack(profile, dir, anime_kind) == base);
+        write_installed_meta(local, "1.2", sha);
+        CHECK(resolve_pack(profile, dir, anime_kind) == local);
         std::filesystem::remove_all(dir, ec);
     }
 
