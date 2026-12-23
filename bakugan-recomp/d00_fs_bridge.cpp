@@ -559,7 +559,7 @@ extern "C" void ppu_fs_register(void) {
     if (bakugan::ptbr::is_lang_ptbr()) {
         g_ptbr.init(ppu_vfs_root);
         if (g_ptbr.active)
-            bakugan::ptbr::caption_runtime().init(g_ptbr.dir);
+            bakugan::ptbr::caption_runtime().init(g_ptbr.dir, ppu_vfs_root);
         else
             bakugan::ptbr::caption_runtime().reset();
     } else {

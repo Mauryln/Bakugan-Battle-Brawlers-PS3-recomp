@@ -5,6 +5,14 @@ captions v0.25) como datos de origen. Esa contribución está pensada para
 **BLES00758 con base inglesa**: no se instalan PNG en `mods/custom_textures` ni
 se selecciona el idioma español.
 
+## Créditos y atribución
+
+- Autoría de la traducción: **placionda** — canal oficial de YouTube:
+  **https://www.youtube.com/@placionda**
+- Base de datos de traducción: paquete **Bakugan Recomp PT-BR 1.0 RC2 Dev**
+  (Unified Beta 2 + captions v0.25). Su atribución debe conservarse en toda
+  redistribución.
+
 ## Qué cambia en el juego
 
 - `Language=pt-br` en `player.ini` (o **Português (BR)** en el launcher) hace que

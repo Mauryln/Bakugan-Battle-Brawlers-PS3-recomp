@@ -1380,8 +1380,7 @@ int main(int argc, char** argv)
                 const auto ptbr_dir = std::filesystem::path(player::data_root()) /
                                       L"mods" / L"pt_br";
                 std::error_code ec;
-                if (std::filesystem::is_regular_file(
-                        ptbr_dir / L"pt_br_resources.bin", ec))
+                if (std::filesystem::is_directory(ptbr_dir, ec))
                     _wputenv_s(L"BAKUGAN_PT_BR_DIR", ptbr_dir.c_str());
             }
         } else {

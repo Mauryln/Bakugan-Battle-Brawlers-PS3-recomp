@@ -106,6 +106,16 @@ struct CaptionData {
                (uint32_t(static_cast<unsigned char>(p[2])) << 16) |
                (uint32_t(static_cast<unsigned char>(p[3])) << 24);
     }
+    static uint16_t u16be(const char *p) {
+        return uint16_t((uint16_t(static_cast<unsigned char>(p[0])) << 8) |
+                        static_cast<unsigned char>(p[1]));
+    }
+    static uint32_t u32be(const char *p) {
+        return (uint32_t(static_cast<unsigned char>(p[0])) << 24) |
+               (uint32_t(static_cast<unsigned char>(p[1])) << 16) |
+               (uint32_t(static_cast<unsigned char>(p[2])) << 8) |
+               static_cast<unsigned char>(p[3]);
+    }
     static double f64le(const char *p) {
         uint64_t bits = 0;
         for (int i = 0; i < 8; ++i)
@@ -272,6 +282,12 @@ struct CaptionData {
             std::memcpy(glyphs[code].alpha.data(), cursor + 4, 1024);
             cursor += 1028;
         }
+        if (!check_required_glyphs(error))
+            return false;
+        return true;
+    }
+
+    bool check_required_glyphs(std::string &error) const {
         static const char32_t required[] = {
             U'\u00e3', U'\u00f5', U'\u00e7', U'\u00e1', U'\u00e9', U'\u00ed', U'\u00f3',
             U'\u00fa', U'\u00e2', U'\u00ea', U'\u00f4', U'\u00c3', U'\u00d5', U'\u00c7',
@@ -286,13 +302,183 @@ struct CaptionData {
         return true;
     }
 
-    bool load(const std::filesystem::path &dir, std::string &error) {
+    bool load_font_from_game(const std::filesystem::path &vfs_root, std::string &error) {
+        if (vfs_root.empty()) {
+            error = "falta pt_br_font.bin";
+            return false;
+        }
+        std::error_code ec;
+        const std::array<std::filesystem::path, 3> bins = {
+            vfs_root / "PS3_GAME" / "USRDIR" / "D00.BIN",
+            vfs_root / "USRDIR" / "D00.BIN",
+            vfs_root / "D00.BIN",
+        };
+        std::filesystem::path bin_path;
+        for (const auto &candidate : bins) {
+            if (std::filesystem::is_regular_file(candidate, ec)) {
+                bin_path = candidate;
+                break;
+            }
+        }
+        if (bin_path.empty()) {
+            error = "D00.BIN ausente para extraer la fuente B";
+            return false;
+        }
+        std::filesystem::path arc_path = bin_path;
+        arc_path.replace_filename("D00.ARC");
+        if (!std::filesystem::is_regular_file(arc_path, ec)) {
+            error = "D00.ARC ausente para extraer la fuente B";
+            return false;
+        }
+        std::vector<char> paa;
+        if (!read_file(bin_path, paa, error))
+            return false;
+        if (paa.size() < 0x24 || std::memcmp(paa.data(), "PAA\0", 4) != 0) {
+            error = "cabecera PAA inválida";
+            return false;
+        }
+        const uint32_t count = u32be(paa.data() + 8);
+        const uint32_t table_off = u32be(paa.data() + 12);
+        const uint32_t dir_off = u32be(paa.data() + 16);
+        if (!count || uint64_t(table_off) + uint64_t(count) * 16u > paa.size() ||
+            uint64_t(dir_off) + uint64_t(count) * 4u > paa.size()) {
+            error = "tabla PAA inválida";
+            return false;
+        }
+        uint32_t font_off = 0, font_size = 0;
+        bool found = false;
+        for (uint32_t i = 0; i < count; ++i) {
+            const char *entry = paa.data() + table_off + size_t(i) * 16u;
+            const uint32_t name_off = u32be(entry);
+            const uint32_t arc_size = u32be(entry + 4);
+            if (name_off >= paa.size() || !arc_size)
+                continue;
+            const char *name = paa.data() + name_off;
+            const size_t max_name = paa.size() - name_off;
+            if (std::strncmp(name, "font/font.bin", max_name) == 0 &&
+                max_name > 13 && name[13] == '\0') {
+                font_off = u32be(paa.data() + dir_off + size_t(i) * 4u);
+                font_size = arc_size;
+                found = true;
+                break;
+            }
+        }
+        if (!found || font_size < 64u || font_size > 32u * 1024u * 1024u) {
+            error = "font/font.bin no está en D00.BIN";
+            return false;
+        }
+        std::vector<char> data(font_size);
+        std::ifstream arc(arc_path, std::ios::binary);
+        if (!arc || !arc.seekg(static_cast<std::streamoff>(font_off), std::ios::beg) ||
+            !arc.read(data.data(), static_cast<std::streamsize>(data.size())) ||
+            arc.gcount() != static_cast<std::streamsize>(data.size())) {
+            error = "no se pudo leer font/font.bin";
+            return false;
+        }
+        if (data.size() < 28u) {
+            error = "font/font.bin truncado";
+            return false;
+        }
+        const uint32_t inner_off = u32be(data.data() + 20);
+        const uint32_t inner_len = u32be(data.data() + 24);
+        if (uint64_t(inner_off) + inner_len > data.size() || inner_len < 20u) {
+            error = "contenedor de fuente inválido";
+            return false;
+        }
+        const char *font = data.data() + inner_off;
+        const uint32_t table_pos = u32be(font + 16);
+        if (table_pos >= inner_len) {
+            error = "tabla de fuente fuera de rango";
+            return false;
+        }
+        const char *table = font + table_pos;
+        const size_t table_len = inner_len - table_pos;
+        if (table_len < 36u) {
+            error = "tabla de fuente truncada";
+            return false;
+        }
+        const uint32_t tex_off = u32be(table + 16);
+        const uint32_t tex_size = u32be(table + 20);
+        if (static_cast<unsigned char>(table[24]) != 0x88u ||
+            u16be(table + 32) != 1024u || u16be(table + 34) != 1024u ||
+            tex_size != 1024u * 1024u ||
+            uint64_t(tex_off) + tex_size > table_len) {
+            error = "formato inesperado de la fuente B";
+            return false;
+        }
+        const uint8_t *tex = reinterpret_cast<const uint8_t *>(table + tex_off);
+        std::vector<uint8_t> alpha(1024u * 1024u);
+        for (int by = 0; by < 256; ++by) {
+            for (int bx = 0; bx < 256; ++bx) {
+                const uint8_t *blk = tex + (size_t(by) * 256u + size_t(bx)) * 16u;
+                uint8_t values[8];
+                values[0] = blk[0];
+                values[1] = blk[1];
+                if (blk[0] > blk[1]) {
+                    for (int k = 1; k <= 6; ++k)
+                        values[k + 1] = uint8_t((int(blk[0]) * (7 - k) +
+                                                 int(blk[1]) * k) / 7);
+                } else {
+                    for (int k = 1; k <= 4; ++k)
+                        values[k + 1] = uint8_t((int(blk[0]) * (5 - k) +
+                                                 int(blk[1]) * k) / 5);
+                    values[6] = 0;
+                    values[7] = 255;
+                }
+                uint64_t bits = 0;
+                for (int k = 0; k < 6; ++k)
+                    bits |= uint64_t(blk[2 + k]) << (8 * k);
+                for (int j = 0; j < 4; ++j) {
+                    for (int i = 0; i < 4; ++i) {
+                        const size_t dst = (size_t(by) * 4u + j) * 1024u +
+                                           size_t(bx) * 4u + i;
+                        alpha[dst] = values[(bits >> (3 * (j * 4 + i))) & 7u];
+                    }
+                }
+            }
+        }
+        for (auto &glyph : glyphs)
+            glyph = Glyph{};
+        for (int code = 32; code < 256; ++code) {
+            const int cell = code - 3;
+            const int gx = (cell % 32) * 32;
+            const int gy = (cell / 32) * 32;
+            Glyph glyph;
+            for (int j = 0; j < 32; ++j)
+                std::memcpy(glyph.alpha.data() + j * 32,
+                            alpha.data() + (gy + j) * 1024 + gx, 32);
+            int max_col = -1;
+            for (int col = 0; col < 32; ++col) {
+                for (int row = 0; row < 32; ++row) {
+                    if (glyph.alpha[row * 32 + col] > 8) {
+                        max_col = std::max(max_col, col);
+                        break;
+                    }
+                }
+            }
+            if (max_col >= 0) {
+                glyph.present = true;
+                glyph.advance = uint8_t(max_col + 3);
+                glyphs[static_cast<size_t>(code)] = glyph;
+            }
+        }
+        glyphs[32] = Glyph{};
+        glyphs[32].present = true;
+        glyphs[32].advance = 8;
+        if (!check_required_glyphs(error))
+            return false;
+        return true;
+    }
+
+    bool load(const std::filesystem::path &dir, std::string &error,
+              const std::filesystem::path &vfs_root = {}) {
         clear();
         if (!load_scenes(dir / "pt_br_scenes.bin", error))
             return false;
-        if (!load_font(dir / "pt_br_font.bin", error))
-            return false;
-        return true;
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(dir / "pt_br_font.bin", ec))
+            return load_font(dir / "pt_br_font.bin", error);
+        return load_font_from_game(vfs_root, error);
     }
 
     const SceneRecord *scene(uint32_t id) const {
@@ -613,13 +799,16 @@ struct CaptionRuntime {
         reset_locked();
     }
 
-    bool init(const std::filesystem::path &dir) {
+    bool init(const std::filesystem::path &dir, const char *vfs_root = nullptr) {
         std::lock_guard<std::mutex> lock(mtx);
         reset_locked();
         if (!is_lang_ptbr())
             return false;
         std::string error;
-        if (!data.load(dir, error)) {
+        const std::filesystem::path game_root =
+            (vfs_root && *vfs_root) ? std::filesystem::path(vfs_root)
+                                    : std::filesystem::path{};
+        if (!data.load(dir, error, game_root)) {
             fprintf(stderr, "[pt-br] scene captions disabled: %s\n", error.c_str());
             data.clear();
             return false;
