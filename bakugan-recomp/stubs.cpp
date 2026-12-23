@@ -41,6 +41,7 @@
 #include "portrait_patch.h"
 #include "store_patch.h"
 #include "challenge_mode.h"
+#include "pt_br_captions.h"
 
 /* BLUS30356 moved every function after the recompiled 0x2B412C function down
  * by 0x70 bytes, so the US lift names them func_<US VA>. Alias the EU names
@@ -2679,16 +2680,51 @@ bool bakugan::realtime_cutscene_active()
            !rsx_d3d12_backend_video_active();
 }
 
+static float read_guest_float32(uint32_t addr)
+{
+    const uint32_t bits = vm_read32(addr);
+    float value;
+    std::memcpy(&value, &bits, sizeof(value));
+    return std::isfinite(value) ? value : 0.0f;
+}
+
 static void cutscene_task_update(ppu_context* ctx)
 {
     const auto task = static_cast<uint32_t>(ctx->gpr[3]);
     // CutScene::CCutSceneTask drives the real-time timeline in states 0..3.
     // Its last state can still draw a fade before the task retires.
     constexpr uint32_t kCutSceneTaskVtable = bakugan::port_va(0x0068D8B0u);
-    if (ctx->gpr[2] == kModuleToc && valid_guest_ptr(task) &&
-        vm_read32(task) == kCutSceneTaskVtable && vm_read32(task + 0x14) <= 3)
+    const bool is_cutscene = ctx->gpr[2] == kModuleToc && valid_guest_ptr(task) &&
+                             vm_read32(task) == kCutSceneTaskVtable;
+    const uint32_t state_before = is_cutscene ? vm_read32(task + 0x14) : 4u;
+    if (is_cutscene && state_before <= 3) {
         s_cutscene_tick.store(uint64_t{cellGcm_flip_request_count()} + 1, std::memory_order_relaxed);
+        bakugan::ptbr::caption_runtime().on_task_begin(task);
+    }
     func_0024433C(ctx);
+    if (!is_cutscene)
+        return;
+    bakugan::ptbr::CutSceneSample sample{};
+    sample.task_ptr = task;
+    if (state_before <= 2 && valid_guest_ptr(task)) {
+        sample.task_state = vm_read32(task + 0x14);
+        sample.task_arg = vm_read32(task + 0x20);
+        sample.task_aux = vm_read32(task + 0x1C);
+        sample.task_flags = vm_read32(task + 0x24);
+        sample.task_extra = vm_read32(task + 0x28);
+        const uint32_t cs = vm_read32(task + 0x18);
+        if (valid_guest_ptr(cs)) {
+            sample.cs_ptr = cs;
+            sample.cs_state = vm_read32(cs + 0x6FC);
+            sample.cs_710 = vm_read32(cs + 0x710);
+            sample.cs_708 = read_guest_float32(cs + 0x708);
+            sample.cs_time = read_guest_float32(cs + 0x730);
+        }
+    } else {
+        sample.task_state = 4;
+        sample.cs_state = 7;
+    }
+    bakugan::ptbr::caption_runtime().on_task_update(sample);
 }
 
 static void trace_boot_movies(ppu_context* ctx)

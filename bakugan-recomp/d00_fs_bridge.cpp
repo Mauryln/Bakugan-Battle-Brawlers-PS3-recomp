@@ -419,6 +419,8 @@ void d00_cellFsRead(ppu_context *ctx) {
             const uint64_t new_pos = (p >= 0) ? static_cast<uint64_t>(p) : cur_pos;
             const size_t got = (new_pos > cur_pos) ? static_cast<size_t>(new_pos - cur_pos) : 0u;
             g_arena_archive.observe(cur_pos, got);
+            if (got > 0u)
+                bakugan::ptbr::caption_runtime().observe_arc_read(cur_pos, got);
             bool patched = false;
             if (got > 0u) {
                 if (g_battle_audio.patch(cur_pos, vm_base + buf, got)) patched = true;
@@ -461,8 +463,10 @@ void d00_cellFsAioRead(ppu_context *ctx) {
                                               g_ptbr.overlaps(offset, size));
     if (!handle_virtual && !handle_portrait) {
         cellFsAioRead(ctx);
-        if (kind == bakugan::D00PathKind::Arc && ctx->gpr[3] == CELL_OK)
+        if (kind == bakugan::D00PathKind::Arc && ctx->gpr[3] == CELL_OK) {
             g_arena_archive.observe(offset, size);
+            bakugan::ptbr::caption_runtime().observe_arc_read(offset, size);
+        }
         return;
     }
 
@@ -495,6 +499,8 @@ void d00_cellFsAioRead(ppu_context *ctx) {
             (void)g_battle_audio.patch(offset, vm_base + buf, n);
             (void)g_portrait_fs.apply_slice(offset, vm_base + buf, n);
             (void)g_ptbr.apply_slice(offset, vm_base + buf, n);
+            if (kind == bakugan::D00PathKind::Arc)
+                bakugan::ptbr::caption_runtime().observe_arc_read(offset, n);
         }
     } else {
         err = CELL_FS_ENOENT;
@@ -550,10 +556,16 @@ bool bakugan_install_ds_music_bridge(const char *vfs_root) {
 #include "extra_players_mount.inc"
 
 extern "C" void ppu_fs_register(void) {
-    if (bakugan::ptbr::is_lang_ptbr())
+    if (bakugan::ptbr::is_lang_ptbr()) {
         g_ptbr.init(ppu_vfs_root);
-    else
+        if (g_ptbr.active)
+            bakugan::ptbr::caption_runtime().init(g_ptbr.dir);
+        else
+            bakugan::ptbr::caption_runtime().reset();
+    } else {
         g_ptbr.reset();
+        bakugan::ptbr::caption_runtime().reset();
+    }
     const auto players = bakugan::d00_detail::get_env_string("PS3_EXTRA_PLAYERS");
     if (!players.empty()) {
         bakugan::extras::enabled = g_battle_audio.init(players) && mount_extra_players(g_d00_overlay,

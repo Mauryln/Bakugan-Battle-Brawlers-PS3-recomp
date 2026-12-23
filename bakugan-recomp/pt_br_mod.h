@@ -1,6 +1,7 @@
 #pragma once
 
 #include "d00_overlay.h"
+#include "pt_br_captions.h"
 
 #include <algorithm>
 #include <cctype>
@@ -19,11 +20,6 @@ extern "C" int stbi_zlib_decode_noheader_buffer(char *obuffer, int olen,
                                                 const char *ibuffer, int ilen);
 
 namespace bakugan::ptbr {
-
-inline bool is_lang_ptbr() {
-    const char *lang = std::getenv("PS3_LANG");
-    return lang && _stricmp(lang, "pt-br") == 0;
-}
 
 inline std::string resolve_dir(const char *vfs_root) {
     using namespace d00_detail;
@@ -75,6 +71,7 @@ struct Pack {
     };
 
     bool active = false;
+    std::string dir;
     std::filesystem::path file_path;
     std::vector<Bank> banks;
     std::vector<Range> ranges;
@@ -90,6 +87,7 @@ struct Pack {
 
     void reset() {
         active = false;
+        dir.clear();
         file_path.clear();
         banks.clear();
         ranges.clear();
@@ -97,13 +95,14 @@ struct Pack {
 
     bool init(const char *vfs_root) {
         reset();
-        const std::string dir = resolve_dir(vfs_root);
-        if (dir.empty()) {
+        const std::string directory = resolve_dir(vfs_root);
+        if (directory.empty()) {
             fprintf(stderr, "[pt-br] resource pack missing "
                             "(run tools/build_pt_br_pack.py)\n");
             return false;
         }
-        file_path = std::filesystem::path(dir) / "pt_br_resources.bin";
+        dir = directory;
+        file_path = std::filesystem::path(directory) / "pt_br_resources.bin";
         std::ifstream in(file_path, std::ios::binary | std::ios::ate);
         if (!in) {
             fprintf(stderr, "[pt-br] cannot open '%s'\n", file_path.string().c_str());
