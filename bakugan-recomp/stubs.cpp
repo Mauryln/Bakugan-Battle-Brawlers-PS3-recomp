@@ -35,6 +35,7 @@
 #include "online_overlay.h"
 #endif
 #include "cellPad.h"
+#include "cellSysutil.h"
 #include "input_bridge.h"
 #include "input_context.h"
 #include "portrait_patch.h"
@@ -268,6 +269,33 @@ void bakugan_install_pause_trace()
     ppu_register_function(bakugan::port_va(0x002E3930u), pad_update_start_pressed);
     ppu_register_function(0x00114CB4, trace_pause_task);
     ps3_hle_register_ctx(0x8B72CDA1, "cellPadGetData", trace_pad_report);
+}
+
+/* The PAL disc has no Portuguese language pack. PT-BR is an in-memory overlay
+ * over the English base resources, so the guest must see the English slot. */
+static void ptbr_sysutil_get_system_param_int(ppu_context *ctx)
+{
+    const s32 id = static_cast<s32>(ctx->gpr[3]);
+    const u32 value_ea = static_cast<u32>(ctx->gpr[4]);
+    const char *lang = std::getenv("PS3_LANG");
+    if (id == CELL_SYSUTIL_SYSTEMPARAM_ID_LANG && value_ea && lang &&
+        _stricmp(lang, "pt-br") == 0) {
+        vm_write32(value_ea, static_cast<uint32_t>(CELL_SYSUTIL_LANG_ENGLISH_US));
+        ctx->gpr[3] = 0; // CELL_OK
+        return;
+    }
+    ctx->gpr[3] = static_cast<uint64_t>(static_cast<int64_t>(
+        cellSysutilGetSystemParamInt(id, value_ea)));
+}
+
+void bakugan_install_ptbr_language()
+{
+    const char *lang = std::getenv("PS3_LANG");
+    if (lang && _stricmp(lang, "pt-br") == 0) {
+        ps3_hle_register_ctx(0x40E895D3u, "cellSysutilGetSystemParamInt",
+                             ptbr_sysutil_get_system_param_int);
+        printf("[pt-br] guest language mapped to English base; resource overrides active\n");
+    }
 }
 
 static bakugan::PortraitPatchCache s_portrait_cache;

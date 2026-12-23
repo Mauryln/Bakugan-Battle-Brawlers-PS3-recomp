@@ -178,7 +178,7 @@ void apply_ui_language() {
 
 const wchar_t *render_resolutions[] = {L"720p", L"1080p", L"1440p", L"2160p"};
 const wchar_t *windows[] = {L"windowed", L"borderless", L"fullscreen"};
-const wchar_t *languages_eu[] = {L"auto", L"es", L"en", L"fr", L"de", L"it", L"nl", L"sv"};
+const wchar_t *languages_eu[] = {L"auto", L"es", L"en", L"fr", L"de", L"it", L"nl", L"sv", L"pt-br"};
 const wchar_t *languages_us[] = {L"auto", L"en", L"fr"};
 const wchar_t *ui_languages[] = {L"auto", L"es", L"en"};
 
@@ -3116,7 +3116,8 @@ void create_controls() {
     else
         combo(ID_LANG, 168, 384, 132,
               {S(L"Automático", L"Automatic"), L"Español", L"English",
-               L"Français", L"Deutsch", L"Italiano", L"Nederlands", L"Svenska"});
+               L"Français", L"Deutsch", L"Italiano", L"Nederlands", L"Svenska",
+               L"Português (BR)"});
     add(L"BUTTON", S(L"Texturas HD", L"HD textures"), ID_HD_TEX, 32, 427, 150, 24,
         BS_AUTOCHECKBOX | WS_TABSTOP);
     add(L"BUTTON", S(L"Instalar", L"Install"), ID_HD_INSTALL, 188, 425, 112, 26, WS_TABSTOP);

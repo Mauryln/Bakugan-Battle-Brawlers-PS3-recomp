@@ -1374,6 +1374,16 @@ int main(int argc, char** argv)
                 _wputenv_s(L"PS3_PLAYER_CONFIG", wpath.c_str());
             }
             if (cfg.language != L"auto") set_default("PS3_LANG", cfg.language);
+            /* PT-BR patches the English base resources in memory; keep the
+             * locale-specific pack isolated from custom textures and HD packs. */
+            if (cfg.language == L"pt-br") {
+                const auto ptbr_dir = std::filesystem::path(player::data_root()) /
+                                      L"mods" / L"pt_br";
+                std::error_code ec;
+                if (std::filesystem::is_regular_file(
+                        ptbr_dir / L"pt_br_resources.bin", ec))
+                    _wputenv_s(L"BAKUGAN_PT_BR_DIR", ptbr_dir.c_str());
+            }
         } else {
             fprintf(stderr, "[boot] invalid player.ini; using defaults\n");
         }
@@ -1592,6 +1602,8 @@ int main(int argc, char** argv)
 #endif
     extern void bakugan_install_pause_trace();
     bakugan_install_pause_trace();
+    extern void bakugan_install_ptbr_language();
+    bakugan_install_ptbr_language();
     extern void bakugan_install_pc_input();
     bakugan_install_pc_input();
     if (store_patched) {

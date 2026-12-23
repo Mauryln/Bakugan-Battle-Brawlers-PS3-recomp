@@ -422,7 +422,7 @@ bool load(Config &c, const std::wstring &path, std::wstring *error, bool migrate
     else
         c.aa_mode = L"smaa";
     c.language = choose(get(L"Player", L"Language", c.language, path),
-                        {L"auto", L"en", L"fr", L"es", L"de", L"it", L"nl", L"sv"}, c.language);
+                        {L"auto", L"en", L"fr", L"es", L"de", L"it", L"nl", L"sv", L"pt-br"}, c.language);
     c.ui_language = choose(get(L"Player", L"LauncherLanguage", c.ui_language, path),
                            {L"auto", L"en", L"es"}, c.ui_language);
     std::wstring aniso_raw = lower_ws(first_set(L"Anisotropy", L"anisotropic", L"16"));

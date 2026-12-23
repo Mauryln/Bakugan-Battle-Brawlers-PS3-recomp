@@ -32,6 +32,7 @@ namespace bakugan::online_ui {
 
 UiLang resolve_ui_language(const char *ps3_lang_env, unsigned short win_primary_lang) {
     if (ps3_lang_env && *ps3_lang_env) {
+        if (_stricmp(ps3_lang_env, "pt-br") == 0 || std::strcmp(ps3_lang_env, "17") == 0) return UiLang::PtBr;
         if (_stricmp(ps3_lang_env, "es") == 0 || std::strcmp(ps3_lang_env, "3") == 0) return UiLang::Es;
         if (_stricmp(ps3_lang_env, "fr") == 0 || std::strcmp(ps3_lang_env, "2") == 0) return UiLang::Fr;
         if (_stricmp(ps3_lang_env, "de") == 0 || std::strcmp(ps3_lang_env, "4") == 0) return UiLang::De;
@@ -163,6 +164,7 @@ const UiText kTextDe = make_labeled_en(L"MEHRSPIELER", L"Spiele Kampfarena onlin
 const UiText kTextIt = make_labeled_en(L"MULTIGIOCATORE", L"Gioca nell'Arena di battaglia online con gli amici.");
 const UiText kTextNl = make_labeled_en(L"MULTIPLAYER", L"Speel Gevechtsarena online met vrienden.");
 const UiText kTextSv = make_labeled_en(L"FLERSPELARE", L"Spela Stridsarena online med vanner.");
+const UiText kTextPtBr = make_labeled_en(L"MULTIPLAYER", L"Jogue na Arena de Batalha online com amigos.");
 } // namespace
 
 const UiText &ui_text(UiLang lang) {
@@ -173,6 +175,7 @@ const UiText &ui_text(UiLang lang) {
         case UiLang::It: return kTextIt;
         case UiLang::Nl: return kTextNl;
         case UiLang::Sv: return kTextSv;
+        case UiLang::PtBr: return kTextPtBr;
         default: return kTextEn;
     }
 }

@@ -31,7 +31,7 @@ constexpr bool layer_blocks_guest_input(OverlayLayer layer) {
            layer == OverlayLayer::OnlineModal;
 }
 
-enum class UiLang { En, Es, Fr, De, It, Nl, Sv };
+enum class UiLang { En, Es, Fr, De, It, Nl, Sv, PtBr };
 
 UiLang resolve_ui_language(const char *ps3_lang_env, unsigned short win_primary_lang);
 

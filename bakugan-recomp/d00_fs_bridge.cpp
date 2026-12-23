@@ -6,9 +6,13 @@
 #include "ds_music_mod.h"
 #include "extra_players_audio.h"
 #include "portrait_patch.h"
+#include "pt_br_mod.h"
 
 #include <atomic>
+#include <cctype>
+#include <cstdlib>
 #include <mutex>
+#include <string>
 
 // Wrap upstream ppu_fs.cpp without modifying ps3recomp-src/.
 #define ppu_fs_register ppu_fs_register_upstream
@@ -165,6 +169,7 @@ struct PortraitArcBridge {
 PortraitArcBridge g_portrait_fs;
 bakugan::DsMusicMod g_ds_music;
 bakugan::extras::BattleAudio g_battle_audio;
+bakugan::ptbr::Pack g_ptbr;
 
 void d00_cellFsOpen(ppu_context *ctx) {
     char gpath[1024] = {};
@@ -414,8 +419,13 @@ void d00_cellFsRead(ppu_context *ctx) {
             const uint64_t new_pos = (p >= 0) ? static_cast<uint64_t>(p) : cur_pos;
             const size_t got = (new_pos > cur_pos) ? static_cast<size_t>(new_pos - cur_pos) : 0u;
             g_arena_archive.observe(cur_pos, got);
-            if (got > 0u && (g_battle_audio.patch(cur_pos, vm_base + buf, got) ||
-                             g_portrait_fs.apply_slice(cur_pos, vm_base + buf, got)))
+            bool patched = false;
+            if (got > 0u) {
+                if (g_battle_audio.patch(cur_pos, vm_base + buf, got)) patched = true;
+                if (g_portrait_fs.apply_slice(cur_pos, vm_base + buf, got)) patched = true;
+                if (g_ptbr.apply_slice(cur_pos, vm_base + buf, got)) patched = true;
+            }
+            if (patched)
                 ps3_guest_stamp(buf, static_cast<uint32_t>(got));
             std::lock_guard<std::mutex> lock(g_d00_fd_mtx);
             g_d00_fd_pos[fd] = new_pos;
@@ -447,7 +457,8 @@ void d00_cellFsAioRead(ppu_context *ctx) {
          (kind == bakugan::D00PathKind::Arc && offset >= bakugan::D00Overlay::kVirtualBase));
     const bool handle_portrait = !handle_virtual &&
         kind == bakugan::D00PathKind::Arc && (g_portrait_fs.overlaps(offset, size) ||
-                                                  g_battle_audio.patch(offset, nullptr, size));
+                                              g_battle_audio.patch(offset, nullptr, size) ||
+                                              g_ptbr.overlaps(offset, size));
     if (!handle_virtual && !handle_portrait) {
         cellFsAioRead(ctx);
         if (kind == bakugan::D00PathKind::Arc && ctx->gpr[3] == CELL_OK)
@@ -480,8 +491,11 @@ void d00_cellFsAioRead(ppu_context *ctx) {
         if (pos >= 0)
             HOST_FSEEK64(f, pos);
         HOST_UNLOCKFILE(f);
-        if (n > 0u && !g_battle_audio.patch(offset, vm_base + buf, n))
-            g_portrait_fs.apply_slice(offset, vm_base + buf, n);
+        if (n > 0u) {
+            (void)g_battle_audio.patch(offset, vm_base + buf, n);
+            (void)g_portrait_fs.apply_slice(offset, vm_base + buf, n);
+            (void)g_ptbr.apply_slice(offset, vm_base + buf, n);
+        }
     } else {
         err = CELL_FS_ENOENT;
     }
@@ -536,6 +550,10 @@ bool bakugan_install_ds_music_bridge(const char *vfs_root) {
 #include "extra_players_mount.inc"
 
 extern "C" void ppu_fs_register(void) {
+    if (bakugan::ptbr::is_lang_ptbr())
+        g_ptbr.init(ppu_vfs_root);
+    else
+        g_ptbr.reset();
     const auto players = bakugan::d00_detail::get_env_string("PS3_EXTRA_PLAYERS");
     if (!players.empty()) {
         bakugan::extras::enabled = g_battle_audio.init(players) && mount_extra_players(g_d00_overlay,
@@ -543,7 +561,8 @@ extern "C" void ppu_fs_register(void) {
         printf("[extra-players] %s\n", bakugan::extras::enabled ? "PAL pack mounted" : "invalid pack");
     }
     g_arena_archive.init(ppu_vfs_root);
-    if (g_d00_overlay.active || g_portrait_fs.active || g_ds_music.active || !g_arena_archive.entries.empty()) {
+    if (g_d00_overlay.active || g_portrait_fs.active || g_ds_music.active ||
+        !g_arena_archive.entries.empty() || g_ptbr.active) {
         // First-match-wins in ppu_hle.cpp: register D00 overlay wrappers before upstream cellFs.
         ps3_hle_register_ctx(ps3_compute_nid("cellFsOpen"),  "cellFsOpen",  d00_cellFsOpen);
         ps3_hle_register_ctx(ps3_compute_nid("cellFsClose"), "cellFsClose", d00_cellFsClose);
