@@ -287,8 +287,9 @@ HWND add(const wchar_t *cls, const wchar_t *text, int id, int x, int y, int w, i
     return child;
 }
 
-HWND combo(int id, int x, int y, int w, std::initializer_list<const wchar_t *> items) {
-    HWND child = add(L"COMBOBOX", L"", id, x, y, w, 230,
+HWND combo(int id, int x, int y, int w, std::initializer_list<const wchar_t *> items,
+           int height = 230) {
+    HWND child = add(L"COMBOBOX", L"", id, x, y, w, height,
                      CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_TABSTOP | WS_VSCROLL);
     for (auto item : items)
         SendMessageW(child, CB_ADDSTRING, 0, (LPARAM)item);
@@ -3117,7 +3118,7 @@ void create_controls() {
         combo(ID_LANG, 168, 384, 132,
               {S(L"Automático", L"Automatic"), L"Español", L"English",
                L"Français", L"Deutsch", L"Italiano", L"Nederlands", L"Svenska",
-               L"Português (BR)"});
+               L"Português (BR)"}, 270);
     add(L"BUTTON", S(L"Texturas HD", L"HD textures"), ID_HD_TEX, 32, 427, 150, 24,
         BS_AUTOCHECKBOX | WS_TABSTOP);
     add(L"BUTTON", S(L"Instalar", L"Install"), ID_HD_INSTALL, 188, 425, 112, 26, WS_TABSTOP);
