@@ -20,6 +20,9 @@ Usa una copia de tu propio disco de PS3. La v1.5.3.2 admite **PAL (`BLES00758`)*
 > [!NOTE]
 > **Versión de Linux (v1.5.3.2):** El AppImage de Linux se incluye junto a la versión de Windows.
 
+> [!WARNING]
+> Si descargaste la v1.5.3.2 hace un momento y ves caracteres raros (como EspaÃ±ol), fue un error de empaquetado inicial. Ya lo corregimos y actualizamos el mismo enlace de descarga: solo vuelve a descargar y reinstalar la v1.5.3.2 desde GitHub Releases (tus partidas no se pierden). ¡Disculpa las molestias!
+
 [![Desarrollador verificado en RecompStore](https://recompstore.com/assets/press/verified-dark.svg)](https://recompstore.com/dev/mauryln)
 
 [![Disponible en RecompLauncher](https://recomplauncher.com/assets/press/launcher/badge-dark.svg)](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp?lang=es)

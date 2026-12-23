@@ -1,5 +1,11 @@
 # Bakugan: Battle Brawlers Recomp — v1.5.3.2
 
+> [!WARNING]
+> If you downloaded v1.5.3.2 earlier and see broken characters (like EspaÃ±ol), that was an issue in the initial upload. The download link has already been updated with the fixed build—just re-download and reinstall v1.5.3.2 from GitHub Releases (your saves are safe). Sorry for the inconvenience!
+
+> [!WARNING]
+> Si descargaste la v1.5.3.2 hace un momento y ves caracteres raros (como EspaÃ±ol), fue un error de empaquetado inicial. Ya lo corregimos y actualizamos el mismo enlace de descarga: solo vuelve a descargar y reinstalar la v1.5.3.2 desde GitHub Releases (tus partidas no se pierden). ¡Disculpa las molestias!
+
 ## English
 
 A focused update that fixes several Bakugan model/texture issues, introduces a modular native plugin ABI for the launcher, upgrades Anime Cards to v1.1 as a standalone updatable mod, adds Brazilian Portuguese (`pt-br`) translation support via the Mods catalog, and migrates mod downloads to Backblaze B2 with automatic GitHub fallback.
