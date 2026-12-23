@@ -197,6 +197,8 @@ def inspect_rigs(motion,appearance,template):
 
 def inspect_par(par):
     assert par[:4]==b"PAR\x02"
+    assert b"00_Dragonoid" not in par
+    assert b"66_Naga_P_FI.gtf\x00" in par and b"66_Naga_P_n_FI.gtf\x00" in par
     gtf,=words(par,0x10,1)
     rel,size=words(par,gtf+0x10,2)
     w,h=struct.unpack_from(">HH",par,gtf+0x20)

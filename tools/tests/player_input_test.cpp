@@ -1937,8 +1937,8 @@ int main() {
         CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kStoreManionVa + 4) == 5000u);
         const uint8_t expected_manion_avail[6] = {0u, 1u, 1u, 1u, 1u, 1u};
         CHECK(std::memcmp(vm.data() + bakugan::kStoreManionVa + 12, expected_manion_avail, 6) == 0);
-        CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kModelManionRowVa + 4) == 5391u);
-        CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kModelManionRowVa + 16) == 5385u);
+        CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kModelManionRowVa + 4) == 655u);
+        CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kModelManionRowVa + 16) == 655u);
 
         CHECK(bakugan::detail::read_be32(vm.data() + bakugan::kStoreRavenoidVa + 4) == 5000u);
         const uint8_t expected_ravenoid_avail[6] = {1u, 0u, 0u, 1u, 0u, 1u};
@@ -2184,6 +2184,48 @@ int main() {
             bakugan::detail::write_be32(cont_reloc.data() + 4u + 2u * 8u, fake_va + static_cast<uint32_t>(sp_off));
             bakugan::detail::write_be32(cont_reloc.data() + 4u + 8u * 8u, fake_va + static_cast<uint32_t>(bt_off));
             CHECK(bakugan::patch_bakugan_model_container(cont_reloc.data(), fake_va, cont_reloc.size(), false) == 5u);
+
+            // Manion WA/DA now reuse the working EA bundle and the generic native
+            // attribute palette (Darkus keeps charcoal-blacks; Aquos stays cobalt).
+            auto ea_par = make_dxt1_par({"56_Manion_P_A_EA.gtf", "56_Manion_P_A_n_EA.gtf"},
+                                        rgb565(22, 26, 6), rgb565(12, 14, 3));
+            auto ea_wa = ea_par;
+            CHECK(bakugan::patch_bakugan_model_par_for_attr(ea_wa.data(), ea_wa.size(), 1u) == 1u);
+            const size_t name_tab = (16u + 2u * 4u + 15u) & ~size_t(15u);
+            CHECK(std::memcmp(ea_wa.data() + name_tab, "56_Manion_P_A_WA.gtf", 21u) == 0);
+            CHECK(std::memcmp(ea_wa.data() + name_tab + 32u, "56_Manion_P_A_n_EA.gtf", 22u) == 0);
+            const uint32_t wa_gtf = bakugan::detail::read_be32(ea_wa.data() + 16u);
+            unpack_rgb(bakugan::portrait_detail::read_le16(ea_wa.data() + wa_gtf + 0x80u), r, g, b);
+            CHECK(b > r && b > g);
+            auto ea_da = ea_par;
+            CHECK(bakugan::patch_bakugan_model_par_for_attr(ea_da.data(), ea_da.size(), 4u) == 1u);
+            CHECK(std::memcmp(ea_da.data() + name_tab, "56_Manion_P_A_DA.gtf", 21u) == 0);
+            const uint32_t da_gtf = bakugan::detail::read_be32(ea_da.data() + 16u);
+            CHECK(std::memcmp(ea_da.data() + da_gtf + 0x80u, ea_par.data() + wa_gtf + 0x80u, 8u) != 0);
+            int dr, dg, db;
+            unpack_rgb(bakugan::portrait_detail::read_le16(ea_da.data() + da_gtf + 0x80u), dr, dg, db);
+            CHECK(std::max({dr, dg, db}) < 110);
+
+            // Manion's golden wing blades span shaded values; the full gold range
+            // is kept only inside the wing UV region, not on the face/body.
+            const uint16_t wing_gold = rgb565(19, 32, 6); // h~45, s~67%, v~60%
+            CHECK(bakugan::portrait_detail::manion_sphere_wing_block(14732u, 524288u));
+            CHECK(!bakugan::portrait_detail::manion_sphere_wing_block(13281u, 524288u));
+            CHECK(bakugan::portrait_detail::map_rgb565_manion_from_subterra(wing_gold, 1u, true) == wing_gold);
+            CHECK(bakugan::portrait_detail::map_rgb565_manion_from_subterra(wing_gold, 1u, false) != wing_gold);
+            const uint16_t manion_da_wing = bakugan::portrait_detail::map_rgb565_manion_from_subterra(wing_gold, 4u, true);
+            CHECK(manion_da_wing != wing_gold);
+            int mr, mg, mb;
+            unpack_rgb(manion_da_wing, mr, mg, mb);
+            CHECK(mb > mg && mr > mg);
+
+            // Fortress Darkus converts Pyrus gold trim/wings to Darkus violet.
+            const uint16_t fortress_gold = rgb565(25, 41, 11); // h~40, s~60%, v~80%
+            const uint16_t fortress_purple = bakugan::portrait_detail::map_rgb565_fortress_darkus(fortress_gold);
+            CHECK(fortress_purple != fortress_gold);
+            int pr, pg, pb;
+            unpack_rgb(fortress_purple, pr, pg, pb);
+            CHECK(pb > pg && pr > pg);
         }
     }
 
@@ -2817,7 +2859,7 @@ int main() {
         // Run this fixture beside the unpacked release to exercise both offline packs.
         const auto profile = tmp.parent_path() / tmp.stem();
         const auto ini = (profile / "player.ini").wstring();
-        if (!pal_pack(profile.wstring(), true).empty() || !pal_pack(profile.wstring(), false).empty()) {
+        if (!pal_pack(profile.wstring(), "white_naga").empty() || !pal_pack(profile.wstring(), "extra_players").empty()) {
             for (unsigned mask = 0; mask < 4; ++mask) {
                 loaded.white_naga = (mask & 1) != 0;
                 loaded.extra_players = (mask & 2) != 0;
