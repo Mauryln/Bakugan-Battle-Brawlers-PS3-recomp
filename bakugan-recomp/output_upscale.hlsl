@@ -27,6 +27,16 @@ float3 apply_dither(float3 c, float2 p) {
     float n = frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
     return saturate(c + (n - 0.5) / 255.0);
 }
+float2 fitted_uv(float2 p) {
+    /* vkd3d-shader miscompiles the implicit uint2/float2 mix in
+     * (p - viewport_origin.xy) / float2(viewport_sizes.xy): when the 16:9
+     * content rect is offset inside a wider target, the output comes out
+     * black (NVIDIA) or stretched with missing UI (RADV). Convert both
+     * cbuffer fields to float2 explicitly before the arithmetic. */
+    float2 origin = float2(viewport_origin.xy);
+    float2 size = float2(viewport_sizes.xy);
+    return (p - origin) / size;
+}
 
 float3 smaa_load(int2 p, int2 sz) {
     int2 c = clamp(p, int2(0, 0), sz - 1);
@@ -163,7 +173,7 @@ float4 smaa_weight_main(float4 p : SV_Position) : SV_Target {
     return float4(w_top, w_bot, w_left, w_right);
 }
 float4 smaa_blend_main(float4 p : SV_Position) : SV_Target {
-    float2 uv = (p.xy - viewport_origin.xy) / float2(viewport_sizes.xy);
+    float2 uv = fitted_uv(p.xy);
     int2 ip = min(int2(uv * viewport_sizes.zw), int2(viewport_sizes.zw) - 1);
     float4 w = aux_texture.Load(int3(ip, 0));
     if (dot(w, float4(1.0, 1.0, 1.0, 1.0)) < 1e-5)
@@ -347,6 +357,6 @@ float4 arena_main(float4 p : SV_Position) : SV_Target {
     return arena_scene(p.xy / float2(viewport_sizes.zw), false);
 }
 float4 copy_main(float4 p : SV_Position) : SV_Target {
-    float2 uv = (p.xy - viewport_origin.xy) / float2(viewport_sizes.xy);
+    float2 uv = fitted_uv(p.xy);
     return float4(apply_dither(apply_grade(input_color.SampleLevel(clamp_sampler, uv, 0).rgb), p.xy), 1.0);
 }
