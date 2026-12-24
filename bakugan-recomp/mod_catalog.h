@@ -821,6 +821,17 @@ inline InstalledMeta read_installed_meta(const std::filesystem::path &mod_dir) {
         }
     }
 
+    if (meta.version.empty()) {
+        const auto manifest_json = mod_dir / L"manifest.json";
+        if (std::filesystem::is_regular_file(manifest_json, ec)) {
+            const std::string ver = detail::extract_json_string_simple(detail::read_small_file(manifest_json, 8192), "version");
+            if (!ver.empty()) {
+                meta.version = ver;
+                if (!meta.installed) meta.installed = true;
+            }
+        }
+    }
+
     return meta;
 }
 

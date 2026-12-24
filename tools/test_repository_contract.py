@@ -46,9 +46,17 @@ def main():
             failures.append(f"Legacy control exposed in Store: {legacy}")
     if not any(c.get("args") == ["--launcher"] for c in settings.get("native_launcher", {}).get("choices", [])):
         failures.append("Missing launcher access for controller mapping")
-    for option in manifest["prepare"]["options"]:
-        if option["id"] in ("ds_music", "save_editor") and option.get("os") != ["windows"]:
-            failures.append(f"AppRun cannot install {option['id']}")
+    options = {option["id"]: option for option in manifest["prepare"]["options"]}
+    if options.get("save_editor", {}).get("os") != ["windows"]:
+        failures.append("AppRun cannot install save_editor")
+    if options.get("ds_music", {}).get("os") == ["windows"]:
+        failures.append("AppRun now installs ds_music on Linux")
+    if manifest.get("mods") is not False:
+        failures.append("Store must not manage mods in its own folder; declare mods: false")
+    apprun = (root / "tools/linux/AppRun").read_text(encoding="utf-8")
+    for flag in ("--ds-music", "--ds-music-sha256", "--ds-music-dir"):
+        if flag not in apprun:
+            failures.append(f"AppRun missing {flag}")
     mojibake = ("\u00c3\u00b1", "\u00c3\u00a7", "\u00c3\u00aa", "\u00e2\u20ac\u201d",
                 "\u00c2\u00b7", "\u00e2\u2013")
     utf8_sources = [

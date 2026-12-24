@@ -31,6 +31,9 @@ RECOMPLAUNCHER_MODE=0
 HD_TEXTURES_URL=""
 HD_TEXTURES_SHA256=""
 HD_TEXTURES_DIR=""
+DS_MUSIC_URL=""
+DS_MUSIC_SHA256=""
+DS_MUSIC_DIR=""
 
 if [[ -n "${PROTONPATH:-}" ]]; then
     PROTON_USER_SET=1
@@ -82,6 +85,11 @@ Opciones:
   --game <ruta>         ISO o carpeta PS3_GAME de origen para --prepare
   --data <ruta>         Perfil de datos para RecompLauncher ({data})
   --hd-textures <url>   Descarga el pack HD opcional durante --prepare
+  --hd-textures-sha256 <hash>
+  --hd-textures-dir <ruta>
+  --ds-music <url>      Descarga el mod de banda sonora DS durante --prepare
+  --ds-music-sha256 <hash>
+  --ds-music-dir <ruta>
   -h, --help            Muestra esta ayuda
 
 Variables opcionales:
@@ -197,6 +205,33 @@ while [[ $# -gt 0 ]]; do
             ;;
         --hd-textures-dir=*)
             HD_TEXTURES_DIR="${1#*=}"
+            shift
+            ;;
+        --ds-music)
+            [[ $# -ge 2 ]] || { echo "ERROR: --ds-music requiere una URL" >&2; exit 2; }
+            DS_MUSIC_URL="$2"
+            shift 2
+            ;;
+        --ds-music=*)
+            DS_MUSIC_URL="${1#*=}"
+            shift
+            ;;
+        --ds-music-sha256)
+            [[ $# -ge 2 ]] || { echo "ERROR: --ds-music-sha256 requiere un hash" >&2; exit 2; }
+            DS_MUSIC_SHA256="$2"
+            shift 2
+            ;;
+        --ds-music-sha256=*)
+            DS_MUSIC_SHA256="${1#*=}"
+            shift
+            ;;
+        --ds-music-dir)
+            [[ $# -ge 2 ]] || { echo "ERROR: --ds-music-dir requiere una ruta" >&2; exit 2; }
+            DS_MUSIC_DIR="$2"
+            shift 2
+            ;;
+        --ds-music-dir=*)
+            DS_MUSIC_DIR="${1#*=}"
             shift
             ;;
         -h|--help)
@@ -895,62 +930,34 @@ prepare_fingerprint() {
     fi
 }
 
-install_hd_pack() {
-    [[ -n "$HD_TEXTURES_URL" ]] || return 0
-    local target="${HD_TEXTURES_DIR:-$DATA_DIR/mods/hd_textures}"
-    local parent
-    parent="$(dirname "$target")"
-    mkdir -p "$parent"
+pack_has_files() {
+    local dir="$1" ext="$2"
+    [[ -d "$dir" ]] || return 1
+    [[ -n "$(find "$dir" -type f -iname "*.$ext" -print -quit 2>/dev/null)" ]]
+}
 
-    if [[ -n "$HD_TEXTURES_SHA256" && -f "$target/.installed" &&
-          "$(cat "$target/.installed" 2>/dev/null || true)" == "$HD_TEXTURES_SHA256" ]]; then
-        prepare_progress 0.98 "HD texture pack already installed"
-        return 0
-    fi
-
-    local tmp="$parent/hd_textures.zip.part"
-    rm -f "$tmp"
-    prepare_progress 0.90 "Downloading HD texture pack"
-    local downloaded=0
-    if command -v curl >/dev/null 2>&1; then
-        curl -fL --retry 2 --connect-timeout 30 --max-time 1800 -A BakuganSetup \
-            -o "$tmp" "$HD_TEXTURES_URL" >/dev/null 2>&1 && downloaded=1
-    elif command -v wget >/dev/null 2>&1; then
-        wget -q --timeout=120 --tries=2 -U BakuganSetup -O "$tmp" "$HD_TEXTURES_URL" && downloaded=1
-    else
-        echo "WARNING: curl/wget not found; HD texture pack skipped" >&2
-        prepare_progress 0.98 "HD texture pack skipped (missing download tool)"
-        return 0
-    fi
-
-    if [[ "$downloaded" -ne 1 ]]; then
-        rm -f "$tmp"
-        echo "WARNING: HD texture pack download failed; continuing without it" >&2
-        prepare_progress 0.98 "HD texture pack skipped (run Set Up to retry)"
-        return 0
-    fi
-
-    if [[ -n "$HD_TEXTURES_SHA256" ]]; then
-        local actual
-        actual="$(sha256sum "$tmp" | awk '{print $1}')"
-        if [[ "${actual,,}" != "${HD_TEXTURES_SHA256,,}" ]]; then
-            rm -f "$tmp"
-            echo "WARNING: HD texture pack SHA-256 mismatch; continuing without it" >&2
-            prepare_progress 0.98 "HD texture pack skipped (checksum mismatch)"
-            return 0
+pack_complete() {
+    local dir="$1" ext="$2"
+    pack_has_files "$dir" "$ext" || return 1
+    if [[ "$ext" == "dds" ]]; then
+        [[ -f "$dir/manifest.json" ]] || return 1
+        # HD 2.1+ lists .hdp deltas in its manifest; old AppRun copied only
+        # .dds and left packs looking installed but incomplete.
+        if grep -q '"name": *"[^"]*\.hdp"' "$dir/manifest.json" 2>/dev/null; then
+            pack_has_files "$dir" "hdp" || return 1
         fi
     fi
+    return 0
+}
 
-    prepare_progress 0.94 "Installing HD texture pack"
-    local extract="$parent/.hd_textures.$$"
-    rm -rf "$extract"
-    mkdir -p "$extract"
+extract_pack_zip() {
+    local tmp="$1" extract="$2"
     if command -v unzip >/dev/null 2>&1; then
         unzip -q "$tmp" -d "$extract" >/dev/null 2>&1 || true
     elif command -v 7z >/dev/null 2>&1; then
         7z x -y -o"$extract" "$tmp" >/dev/null 2>&1 || true
     elif command -v python3 >/dev/null 2>&1; then
-        if ! python3 - "$tmp" "$extract" <<'PY' >/dev/null 2>&1
+        python3 - "$tmp" "$extract" <<'PY'
 import sys
 import zipfile
 from pathlib import Path
@@ -968,39 +975,131 @@ with zipfile.ZipFile(archive) as zf:
         with zf.open(info) as src, open(dest, "wb") as dst:
             dst.write(src.read())
 PY
-        then
-            rm -rf "$extract" "$tmp"
-            echo "WARNING: HD texture pack could not be extracted; continuing without it" >&2
-            prepare_progress 0.98 "HD texture pack skipped (extraction failed)"
-            return 0
-        fi
     else
-        rm -rf "$extract" "$tmp"
-        echo "WARNING: unzip/7z not found; HD texture pack skipped" >&2
-        prepare_progress 0.98 "HD texture pack skipped (missing unzip tool)"
+        return 2
+    fi
+    return 0
+}
+
+install_optional_pack() {
+    local label="$1" url="$2" sha="$3" prefix="$4" tmp_name="$5" target="$6"
+    local ext="$7" p_download="$8" p_install="$9" p_done="${10}"
+    [[ -n "$url" ]] || return 0
+    local parent
+    parent="$(dirname "$target")"
+    mkdir -p "$parent"
+
+    if [[ -n "$sha" && -f "$target/.installed" &&
+          "$(cat "$target/.installed" 2>/dev/null || true)" == "$sha" ]] &&
+       pack_complete "$target" "$ext"; then
+        prepare_progress "$p_done" "$label already installed"
         return 0
     fi
 
-    mkdir -p "$target"
-    if [[ -d "$extract/hd_textures" ]]; then
-        cp -f "$extract/hd_textures"/*.dds "$target"/ 2>/dev/null || true
-        if [[ -f "$extract/hd_textures/manifest.json" ]]; then
-            cp -f "$extract/hd_textures/manifest.json" "$target"/ 2>/dev/null || true
-        fi
+    local tmp="$parent/$tmp_name"
+    rm -f "$tmp"
+    prepare_progress "$p_download" "Downloading $label"
+    local downloaded=0
+    if command -v curl >/dev/null 2>&1; then
+        curl -fL --retry 2 --connect-timeout 30 --max-time 1800 -A BakuganSetup \
+            -o "$tmp" "$url" >/dev/null 2>&1 && downloaded=1
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q --timeout=120 --tries=2 -U BakuganSetup -O "$tmp" "$url" && downloaded=1
     else
-        cp -f "$extract"/*.dds "$target"/ 2>/dev/null || true
-    fi
-    rm -rf "$extract" "$tmp"
-    if ! compgen -G "$target/*.dds" >/dev/null; then
-        echo "WARNING: HD texture pack contained no .dds files; continuing without it" >&2
-        prepare_progress 0.98 "HD texture pack skipped (empty archive)"
+        echo "WARNING: curl/wget not found; $label skipped" >&2
+        prepare_progress "$p_done" "$label skipped (missing download tool)"
         return 0
     fi
-    if [[ -n "$HD_TEXTURES_SHA256" ]]; then
-        printf '%s' "$HD_TEXTURES_SHA256" > "$target/.installed"
+
+    if [[ "$downloaded" -ne 1 ]]; then
+        rm -f "$tmp"
+        echo "WARNING: $label download failed; continuing without it" >&2
+        prepare_progress "$p_done" "$label skipped (run Set Up to retry)"
+        return 0
     fi
-    prepare_progress 0.98 "HD texture pack installed"
+
+    if [[ -n "$sha" ]]; then
+        local actual
+        actual="$(sha256sum "$tmp" | awk '{print $1}')"
+        if [[ "${actual,,}" != "${sha,,}" ]]; then
+            rm -f "$tmp"
+            echo "WARNING: $label SHA-256 mismatch; continuing without it" >&2
+            prepare_progress "$p_done" "$label skipped (checksum mismatch)"
+            return 0
+        fi
+    fi
+
+    prepare_progress "$p_install" "Installing $label"
+    local tag="${prefix%/}"
+    local extract="$parent/.${tag}.$$"
+    local stage="$parent/.${tag}.new.$$"
+    local backup="$parent/.${tag}.old.$$"
+    rm -rf "$extract" "$stage" "$backup"
+    mkdir -p "$extract"
+    local extracted=0
+    if command -v unzip >/dev/null 2>&1 || command -v 7z >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1; then
+        extract_pack_zip "$tmp" "$extract" || extracted=$?
+    else
+        echo "WARNING: unzip/7z not found; $label skipped" >&2
+        prepare_progress "$p_done" "$label skipped (missing unzip tool)"
+        rm -f "$tmp"
+        return 0
+    fi
+    if [[ "$extracted" -ne 0 ]]; then
+        rm -rf "$extract" "$tmp"
+        echo "WARNING: $label could not be extracted; continuing without it" >&2
+        prepare_progress "$p_done" "$label skipped (extraction failed)"
+        return 0
+    fi
+
+    local src="$extract/$tag"
+    [[ -d "$src" ]] || src="$extract"
+    mkdir -p "$stage"
+    cp -a "$src"/. "$stage"/ 2>/dev/null || true
+    rm -rf "$extract" "$tmp"
+    if ! pack_complete "$stage" "$ext"; then
+        rm -rf "$stage"
+        echo "WARNING: $label contained no .$ext files; continuing without it" >&2
+        prepare_progress "$p_done" "$label skipped (empty archive)"
+        return 0
+    fi
+
+    if [[ -e "$target" ]]; then
+        if ! mv "$target" "$backup"; then
+            rm -rf "$stage"
+            echo "WARNING: $label could not replace $target; continuing without it" >&2
+            prepare_progress "$p_done" "$label skipped (file in use)"
+            return 0
+        fi
+    fi
+    if ! mv "$stage" "$target"; then
+        rm -rf "$target"
+        if [[ -e "$backup" ]]; then mv "$backup" "$target" || true; fi
+        rm -rf "$stage"
+        echo "WARNING: $label could not be installed; continuing without it" >&2
+        prepare_progress "$p_done" "$label skipped (install failed)"
+        return 0
+    fi
+    rm -rf "$backup"
+    if [[ -n "$sha" ]]; then
+        printf '%s' "$sha" > "$target/.installed"
+    fi
+    prepare_progress "$p_done" "$label installed"
     return 0
+}
+
+install_hd_pack() {
+    [[ -n "$HD_TEXTURES_URL" ]] || return 0
+    install_optional_pack "HD texture pack" "$HD_TEXTURES_URL" "$HD_TEXTURES_SHA256" \
+        "hd_textures/" "hd_textures.zip.part" "${HD_TEXTURES_DIR:-$DATA_DIR/mods/hd_textures}" \
+        "dds" 0.90 0.92 0.94
+}
+
+install_ds_music_pack() {
+    [[ -n "$DS_MUSIC_URL" ]] || return 0
+    install_optional_pack "DS soundtrack pack" "$DS_MUSIC_URL" "$DS_MUSIC_SHA256" \
+        "ds_music/" "ds_music.zip.part" "${DS_MUSIC_DIR:-$DATA_DIR/mods/ds_music}" \
+        "past" 0.95 0.97 0.99
 }
 
 run_prepare() {
@@ -1008,10 +1107,11 @@ run_prepare() {
     local prepared_sfo="$GAME_DIR/PS3_GAME/PARAM.SFO"
     mkdir -p "$DATA_DIR"
     # A cancelled Set Up leaves staging folders behind: clear them before retrying.
-    find "$DATA_DIR" -mindepth 1 -maxdepth 1 -type d \
-        \( -name '.game.prepare.*' -o -name '.hd_textures.*' \) \
+    find "$DATA_DIR" -mindepth 1 -maxdepth 2 -type d \
+        \( -name '.game.prepare.*' -o -name '.hd_textures.*' -o -name '.ds_music.*' \) \
         -exec rm -rf {} + 2>/dev/null || true
-    rm -f "$DATA_DIR/mods/hd_textures.zip.part"
+    rm -f "$DATA_DIR/mods/hd_textures.zip.part" "$DATA_DIR/mods/ds_music.zip.part" \
+        "$DATA_DIR/mods/save_editor.zip.part"
 
     local already=0
     if [[ -f "$marker" ]] && is_valid_elf "$ELF_PATH" && sfo_title_id "$prepared_sfo" >/dev/null; then
@@ -1030,6 +1130,7 @@ run_prepare() {
             prepare_fail "No se encontraron los datos preparados. Selecciona tu copia PS3 (BLES00758 o BLUS30356) y ejecuta Set Up de nuevo."
         fi
         install_hd_pack
+        install_ds_music_pack
         prepare_progress 1 "Already built"
         return 0
     fi
@@ -1038,6 +1139,7 @@ run_prepare() {
     fingerprint="$(prepare_fingerprint "$source")"
     if [[ "$already" -eq 1 && "$(cat "$marker" 2>/dev/null || true)" == "$fingerprint" ]]; then
         install_hd_pack
+        install_ds_music_pack
         prepare_progress 1 "Already built"
         return 0
     fi
@@ -1116,6 +1218,7 @@ run_prepare() {
     printf 'region=%s\ntitle=%s\n' "$region" "$title" > "$DATA_DIR/region.ini"
 
     install_hd_pack
+    install_ds_music_pack
     prepare_progress 1 "Ready to play"
     return 0
 }

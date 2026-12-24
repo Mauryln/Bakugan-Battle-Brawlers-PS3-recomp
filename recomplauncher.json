@@ -3,6 +3,7 @@
   "format": 1,
   "name": "Bakugan Battle Brawlers Recomp",
   "repo": "Mauryln/Bakugan-Battle-Brawlers-PS3-recomp",
+  "mods": false,
   "inputs": [
     {
       "id": "game",
@@ -43,7 +44,6 @@
       },
       {
         "id": "ds_music",
-        "os": ["windows"],
         "label": "Nintendo DS soundtrack mod (~265 MB, optional)",
         "note": "Nintendo DS soundtrack loops (including full menu loop, Issue #12). Downloaded once; can be switched between DS and PS3 in Settings.",
         "default": false,
