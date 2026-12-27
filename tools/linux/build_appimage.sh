@@ -227,6 +227,10 @@ if [[ -z "$APPIMAGETOOL" ]]; then
     exit 1
 fi
 
+# Ensure all directories and files in the AppDir are world-readable/traversable
+# when mounted via FUSE by non-root users (even if built as root or with strict umask).
+chmod -R a+rX "$APPDIR"
+
 rm -f "$OUTPUT_APPIMAGE" "$OUTPUT_APPIMAGE.sha256"
 if ! ARCH=x86_64 "$APPIMAGETOOL" --no-appstream "$APPDIR" "$OUTPUT_APPIMAGE"; then
     echo "Reintentando appimagetool con APPIMAGE_EXTRACT_AND_RUN=1..."

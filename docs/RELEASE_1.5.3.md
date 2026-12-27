@@ -17,7 +17,7 @@ v1.5.3 brings playable **White Naga**, playable **Alice & Hal-G** (PAL & NTSC-U)
 
 ### Installation
 
-Use your own PAL (`BLES00758`) or NTSC-U (`BLUS30356`) PS3 disc dump. On **Windows**, extract the entire ZIP and run `BakuganSetup.exe` beside the `payload` folder (or update directly from `BakuganLauncher.exe`). The **Linux** build for v1.5.3 is under review and will be published later.
+Use your own PAL (`BLES00758`) or NTSC-U (`BLUS30356`) PS3 disc dump. On **Windows**, extract the entire ZIP and run `BakuganSetup.exe` beside the `payload` folder (or update directly from `BakuganLauncher.exe`). On **Linux**, download the `AppImage` (includes the `VKD3D_CONFIG=no_descriptor_heap` fix for vkd3d-proton 3.2 / RADV from Issue #27).
 
 > **Note:** v1.5.3 is the final release until next year (critical bug fixes will still be addressed). Focus now shifts to finishing **Online Multiplayer** and bringing all these improvements to **iOS**. For faster contact during the holidays: [Discord (`@maurylm`)](https://discord.com/users/291732408657510400) · [X @Maurylmn](https://x.com/Maurylmn).
 
@@ -40,7 +40,7 @@ La v1.5.3 incorpora a **White Naga jugable**, **Alice y Hal-G jugables** (PAL y 
 
 ### Instalación
 
-Usa una copia de tu disco de PS3 PAL (`BLES00758`) o NTSC-U (`BLUS30356`). En **Windows**, extrae el ZIP completo y ejecuta `BakuganSetup.exe` junto a la carpeta `payload` (o actualiza directamente desde `BakuganLauncher.exe`). La versión de **Linux** para la v1.5.3 está bajo revisión y saldrá más tarde.
+Usa una copia de tu disco de PS3 PAL (`BLES00758`) o NTSC-U (`BLUS30356`). En **Windows**, extrae el ZIP completo y ejecuta `BakuganSetup.exe` junto a la carpeta `payload` (o actualiza directamente desde `BakuganLauncher.exe`). En **Linux**, descarga el `AppImage` (incluye la corrección `VKD3D_CONFIG=no_descriptor_heap` para vkd3d-proton 3.2 / RADV del Issue #27).
 
 > **Aviso:** la v1.5.3 será la versión final hasta el próximo año (salvo errores graves que sí se solucionarán). El enfoque ahora será terminar el **Multijugador Online** y llevar todas estas mejoras a **iOS**. Para contacto más rápido durante las fiestas: [Discord (`@maurylm`)](https://discord.com/users/291732408657510400) · [X @Maurylmn](https://x.com/Maurylmn).
 
@@ -48,15 +48,16 @@ Usa una copia de tu disco de PS3 PAL (`BLES00758`) o NTSC-U (`BLUS30356`). En **
 
 ## SHA-256 · VirusTotal
 
-All six Windows release files recorded **0 detections**. Each result links to its report.
+All seven Windows and Linux release files recorded **0 detections**. Each result links to its report.
 
-Los seis archivos de la versión de Windows registraron **0 detecciones**. Cada resultado enlaza a su informe.
+Los siete archivos de la versión de Windows y Linux registraron **0 detecciones**. Cada resultado enlaza a su informe.
 
 | File / Archivo | Bytes | SHA-256 | VirusTotal |
 | --- | ---: | --- | ---: |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.3-win64.zip` | 114 692 812 | `6884d69f74b966df87245022eda16a7a1606c5b90cdac77a899ecf227309adf8` | [0/67](https://www.virustotal.com/gui/file/6884d69f74b966df87245022eda16a7a1606c5b90cdac77a899ecf227309adf8) |
-| `BakuganRecomp.exe` | 58 998 784 | `cb7fffb1502bfe134482babb3747b4dadcd50a6cd30401643c0efff301ee03cf` | [0/70](https://www.virustotal.com/gui/file/cb7fffb1502bfe134482babb3747b4dadcd50a6cd30401643c0efff301ee03cf) |
-| `BakuganRecomp-US.exe` | 58 997 248 | `f201d059e24c4d2fef8e79f4c2a3409deb4204e38f84c4dced6f5b382cfeea1a` | [0/70](https://www.virustotal.com/gui/file/f201d059e24c4d2fef8e79f4c2a3409deb4204e38f84c4dced6f5b382cfeea1a) |
-| `BakuganLauncher.exe` | 716 800 | `75b59fbb455dfac9fc2e453aea8d83338f1c90d6888fd0ba2ef6b2aff1492758` | [0/70](https://www.virustotal.com/gui/file/75b59fbb455dfac9fc2e453aea8d83338f1c90d6888fd0ba2ef6b2aff1492758) |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.3-win64.zip` | 114 674 583 | `f52b18f9f15b0d0caedb8b8dd50e3b7ea35ab5a510fd9d48b1c7f79ce568b396` | [0/67](https://www.virustotal.com/gui/file/f52b18f9f15b0d0caedb8b8dd50e3b7ea35ab5a510fd9d48b1c7f79ce568b396) |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.3-x86_64.AppImage` | 104 864 248 | `5ff9c9fc886d542be78cad7e961e196d2cc32b301ecea10350a872c041af3ae9` | [0/64](https://www.virustotal.com/gui/file/5ff9c9fc886d542be78cad7e961e196d2cc32b301ecea10350a872c041af3ae9) |
+| `BakuganRecomp.exe` | 58 994 176 | `c424f7b26a40daf22270f37b07ae9fba3375f793f23a1d4c9af85ea3dd95c6b2` | [0/70](https://www.virustotal.com/gui/file/c424f7b26a40daf22270f37b07ae9fba3375f793f23a1d4c9af85ea3dd95c6b2) |
+| `BakuganRecomp-US.exe` | 58 992 640 | `4fab52df6b18bb1dee067c945da8a70686036bb53a9d8028eacfb4f712751684` | [0/70](https://www.virustotal.com/gui/file/4fab52df6b18bb1dee067c945da8a70686036bb53a9d8028eacfb4f712751684) |
+| `BakuganLauncher.exe` | 690 688 | `1b36dbe7022aa5d811a541a78ee2de9837bcbfaf5f7fcf5f9843b2d41987f661` | [0/65](https://www.virustotal.com/gui/file/1b36dbe7022aa5d811a541a78ee2de9837bcbfaf5f7fcf5f9843b2d41987f661) |
 | `BakuganSetup.exe` | 78 848 | `e7adcacc560bdecc53f9824f68ed5320da441b3fc658cac5123dca0c99d8b080` | [0/65](https://www.virustotal.com/gui/file/e7adcacc560bdecc53f9824f68ed5320da441b3fc658cac5123dca0c99d8b080) |
 | `Uninstall.exe` | 34 816 | `ab5ac1824290454700928826c9dbf9e98974936121b78efbcb656c0d279ebc75` | [0/70](https://www.virustotal.com/gui/file/ab5ac1824290454700928826c9dbf9e98974936121b78efbcb656c0d279ebc75) |
