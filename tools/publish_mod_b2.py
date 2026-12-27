@@ -226,9 +226,14 @@ def main():
         if only and mod_id not in only:
             continue
         url = entry.get("url", "")
-        if not url or not entry.get("version"):
+        if not entry.get("version"):
             continue
-        filename = entry.get("filename") or url.rsplit("/", 1)[-1]
+        filename = entry.get("filename")
+        if not filename:
+            if url:
+                filename = url.rsplit("/", 1)[-1]
+            else:
+                raise SystemExit(f"missing filename for B2-only mod {mod_id}")
         entry["filename"] = filename
         src = find_zip(filename, extra_zips)
         if not src:

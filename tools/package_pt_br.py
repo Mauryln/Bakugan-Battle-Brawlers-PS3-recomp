@@ -1,7 +1,7 @@
-"""Package the PT-BR translation 1.1 as a complete Mods-catalog ZIP.
+"""Package the PT-BR translation 1.2 as a complete Mods-catalog ZIP.
 
-The 1.1 package ships the locally generated full pack (pt_br_resources.bin,
-pt_br_font.bin and pt_br_scenes.bin), authorized by placionda and Mauryln, so
+The 1.2 package ships the locally generated full pack (pt_br_resources.bin,
+pt_br_font.bin, pt_br_scenes.bin and pt_br_voices.bin), authorized by placionda and Mauryln, so
 it works directly after installation from the Mods catalog / launcher.  The
 ZIP still contains no game archive, executable, disc image or saved game.
 """
@@ -21,11 +21,11 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "360-data" / "pt-br" / "Bakugan_PTBR_RC2_Dev"
 GAME_DIR = ROOT / "game" / "PS3_GAME" / "USRDIR"
 DIST = ROOT / "dist" / "mods"
-DIAG = ROOT / "diagnostics" / "ptbr-1.1"
+DIAG = ROOT / "diagnostics" / "ptbr-1.2"
 MOD_ID = "pt_br"
-VERSION = "1.1"
-TAG = "ptbr-1.1"
-ARCHIVE_NAME = "bakugan-ptbr-1.1.zip"
+VERSION = "1.2"
+TAG = "ptbr-1.2"
+ARCHIVE_NAME = "bakugan-ptbr-1.2.zip"
 PREFIX = "pt_br/"
 AUTHOR_NAME = "placionda"
 AUTHOR_URL = "https://www.youtube.com/@placionda"
@@ -90,17 +90,17 @@ def make_catalog_entry(archive: Path, digest: str) -> dict:
         "size_bytes": size_bytes,
         "filename": ARCHIVE_NAME,
         "pal_only": True,
-        "min_port_version": "1.5.3.1",
+        "min_port_version": "1.5.3.2",
         "name_es": "Português (BR) — Traducción",
         "name_en": "Brazilian Portuguese Translation",
         "desc_es": (f"Traducción al portugués de Brasil por {AUTHOR_NAME} "
-                    f"({AUTHOR_URL}): textos, 19 bancos de UI, 191 cartas y subtítulos "
-                    "de 26 escenas con 355 cues. Incluye el pack completo del mod; "
-                    "requiere tu propio dump PAL BLES00758."),
+                    f"({AUTHOR_URL}): textos, 19 bancos de UI, 191 cartas, subtítulos "
+                    "de 26 escenas con 355 cues y subtítulos dinámicos de voces con 908 cues. "
+                    "Incluye el pack completo del mod; requiere tu propio dump PAL BLES00758."),
         "desc_en": (f"Brazilian Portuguese translation by {AUTHOR_NAME} "
-                    f"({AUTHOR_URL}): text, 19 UI banks, 191 cards and subtitles for "
-                    "26 scenes / 355 cues. Includes the complete mod pack; requires "
-                    "your own PAL BLES00758 dump."),
+                    f"({AUTHOR_URL}): text, 19 UI banks, 191 cards, subtitles for "
+                    "26 scenes / 355 cues and dynamic voice subtitles with 908 cues. "
+                    "Includes the complete mod pack; requires your own PAL BLES00758 dump."),
     }
 
 
@@ -123,7 +123,8 @@ def main() -> int:
         shutil.rmtree(stage)
     stage.mkdir(parents=True)
 
-    pack_files = ("pt_br_resources.bin", "pt_br_font.bin", "pt_br_scenes.bin")
+    pack_files = ("pt_br_resources.bin", "pt_br_font.bin", "pt_br_scenes.bin",
+                  "pt_br_voices.bin")
     for name in pack_files:
         source_file = work / name
         if not source_file.is_file():
@@ -152,32 +153,32 @@ def main() -> int:
         "name_es": "Português (BR) — Traducción",
         "name_en": "Brazilian Portuguese Translation",
         "desc_es": (f"Traducción al portugués de Brasil por {AUTHOR_NAME} ({AUTHOR_URL}): "
-                    "textos, 19 bancos de UI, 191 cartas y subtítulos de escenas."),
+                    "textos, 19 bancos de UI, 191 cartas, subtítulos de escenas y voces dinámicas."),
         "desc_en": (f"Brazilian Portuguese translation by {AUTHOR_NAME} ({AUTHOR_URL}): "
-                    "text, 19 UI banks, 191 cards and scene subtitles."),
+                    "text, 19 UI banks, 191 cards, scene and dynamic voice subtitles."),
         "region": "BLES00758",
         "language": "pt-br",
         "pal_only": True,
-        "min_port_version": "1.5.3.1",
+        "min_port_version": "1.5.3.2",
         "author": AUTHOR_NAME,
         "author_url": AUTHOR_URL,
         "attribution": (f"Traducción: {AUTHOR_NAME} ({AUTHOR_URL}) — "
                         "Bakugan Recomp PT-BR 1.0 RC2 Dev (Unified Beta 2 + captions "
                         "v0.25); ver RC2_README.md y CREDITS.md"),
-        "distribution": "Complete 1.1 package authorized by placionda and Mauryln.",
+        "distribution": "Complete 1.2 package authorized by placionda and Mauryln.",
         "files": files_meta,
         "notes": [
             "Fase 1: 211 bancos / 242 rangos PAA del D00.ARC (19 UI SEGS, 191 cartas, common_English.txb).",
             "Fase 2: 26 escenas, 355 cues de subtítulos y fuente B original.",
-            "Incluye pt_br_resources.bin, pt_br_font.bin y pt_br_scenes.bin.",
-            "Fase 3 (subtítulos de voces) pendiente.",
+            "Incluye pt_br_resources.bin, pt_br_font.bin, pt_br_scenes.bin y pt_br_voices.bin.",
+            "Fase 3: 803 entradas / 908 cues de subtítulos dinámicos de voces y 808 alias.",
         ],
     }
     (stage / "mod.json").write_text(
         json.dumps(mod_json, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8", newline="\n")
 
-    readme = f"""# Português (BR) — Tradução para Bakugan: Battle Brawlers (PS3Recomp) v1.1
+    readme = f"""# Português (BR) — Tradução para Bakugan: Battle Brawlers (PS3Recomp) v1.2
 
 Tradução para português do Brasil por **{AUTHOR_NAME}** — canal oficial:
 **{AUTHOR_URL}**
@@ -190,10 +191,10 @@ adaptada ao port nativo PS3Recomp (PAL BLES00758, base inglesa).
 - **Fase 1:** 211 recursos (19 bancos de UI SEGS, 191 cartas e `font/common_English.txb`),
   242 rangos PAA de `D00.ARC`.
 - **Fase 2:** subtítulos de 26 escenas / 355 cues con la fuente B original.
-- **Fase 3:** los subtítulos de voces (`falas_ptbr.json` / `voice_policy.json`) quedan
-  para una versión posterior.
-- **Pack completo 1.1:** incluye `pt_br_resources.bin`, `pt_br_font.bin` y
-  `pt_br_scenes.bin` generados localmente para funcionar directamente tras instalar.
+- **Fase 3:** subtítulos dinámicos de voces (`falas_ptbr.json` / `voice_policy.json`):
+  803 entradas, 908 cues y 808 alias en `pt_br_voices.bin`.
+- **Pack completo 1.2:** incluye `pt_br_resources.bin`, `pt_br_font.bin`,
+  `pt_br_scenes.bin` y `pt_br_voices.bin` generados localmente para funcionar directamente tras instalar.
 
 ## Instalación y uso
 
@@ -215,13 +216,13 @@ audio inglesa.
   (`Bakugan_PTBR_RC2_Dev`, Unified Beta 2 + captions v0.25). Se conservan
   `RC2_README.md`, `RC2_GLOSSARIO.md` y `RC2_INTEGRATION.md` del paquete original.
 - Integración y empaquetado para PS3Recomp: **Mauryln** y colaboradores del port.
-- Distribución del paquete completo 1.1 autorizada por placionda y Mauryln.
+- Distribución del paquete completo 1.2 autorizada por placionda y Mauryln.
 - Bakugan: Battle Brawlers pertenece a sus respectivos titulares. Este mod no está
   afiliado ni patrocinado por ellos.
 """
     (stage / "README.md").write_text(readme, encoding="utf-8", newline="\n")
 
-    credits = f"""ATRIBUCIÓN — Português (BR) v1.1 para Bakugan: Battle Brawlers (PS3Recomp)
+    credits = f"""ATRIBUCIÓN — Português (BR) v1.2 para Bakugan: Battle Brawlers (PS3Recomp)
 
 Autoría de la traducción:
   {AUTHOR_NAME}
@@ -234,7 +235,7 @@ Base de traducción:
   El paquete original no incluía archivos de juego, ejecutables, grabaciones de voz,
   bitmap de fuente, rutas de usuario ni partidas guardadas. Esta distribución conserva
   la atribución y cuenta con autorización de placionda y Mauryln para el paquete
-  completo 1.1.
+  completo 1.2.
 
 Integración PS3Recomp:
   Aplicación en memoria de los deltas de datos sobre el dump PAL del usuario,

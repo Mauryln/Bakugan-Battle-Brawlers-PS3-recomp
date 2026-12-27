@@ -56,6 +56,8 @@ extern "C" unsigned cellGcm_flip_request_count();
 #endif
 
 #pragma comment(lib, "gdiplus.lib")
+extern "C" uint8_t *vm_base;
+extern "C" bool bakugan_voice_scan_selection_alias(const char *alias);
 #pragma comment(lib, "d3dcompiler.lib")
 #pragma comment(lib, "xinput.lib")
 
@@ -1242,10 +1244,21 @@ int overlay_record(void*, void* command_list, void* target, u32, const rsx_d3d12
 #else
     const bool online_want = false;
 #endif
-    std::string caption_text;
+    bakugan::ptbr::CaptionView caption_view;
     const uint64_t caption_now = bakugan::ptbr::steady_ms();
+    if (bakugan::ptbr::caption_runtime().has_deferred_voices()) {
+        static uint64_t last_voice_scan = 0;
+        if (caption_now - last_voice_scan >= 60) {
+            last_voice_scan = caption_now;
+            const auto aliases = bakugan::ptbr::caption_runtime().deferred_aliases();
+            for (const auto &alias : aliases)
+                bakugan_voice_scan_selection_alias(alias.c_str());
+        }
+    }
+    bakugan::ptbr::caption_runtime().poll_audio_slots(vm_base, caption_now);
+    bakugan::ptbr::caption_runtime().flush_deferred_voices(caption_now, 1500);
     const bool caption_want = !active && exit == player::ExitDialog::Closed &&
-                              bakugan::ptbr::caption_runtime().current_text(caption_now, caption_text);
+                              bakugan::ptbr::caption_runtime().current_view(caption_now, caption_view);
     if ((!active && exit == player::ExitDialog::Closed && !frame->diagnostics &&
          !online_want && !caption_want) || !g.gdiplus_ready) {
         last_exit = player::ExitDialog::Closed;
@@ -1300,10 +1313,10 @@ int overlay_record(void*, void* command_list, void* target, u32, const rsx_d3d12
     if (caption_want) {
         static std::string cached_text;
         static int cached_width = 0;
-        if (cached_text != caption_text || cached_width != int(content.width) ||
+        if (cached_text != caption_view.text || cached_width != int(content.width) ||
             !g.captions.bitmap) {
             const auto bitmap = bakugan::ptbr::caption_runtime().render_text(
-                caption_text, int(content.width));
+                caption_view.text, int(content.width));
             if (bitmap.width > 0 && bitmap.height > 0 &&
                 create_canvas_upload(g.captions, UINT(bitmap.width), UINT(bitmap.height),
                                      CAPTION_SRV)) {
@@ -1318,16 +1331,46 @@ int overlay_record(void*, void* command_list, void* target, u32, const rsx_d3d12
                                size_t(bitmap.width) * 4);
                     g.captions.bitmap->UnlockBits(&bits);
                     if (upload_canvas(g.captions)) {
-                        cached_text = caption_text;
+                        cached_text = caption_view.text;
                         cached_width = int(content.width);
                     }
                 }
             }
         }
         if (g.captions.width && g.captions.height && g.captions.bitmap) {
-            const int x = int(content.x) + (int(content.width) - int(g.captions.width)) / 2;
-            const int bottom = int(content.y) + int(content.height * 0.88);
-            const int y = std::max(int(content.y), bottom - int(g.captions.height));
+            const int cw = int(content.width);
+            const int ch = int(content.height);
+            const int bx = int(content.x);
+            const int by = int(content.y);
+            const int bh = int(g.captions.height);
+            int x = bx + (cw - int(g.captions.width)) / 2;
+            int y = by;
+            switch (caption_view.placement) {
+            case bakugan::ptbr::CaptionPlacement::Selection:
+                y = by + int(ch * 0.51) - bh / 2;
+                break;
+            case bakugan::ptbr::CaptionPlacement::BelowBanner:
+                y = by + int(ch * 0.975) - bh;
+                break;
+            case bakugan::ptbr::CaptionPlacement::AboveTips: {
+                const double vh = std::min(double(ch), double(cw) * 9.0 / 16.0);
+                const double bottom = std::min(double(ch) * 0.88,
+                                               double(ch) * 0.5 + 0.345 * vh);
+                y = by + int(bottom) - bh;
+                break;
+            }
+            case bakugan::ptbr::CaptionPlacement::WinGap: {
+                const int previous = int(ch * 0.975) - bh;
+                const int clearance = std::max(0, previous - int(ch * 0.905 + 0.999));
+                const int shift = std::min(int(ch * 0.012 + 0.5), clearance);
+                y = by + previous - shift;
+                break;
+            }
+            default:
+                y = by + int(ch * 0.88) - bh;
+                break;
+            }
+            y = std::max(by, std::min(y, by + ch - bh));
             const rsx_d3d12_output_rect rect{
                 u32(std::max(0, x)), u32(std::max(0, y)), g.captions.width, g.captions.height};
             draw_canvas(list, g.captions, CAPTION_SRV, rect, rtv);

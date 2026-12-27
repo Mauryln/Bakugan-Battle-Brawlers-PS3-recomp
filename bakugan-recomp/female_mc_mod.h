@@ -74,18 +74,6 @@ inline bool mount(D00Overlay &archive, const std::string &bin_path, const std::s
             return false;
         items.push_back({index, std::move(bytes)});
     }
-    static constexpr std::array<const char *, 7> languages = {
-        "english", "german", "french", "spanish", "italian", "dutch", "swedish"};
-    static constexpr std::array<uint32_t, 7> voice_indices = {
-        2131u, 2149u, 2167u, 2185u, 2203u, 2221u, 2239u};
-    for (size_t i = 0; i < languages.size(); ++i) {
-        const auto path = root / "voices" / languages[i] / "gv_hero.pas";
-        std::vector<uint8_t> bytes;
-        if (!std::filesystem::is_regular_file(path, ec) || !read_file_bytes(path, bytes) ||
-            bytes.empty() || bytes.size() > D00Overlay::kVirtualStride)
-            return false;
-        items.push_back({voice_indices[i], std::move(bytes)});
-    }
     if (items.empty()) return false;
     std::sort(items.begin(), items.end(), [](const Item &a, const Item &b) { return a.index < b.index; });
     for (size_t i = 1; i < items.size(); ++i)

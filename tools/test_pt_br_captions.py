@@ -21,6 +21,89 @@ def load_builder():
     return module
 
 
+
+def test_voices(builder) -> None:
+    data = {
+        "entries": {
+            "hash-a": {
+                "tag": "VO_TEST_SELECT_A",
+                "duration_s": 1.2,
+                "status": "revisada",
+                "ptbr": "Teste!",
+                "cues": [{"start": 0.0, "end": 1.2, "text": "Teste!"}],
+                "aliases": ["VCM0001.PAST"],
+            },
+            "hash-b": {
+                "tag": "VO_TEST_NATIVE",
+                "duration_s": 0.5,
+                "status": "texto_nativo_correspondente",
+                "ptbr": "Nativo",
+                "cues": [{"start": 0.0, "end": 0.5, "text": "Nativo"}],
+                "aliases": ["vcm0002.past"],
+            },
+            "hash-c": {
+                "tag": "VO_TEST_EMPTY",
+                "duration_s": 0.3,
+                "status": "sem_fala_reconhecida",
+                "ptbr": None,
+                "cues": [],
+                "aliases": ["vcm0003.past"],
+            },
+        },
+        "policy": {
+            "hash-a": {"context": "selection", "entrance_context": "intro",
+                       "speaker": "Billy", "ui_only": False, "hide_with_dialogue": True,
+                       "placement": "normal"},
+            "hash-b": {"context": "battle", "entrance_context": "battle",
+                       "speaker": "", "ui_only": True, "hide_with_dialogue": True,
+                       "placement": "normal"},
+            "hash-c": {"context": "battle", "entrance_context": "battle",
+                       "speaker": "", "ui_only": False, "hide_with_dialogue": True,
+                       "placement": "normal"},
+        },
+    }
+    blob, stats = builder.build_voices_blob(data)
+    assert stats == {"entries": 2, "cues": 2, "aliases": 2, "bytes": len(blob)}
+    parsed = builder.parse_voices_blob(blob)
+    assert len(parsed["entries"]) == 2
+    strings = parsed["strings"]
+    def text(off, length):
+        return strings[off:off + length].decode("utf-8")
+    flags = [record[9] for record in parsed["entries"]]
+    assert any((f & 1) == 0 and (f & (1 << 9)) == 0 for f in flags)
+    assert any((f & 1) != 0 and (f & (1 << 9)) != 0 for f in flags)
+    aliases = [text(*parsed["aliases"][j]) for record in parsed["entries"]
+               for j in range(record[6], record[6] + record[7])]
+    assert sorted(aliases) == ["vcm0001.past", "vcm0002.past"]
+    bad = dict(data)
+    bad["entries"] = {"hash-a": dict(data["entries"]["hash-a"],
+                                     cues=[{"start": 1.0, "end": 0.5, "text": "x"}])}
+    try:
+        builder.build_voices_blob(bad)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("invalid voice cue accepted")
+
+    source = ROOT / "360-data" / "pt-br" / "Bakugan_PTBR_RC2_Dev"
+    if (source / "data" / "falas_ptbr.json").is_file():
+        real = builder.parse_voices(source)
+        real_blob, real_stats = builder.build_voices_blob(real)
+        assert real_stats["entries"] == 803
+        assert real_stats["cues"] == 908
+        assert real_stats["aliases"] == 808
+        real_parsed = builder.parse_voices_blob(real_blob)
+        assert len(real_parsed["entries"]) == 803
+        rs = real_parsed["strings"]
+        found = set()
+        for record in real_parsed["entries"]:
+            tag = rs[record[0]:record[0] + record[1]].decode("utf-8")
+            if tag in ("VO_ST_PM_031_BIL", "VO_ST_PM_042_KOM"):
+                found.add(tag)
+                assert (record[9] & 1) == 0 and (record[9] & (1 << 9)) == 0
+                assert ((record[9] >> 2) & 3) == 2
+        assert found == {"VO_ST_PM_031_BIL", "VO_ST_PM_042_KOM"}
+
 def main() -> int:
     builder = load_builder()
     with tempfile.TemporaryDirectory() as tmp:
@@ -130,7 +213,8 @@ def main() -> int:
             print("real dump ausente; omitiendo comprobación de la fuente B")
     else:
         print("RC2 ausente; usando solo fixtures sintéticos")
-    print("PASS: PT-BR scene parser, binary tables, cue split and font glyph checks")
+    test_voices(builder)
+    print("PASS: PT-BR scene parser, binary tables, cue split, voice table and font glyph checks")
     return 0
 
 

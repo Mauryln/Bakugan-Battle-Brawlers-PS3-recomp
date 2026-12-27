@@ -42,8 +42,7 @@ inline bool pack_present(const std::filesystem::path &dir, std::string_view kind
                file("hal_g/928.bin") && file("selector/2321.bin");
     if (kind == "female_mc")
         return file("mod.json") && file("manifest.json") && file("d00/2577.bin") &&
-               file("d00/3339.bin") && file("voices/english/gv_hero.pas") &&
-               file("voices/swedish/gv_hero.pas");
+               file("d00/3339.bin");
     if (kind == "anime_cards")
         return anime_cards_present(dir);
     return false;

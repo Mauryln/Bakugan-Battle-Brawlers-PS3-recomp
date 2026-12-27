@@ -35,7 +35,10 @@ int main(int argc, char **argv) {
 
     _putenv_s("PS3_LANG", "pt-br");
     CHECK(is_lang_ptbr());
-    CHECK(caption_runtime().init(dir));
+    const char *vfs_root = nullptr;
+    if (std::filesystem::is_regular_file("game/PS3_GAME/USRDIR/D00.BIN"))
+        vfs_root = "game";
+    CHECK(caption_runtime().init(dir, vfs_root));
     CHECK(caption_runtime().active());
     const CaptionData &data = caption_runtime().captions();
     CHECK(data.scenes.size() == 26);
@@ -157,6 +160,67 @@ int main(int argc, char **argv) {
     sample.task_state = 3;
     caption_runtime().on_task_update(sample);
     CHECK(!caption_runtime().current_text_now(text));
+
+    if (caption_runtime().voice_captions_active()) {
+        const uint64_t voice_t = steady_ms();
+        CaptionView view;
+        caption_runtime().on_voice_start_at(101, "VCM0074.PAST", voice_t);
+        CHECK(caption_runtime().current_view(voice_t + 100, view));
+        CHECK(!view.from_scene && view.placement == CaptionPlacement::Selection);
+        CHECK(view.text.find("Quer perder de novo?") != std::string::npos);
+        caption_runtime().on_voice_start_at(102, "vcm0085.past", voice_t + 50);
+        CHECK(caption_runtime().current_view(voice_t + 100, view));
+        CHECK(view.placement == CaptionPlacement::Selection);
+        CHECK(view.text.find("Vamos batalhar!") != std::string::npos);
+        CHECK(view.text.find("Quer perder de novo?") == std::string::npos);
+        CHECK(!caption_runtime().current_view(voice_t + 5000, view));
+        caption_runtime().on_voice_start_at(103, "vcm0048.past", voice_t);
+        CHECK(caption_runtime().current_view(voice_t + 100, view));
+        CHECK(view.placement == CaptionPlacement::Selection);
+        CHECK(view.text.find("quer batalhar") != std::string::npos);
+        caption_runtime().on_voice_stop(103);
+        CHECK(!caption_runtime().current_view(voice_t + 150, view));
+        caption_runtime().on_voice_start_at(104, "vcm0679.past", voice_t);
+        CHECK(caption_runtime().current_view(voice_t + 100, view));
+        CHECK(view.placement == CaptionPlacement::Normal);
+        CHECK(view.text.find("Bakugan, lutar!") != std::string::npos);
+        caption_runtime().on_voice_stop(104);
+        CHECK(!caption_runtime().current_view(voice_t + 100, view));
+        caption_runtime().on_voice_start_at(105, "vcm0026.past", voice_t + 200);
+        CHECK(caption_runtime().current_view(voice_t + 300, view));
+        CHECK(view.text.find("Oi!") != std::string::npos);
+        caption_runtime().on_voice_stop(105);
+        CHECK(!caption_runtime().current_view(voice_t + 6000, view));
+        const auto &ranges = caption_runtime().captions().voice_ranges;
+        if (vfs_root) {
+            CHECK(!ranges.empty());
+            const VoiceRange *ab = nullptr;
+            for (const auto &range : ranges)
+                if (range.alias == "vo_battle_ab_dan.vag") {
+                    ab = &range;
+                    break;
+                }
+            CHECK(ab != nullptr);
+            caption_runtime().observe_arc_read(ab->arc_off, 48);
+            CHECK(caption_runtime().current_view(steady_ms() + 100, view));
+            CHECK(view.placement == CaptionPlacement::AboveTips);
+            CHECK(view.text.find("Ativar carta") != std::string::npos);
+        }
+        const uint64_t pre_t = voice_t + 6000;
+        caption_runtime().on_voice_preload_at("vcm0071.past", pre_t);
+        caption_runtime().on_voice_preload_at("vcm0628.past", pre_t + 50);
+        caption_runtime().on_voice_start_at(201, "vcm0071.past", pre_t + 500);
+        CHECK(caption_runtime().current_view(pre_t + 600, view));
+        CHECK(view.placement == CaptionPlacement::Normal);
+        CHECK(view.text.find("hora de jogar") != std::string::npos);
+        caption_runtime().on_voice_stop(201);
+        caption_runtime().on_voice_start_at(202, "vcm0628.past", pre_t + 800);
+        CHECK(caption_runtime().current_view(pre_t + 900, view));
+        CHECK(view.placement == CaptionPlacement::Normal);
+        CHECK(view.text.find("acabar com") != std::string::npos);
+        caption_runtime().on_voice_stop(202);
+        caption_runtime().reset();
+    }
 
     _putenv_s("PS3_LANG", "en");
     caption_runtime().reset();

@@ -137,6 +137,36 @@ Use concise imperative commit subjects. Official repository:
 focused, report validation commands, and attach before/after frames plus the
 draw manifest for rendering changes.
 
+## Mod development and publishing (mandatory)
+
+Read `docs/MODS_DEV.md` before touching mods. Hard rules:
+
+- New mods and mod updates must work on the **current published port** by
+  downloading, installing and enabling them from the launcher. **Never rebuild
+  1.5.3.2 into a 1.5.3.3 release or modify `BakuganRecomp`/`BakuganLauncher`
+  (main.cpp, stubs, game plugin loaders, player.ini fields, new Ajustes
+  switches, d00 mount hooks) just to make a mod work.**
+- Use only extension points already in the published build: the existing
+  launcher plugin ABI v1 (`plugin_abi.h`, `kind: "plugin"`, `api_version: 1`,
+  `targets: ["launcher"]`) or data-only mod paths. Do not add a generic game
+  plugin loader for a mod.
+- The only mod switch is the existing **Mods → Activar este mod** checkbox.
+  Do not add a second per-mod switch to the launcher. Launcher plugins load at
+  launcher startup and are applied on restart; mods that use them require
+  `BakuganLauncher.exe` (not `BakuganBrawlers.cmd`).
+- Mod packages must be self-contained: generate game-derived private data
+  locally from the user's own dump at runtime
+  (`%LOCALAPPDATA%\BakuganRecomp\mods\<id>`), never bundle generated banks or
+  game data, and never edit `D00.BIN`/`D00.ARC`.
+- New mod ZIPs and updates are published as **GitHub releases** in
+  `Mauryln/Bakugan-Battle-Brawlers-PS3-Mods`; do not use Backblaze B2 for new
+  mods/updates or add `b2_url`. Update `tools/mods_catalog.json`,
+  `catalog.json` in that mods repository, and keep the creator credit in the
+  catalog, `mod.json` and release notes (Arena Enhancement is by Placionda,
+  `https://www.youtube.com/@placionda`).
+- Publish only the mod/tools/tests/docs changes; do not rebuild or release game
+  binaries for a mod, and do not include build outputs or local dumps.
+
 ## Game data and secrets
 
 Use your own disc dump. Never commit game binaries, assets, encryption keys,

@@ -35,6 +35,7 @@ PACK_MAGIC = b"PTBRPK1\0"
 PACK_VERSION = 1
 SCENES_MAGIC = b"PTBRSC1\0"
 FONT_MAGIC = b"PTBRFT1\0"
+VOICES_MAGIC = b"PTBRVC1\0"
 FONT_B_SHA256 = "c53b61471111e934926ae5a61df4657d01810460122f511959bc176c48b25797"
 REQUIRED_PT_GLYPHS = "\u00e3\u00f5\u00e7\u00e1\u00e9\u00ed\u00f3\u00fa\u00e2\u00ea\u00f4" \
                       "\u00c3\u00d5\u00c7\u00c1\u00c9\u00cd\u00d3\u00da\u00c2\u00ca\u00d4"
@@ -471,6 +472,148 @@ def parse_font_blob(blob: bytes) -> dict[int, tuple[bytes, int]]:
         glyphs[code] = (alpha, advance)
     return glyphs
 
+VOICE_CONTEXTS = {"battle": 0, "tutorial": 1, "selection": 2, "intro": 3}
+VOICE_PLACEMENTS = {"normal": 0, "below_banner": 1, "victory": 2, "above_tips": 3}
+
+
+def parse_voices(source: Path) -> dict:
+    data_dir = source / "data"
+    falas = json.loads((data_dir / "falas_ptbr.json").read_text(encoding="utf-8"))
+    policy = json.loads((data_dir / "voice_policy.json").read_text(encoding="utf-8"))
+    if not isinstance(falas, dict) or not isinstance(falas.get("entries"), dict):
+        raise ValueError("invalid falas_ptbr.json")
+    if not isinstance(policy, dict):
+        raise ValueError("invalid voice_policy.json")
+    return {"entries": falas["entries"], "policy": policy}
+
+
+def _voice_flag(entry: dict, policy: dict) -> int:
+    if policy["context"] not in VOICE_CONTEXTS:
+        raise ValueError(f"invalid voice context: {policy['context']}")
+    if policy["entrance_context"] not in VOICE_CONTEXTS:
+        raise ValueError(f"invalid entrance context: {policy['entrance_context']}")
+    if policy["placement"] not in VOICE_PLACEMENTS:
+        raise ValueError(f"invalid placement: {policy['placement']}")
+    flags = 0
+    if policy.get("ui_only"):
+        flags |= 1
+    if policy.get("hide_with_dialogue"):
+        flags |= 2
+    flags |= VOICE_CONTEXTS[policy["context"]] << 2
+    flags |= VOICE_CONTEXTS[policy["entrance_context"]] << 4
+    flags |= VOICE_PLACEMENTS[policy["placement"]] << 6
+    if entry.get("status") == "texto_nativo_correspondente":
+        flags |= 1 << 9
+    return flags
+
+
+def build_voices_blob(data: dict) -> tuple[bytes, dict]:
+    entries_in = data["entries"]
+    policy = data["policy"]
+    strings = bytearray()
+    cache: dict[str, tuple[int, int]] = {}
+
+    def add_string(text: str) -> tuple[int, int]:
+        if not text:
+            return 0, 0
+        if text in cache:
+            return cache[text]
+        raw = text.encode("utf-8")
+        result = (len(strings), len(raw))
+        strings.extend(raw)
+        cache[text] = result
+        return result
+
+    prepared = []
+    for key, entry in entries_in.items():
+        item = dict(entry)
+        item["_hash"] = key
+        prepared.append(item)
+    prepared.sort(key=lambda e: (str(e.get("tag", "")).upper(),
+                                 tuple(str(a).lower() for a in e.get("aliases", []))))
+
+    records = []
+    cues = []
+    aliases = []
+    for entry in prepared:
+        if not entry.get("cues"):
+            continue
+        tag = str(entry.get("tag", ""))
+        if not tag:
+            raise ValueError("voice entry without tag")
+        entry_aliases = entry.get("aliases") or []
+        if not entry_aliases:
+            raise ValueError(f"voice entry without aliases: {tag}")
+        if len(entry_aliases) > 65535:
+            raise ValueError(f"too many aliases: {tag}")
+        key = entry["_hash"]
+        if key not in policy:
+            raise ValueError(f"missing voice_policy for {tag}")
+        pol = policy[key]
+        cue_start = len(cues)
+        for cue in entry["cues"]:
+            start = float(cue["start"])
+            end = float(cue["end"])
+            text = str(cue.get("text", ""))
+            if not (math.isfinite(start) and math.isfinite(end) and 0.0 <= start < end < 600.0):
+                raise ValueError(f"invalid voice cue in {tag}")
+            if not text:
+                raise ValueError(f"empty voice cue in {tag}")
+            text_off, text_len = add_string(text)
+            cues.append((start, end, text_off, text_len, int(cue.get("id", 0)), 0))
+        alias_start = len(aliases)
+        for alias in entry_aliases:
+            off, ln = add_string(str(alias).lower())
+            aliases.append((off, ln))
+        duration = float(entry.get("duration_s", 0.0))
+        if not math.isfinite(duration) or duration <= 0.0 or duration >= 600.0:
+            raise ValueError(f"invalid voice duration in {tag}")
+        tag_off, tag_len = add_string(tag)
+        speaker_off, speaker_len = add_string(str(pol.get("speaker", "")))
+        records.append((tag_off, tag_len, speaker_off, speaker_len,
+                        cue_start, len(entry["cues"]), alias_start, len(entry_aliases),
+                        duration, _voice_flag(entry, pol), 0))
+
+    header = struct.pack("<8sIIIII", VOICES_MAGIC, 1, len(records), len(cues),
+                         len(aliases), len(strings))
+    out = bytearray(header)
+    for record in records:
+        out += struct.pack("<IIIIIIIIdII", *record)
+    for record in cues:
+        out += struct.pack("<ddIIII", *record)
+    for record in aliases:
+        out += struct.pack("<II", *record)
+    out += strings
+    return bytes(out), {"entries": len(records), "cues": len(cues),
+                        "aliases": len(aliases), "bytes": len(out)}
+
+
+def parse_voices_blob(blob: bytes) -> dict:
+    magic, version, entry_count, cue_count, alias_count, string_size = struct.unpack_from(
+        "<8sIIIII", blob, 0)
+    if magic != VOICES_MAGIC or version != 1:
+        raise ValueError("invalid voice blob")
+    expected = 28 + entry_count * 48 + cue_count * 32 + alias_count * 8 + string_size
+    if expected != len(blob):
+        raise ValueError("inconsistent voice blob size")
+    cursor = 28
+    entries = []
+    for _ in range(entry_count):
+        entries.append(struct.unpack_from("<IIIIIIIIdII", blob, cursor))
+        cursor += 48
+    cues = []
+    for _ in range(cue_count):
+        cues.append(struct.unpack_from("<ddIIII", blob, cursor))
+        cursor += 32
+    aliases = []
+    for _ in range(alias_count):
+        aliases.append(struct.unpack_from("<II", blob, cursor))
+        cursor += 8
+    if cursor + string_size != len(blob):
+        raise ValueError("voice strings out of range")
+    return {"entries": entries, "cues": cues, "aliases": aliases, "strings": blob[cursor:]}
+
+
 def build(source: Path, game_dir: Path, out_path: Path) -> None:
     manifest_path = source / "data" / "dados.json"
     manifest_bytes = manifest_path.read_bytes()
@@ -586,12 +729,20 @@ def build(source: Path, game_dir: Path, out_path: Path) -> None:
     if len(parsed_scenes["scenes"]) != len(scenes) or len(parsed_scenes["cues"]) != scene_stats["cues"]:
         raise SystemExit("falló la revalidación del blob de escenas")
     if parse_font_blob(font_blob) != glyphs:
-        raise SystemExit("falló la revalidación del blob de fuente")
+        raise SystemExit("font blob revalidation failed")
+    voices = parse_voices(source)
+    voices_blob, voice_stats = build_voices_blob(voices)
+    parsed_voices = parse_voices_blob(voices_blob)
+    if (len(parsed_voices["entries"]) != voice_stats["entries"] or
+            len(parsed_voices["cues"]) != voice_stats["cues"]):
+        raise SystemExit("voice blob revalidation failed")
 
     pack_dir = out_path.parent
     scenes_out = pack_dir / "pt_br_scenes.bin"
     font_out = pack_dir / "pt_br_font.bin"
-    for path, data in ((scenes_out, scenes_blob), (font_out, font_blob)):
+    voices_out = pack_dir / "pt_br_voices.bin"
+    for path, data in ((scenes_out, scenes_blob), (font_out, font_blob),
+                       (voices_out, voices_blob)):
         temp = path.with_name(path.name + ".tmp")
         temp.write_bytes(data)
         os.replace(temp, path)
@@ -600,9 +751,11 @@ def build(source: Path, game_dir: Path, out_path: Path) -> None:
           f"({duplicate_extra} duplicados extra en {duplicate_groups} recursos)")
     print(f"escrito: {out_path} ({len(out):,} bytes)")
     print(f"verificado: {len(banks)}/{len(banks)} hashes 'after' y {len(ranges)} rangos")
-    print(f"subtítulos: {scene_stats['scenes']} escenas, {scene_stats['cues']} cues, "
+    print(f"subtA-tulos: {scene_stats['scenes']} escenas, {scene_stats['cues']} cues, "
           f"{len(glyphs)} glifos ({scenes_out.name} {len(scenes_blob):,} bytes, "
           f"{font_out.name} {len(font_blob):,} bytes)")
+    print(f"voces: {voice_stats['entries']} entradas, {voice_stats['cues']} cues, "
+          f"{voice_stats['aliases']} alias ({voices_out.name} {len(voices_blob):,} bytes)")
 
 
 def main() -> int:

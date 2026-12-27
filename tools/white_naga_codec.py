@@ -145,7 +145,86 @@ def flat_normal_dxt5():
     return bytes([128,128,0,0,0,0,0,0]) + constant_dxt1((128,128,255))
 
 
-def palette_par(template):
+def encode_dxt1_rgb_array(arr_rgb) -> bytes:
+    """Fast vectorized DXT1 (BC1) RGB encoder for an (H, W, 3) uint8 array."""
+    import numpy as np
+
+    h, w, _ = arr_rgb.shape
+    if w < 4 or h < 4:
+        # Smallest mip levels (2x2 or 1x1): pad to 4x4 by repeating edge pixels
+        pad = np.zeros((max(4, h), max(4, w), 3), dtype=np.uint8)
+        for y in range(pad.shape[0]):
+            for x in range(pad.shape[1]):
+                pad[y, x] = arr_rgb[min(y, h - 1), min(x, w - 1)]
+        arr_rgb = pad
+        h, w = arr_rgb.shape[:2]
+
+    bh, bw = h // 4, w // 4
+    blocks = arr_rgb.reshape(bh, 4, bw, 4, 3).transpose(0, 2, 1, 3, 4).reshape(bh * bw, 16, 3).astype(np.int32)
+    n = blocks.shape[0]
+    rgb_hi = blocks.max(axis=1)
+    rgb_lo = blocks.min(axis=1)
+    axis = (rgb_hi - rgb_lo).astype(np.float32)
+    proj = (blocks.astype(np.float32) * axis[:, None, :]).sum(axis=2)
+    rows = np.arange(n)
+    p0 = blocks[rows, proj.argmax(axis=1)]
+    p1 = blocks[rows, proj.argmin(axis=1)]
+
+    def to_565(c):
+        return (((c[:, 0] * 31 + 127) // 255) << 11 |
+                ((c[:, 1] * 63 + 127) // 255) << 5 |
+                ((c[:, 2] * 31 + 127) // 255)).astype(np.uint32)
+
+    c0 = to_565(p0)
+    c1 = to_565(p1)
+    swap = c0 < c1
+    c0, c1 = np.where(swap, c1, c0), np.where(swap, c0, c1)
+
+    def from_565(c):
+        return np.stack([
+            ((c >> 11) & 31) * 255 // 31,
+            ((c >> 5) & 63) * 255 // 63,
+            (c & 31) * 255 // 31,
+        ], axis=1).astype(np.int32)
+
+    q0, q1 = from_565(c0), from_565(c1)
+    c_pal = np.stack([q0, q1, (2 * q0 + q1 + 1) // 3, (q0 + 2 * q1 + 1) // 3], axis=1)
+    diff = blocks[:, :, None, :] - c_pal[:, None, :, :]
+    c_idx = (diff * diff).sum(axis=3).argmin(axis=2).astype(np.uint32)
+    # When c0 == c1, index 0 selects c0 directly (avoids 3-color + transparent mode)
+    c_idx = np.where((c0 == c1)[:, None], 0, c_idx)
+    c_bits = np.zeros(n, dtype=np.uint32)
+    for k in range(16):
+        c_bits |= (c_idx[:, k] & 3) << (2 * k)
+
+    out = np.empty((n, 8), dtype=np.uint8)
+    out[:, 0] = c0 & 0xFF
+    out[:, 1] = (c0 >> 8) & 0xFF
+    out[:, 2] = c1 & 0xFF
+    out[:, 3] = (c1 >> 8) & 0xFF
+    out[:, 4] = c_bits & 0xFF
+    out[:, 5] = (c_bits >> 8) & 0xFF
+    out[:, 6] = (c_bits >> 16) & 0xFF
+    out[:, 7] = (c_bits >> 24) & 0xFF
+    return out.tobytes()
+
+
+def encode_normal_dxt5nm(norm_img) -> bytes:
+    """Encode a tangent-space normal map PNG into PS3 DXT5nm (X in Alpha, Y in Green)."""
+    import numpy as np
+    from PIL import Image
+    from build_naga_assets import encode_dxt5_rgba
+
+    arr = np.asarray(norm_img.convert("RGB"), dtype=np.uint8)
+    swizzled = np.empty((arr.shape[0], arr.shape[1], 4), dtype=np.uint8)
+    swizzled[:, :, 0] = 128          # R constant
+    swizzled[:, :, 1] = arr[:, :, 1] # G = normal Y
+    swizzled[:, :, 2] = 255          # B constant
+    swizzled[:, :, 3] = arr[:, :, 0] # A = normal X
+    return encode_dxt5_rgba(Image.fromarray(swizzled, mode="RGBA"))
+
+
+def palette_par(template, diffuse_path: Path | None = None, normal_path: Path | None = None):
     result=bytearray(template)
     if result[:4] != b"PAR\x02" or u32(result,8)!=2:
         raise ValueError("Unexpected Phase 2 texture package")
@@ -156,16 +235,39 @@ def palette_par(template):
         fmt,mips=template[off+24:off+26]
         start=off+rel
         if i==0 and fmt==0x86:
-            payload=bytearray()
-            colors=tuple(SWATCHES.values())
-            for level in range(mips):
-                cols=max(1,(w>>level)//4)
-                rows=max(1,(h>>level)//4)
-                row=b"".join(constant_dxt1(colors[min(len(colors)-1,int((x+0.5)*len(colors)/cols))])
-                             for x in range(cols))
-                payload.extend(row*rows)
+            if diffuse_path is not None and diffuse_path.is_file():
+                import numpy as np
+                from PIL import Image
+
+                img = Image.open(diffuse_path).convert("RGB")
+                if img.size != (w, h):
+                    img = img.resize((w, h), Image.Resampling.LANCZOS)
+                payload = bytearray()
+                mw, mh = w, h
+                for level in range(mips):
+                    mip_img = img if level == 0 else img.resize((mw, mh), Image.Resampling.LANCZOS)
+                    payload.extend(encode_dxt1_rgb_array(np.asarray(mip_img, dtype=np.uint8)))
+                    mw = max(1, mw >> 1)
+                    mh = max(1, mh >> 1)
+            else:
+                payload=bytearray()
+                colors=tuple(SWATCHES.values())
+                for level in range(mips):
+                    cols=max(1,(w>>level)//4)
+                    rows=max(1,(h>>level)//4)
+                    row=b"".join(constant_dxt1(colors[min(len(colors)-1,int((x+0.5)*len(colors)/cols))])
+                                 for x in range(cols))
+                    payload.extend(row*rows)
         elif i==1 and fmt==0x88 and mips==1:
-            payload=flat_normal_dxt5()*(max(1,w//4)*max(1,h//4))
+            if normal_path is not None and normal_path.is_file():
+                from PIL import Image
+
+                nimg = Image.open(normal_path).convert("RGB")
+                if nimg.size != (w, h):
+                    nimg = nimg.resize((w, h), Image.Resampling.LANCZOS)
+                payload = encode_normal_dxt5nm(nimg)
+            else:
+                payload=flat_normal_dxt5()*(max(1,w//4)*max(1,h//4))
         else:
             raise ValueError("Unexpected Phase 2 GTF format")
         if len(payload)!=n or start+n>len(template):
@@ -175,14 +277,13 @@ def palette_par(template):
 
 
 def prepare_mesh(mesh,pivot):
-    """Keep rigid local coordinates, preserving faces and avoiding atlas bleed.
-
-    A vertex may need several UVs where an enamel marking meets ivory.
-    Duplicate only those vertices across different face colors.
-    """
+    """Keep rigid local coordinates, preserving real UVs when present or falling back to swatches."""
     pos=[scale(sub(vector(p),pivot),SCALE) for p in mesh["positions"]]
     normals=[unit(q) if length(q)>1e-15 else None for q in map(vector,mesh["normals"])]
     colors=[swatch(c) for c in mesh["swatches"]]
+    raw_uvs=mesh.get("uvs")
+    if raw_uvs is not None and len(raw_uvs)!=len(pos):
+        raise ValueError("Mesh UV stream length disagrees with positions")
     triangles=mesh["triangles"]
     face_colors=mesh.get("face_swatches")
     if not pos or len(pos)!=len(normals) or len(pos)!=len(colors):
@@ -195,8 +296,6 @@ def prepare_mesh(mesh,pivot):
     for number,tri in enumerate(triangles):
         if len(tri)!=3 or len(set(tri))!=3 or any(not isinstance(i,int) or not 0<=i<len(pos) for i in tri):
             raise ValueError(f"Invalid triangle at {number}")
-        # Decimate may leave tiny faces on sharp molded details. Accept
-        # arbitrarily small finite triangles, but reject exactly zero area.
         face_normal=cross(sub(pos[tri[1]],pos[tri[0]]),sub(pos[tri[2]],pos[tri[0]]))
         if length(face_normal)<=1e-15:
             continue
@@ -206,10 +305,11 @@ def prepare_mesh(mesh,pivot):
         output=[]
         for i in tri:
             normal=normals[i] if normals[i] is not None else face_normal
-            key=(i,color,normal)
+            uv = (float(raw_uvs[i][0]), float(raw_uvs[i][1])) if raw_uvs is not None else palette_uv(color)
+            key=(i,uv,normal)
             if key not in dedup:
                 dedup[key]=len(vertices)
-                vertices.append((pos[i],normal,palette_uv(color)))
+                vertices.append((pos[i],normal,uv))
             output.append(dedup[key])
         indices.append(tuple(output))
     if not vertices or not indices or len(vertices)>=STRIP_RESTART:
@@ -406,9 +506,12 @@ def build_sphere(model_path: Path,phase2_dir: Path) -> tuple[bytes,bytes]:
     motion=decompress_segs((phase2_dir/"813.bin").read_bytes())
     old=slots(template)
     source=[template[o:o+n] for o,n in old[:3]]
+    textures=model.get("textures") or {}
+    diffuse_path=(model_path.parent/textures["diffuse"]) if "diffuse" in textures else None
+    normal_path=(model_path.parent/textures["normal"]) if "normal" in textures else None
     pmd=build_pmd(source[0],meshes,pivots,mesh_data,False)
     line=build_pmd(source[1],meshes,pivots,mesh_data,True)
-    par=palette_par(source[2])
+    par=palette_par(source[2],diffuse_path=diffuse_path,normal_path=normal_path)
     packed=compress_segs(rewrite_slots(template,{0:pmd,1:line,2:par},128))
     result=rebuild_motion(motion,model["motions"])
     if len(packed)>0x400000 or len(result)>0x400000:

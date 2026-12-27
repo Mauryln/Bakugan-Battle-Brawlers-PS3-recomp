@@ -79,6 +79,50 @@ struct ScriptRange {
     uint32_t scene_id = 0;
     std::string name;
 };
+struct VoiceCue {
+    double start = 0.0;
+    double end = 0.0;
+    uint32_t text_off = 0;
+    uint32_t text_len = 0;
+};
+
+struct VoiceEntry {
+    uint32_t tag_off = 0;
+    uint32_t tag_len = 0;
+    uint32_t speaker_off = 0;
+    uint32_t speaker_len = 0;
+    uint32_t first_cue = 0;
+    uint32_t cue_count = 0;
+    uint32_t first_alias = 0;
+    uint32_t alias_count = 0;
+    double duration = 0.0;
+    uint32_t flags = 0;
+};
+
+struct VoiceAliasRef {
+    uint32_t off = 0;
+    uint32_t len = 0;
+};
+
+struct VoiceRange {
+    uint64_t arc_off = 0;
+    uint64_t size = 0;
+    std::string alias;
+};
+
+enum class CaptionPlacement : uint8_t {
+    Normal = 0,
+    Selection = 1,
+    BelowBanner = 2,
+    AboveTips = 3,
+    WinGap = 4,
+};
+
+struct CaptionView {
+    std::string text;
+    CaptionPlacement placement = CaptionPlacement::Normal;
+    bool from_scene = false;
+};
 
 struct CaptionBitmap {
     int width = 0;
@@ -99,6 +143,13 @@ struct CaptionData {
     std::vector<char> text;
     std::array<Glyph, 256> glyphs{};
     std::vector<ScriptRange> scripts;
+    std::vector<char> voice_strings;
+    std::vector<VoiceEntry> voices;
+    std::vector<VoiceCue> voice_cues;
+    std::vector<VoiceAliasRef> voice_aliases;
+    std::vector<std::pair<std::string, uint32_t>> voice_alias_index;
+    std::vector<std::pair<std::string, uint32_t>> voice_tag_index;
+    std::vector<VoiceRange> voice_ranges;
 
     static uint32_t u32le(const char *p) {
         return uint32_t(static_cast<unsigned char>(p[0])) |
@@ -130,6 +181,13 @@ struct CaptionData {
         cues.clear();
         text.clear();
         scripts.clear();
+        voice_strings.clear();
+        voices.clear();
+        voice_cues.clear();
+        voice_aliases.clear();
+        voice_alias_index.clear();
+        voice_tag_index.clear();
+        voice_ranges.clear();
         for (auto &glyph : glyphs)
             glyph = Glyph{};
     }
@@ -251,6 +309,280 @@ struct CaptionData {
             }
         }
         return true;
+    }
+
+    std::string_view voice_string(uint32_t off, uint32_t len) const {
+        if (uint64_t(off) + len > voice_strings.size())
+            return {};
+        return std::string_view(voice_strings.data() + off, len);
+    }
+
+    bool load_voices(const std::filesystem::path &path, std::string &error) {
+        std::vector<char> blob;
+        if (!read_file(path, blob, error))
+            return false;
+        if (blob.size() < 28 || std::memcmp(blob.data(), "PTBRVC1\0", 8) != 0 ||
+            u32le(blob.data() + 8) != 1) {
+            error = "cabecera de voces invalida";
+            return false;
+        }
+        const uint32_t entry_count = u32le(blob.data() + 12);
+        const uint32_t cue_count = u32le(blob.data() + 16);
+        const uint32_t alias_count = u32le(blob.data() + 20);
+        const uint32_t string_size = u32le(blob.data() + 24);
+        if (entry_count > 4096u || cue_count > 16384u || alias_count > 8192u ||
+            string_size > 4u * 1024u * 1024u) {
+            error = "conteos de voces fuera de rango";
+            return false;
+        }
+        const uint64_t expected = 28ull + uint64_t(entry_count) * 48ull +
+                                  uint64_t(cue_count) * 32ull +
+                                  uint64_t(alias_count) * 8ull + string_size;
+        if (expected != blob.size()) {
+            error = "tamano de voces inconsistente";
+            return false;
+        }
+        std::vector<char> strings(blob.begin() + 28 + entry_count * 48 +
+                                           cue_count * 32 + alias_count * 8,
+                                  blob.end());
+        if (strings.size() != string_size) {
+            error = "strings de voces inconsistentes";
+            return false;
+        }
+        const char *cursor = blob.data() + 28;
+        std::vector<VoiceEntry> parsed_entries;
+        parsed_entries.reserve(entry_count);
+        for (uint32_t i = 0; i < entry_count; ++i) {
+            VoiceEntry e;
+            e.tag_off = u32le(cursor + 0);
+            e.tag_len = u32le(cursor + 4);
+            e.speaker_off = u32le(cursor + 8);
+            e.speaker_len = u32le(cursor + 12);
+            e.first_cue = u32le(cursor + 16);
+            e.cue_count = u32le(cursor + 20);
+            e.first_alias = u32le(cursor + 24);
+            e.alias_count = u32le(cursor + 28);
+            e.duration = f64le(cursor + 32);
+            e.flags = u32le(cursor + 40);
+            cursor += 48;
+            if (uint64_t(e.tag_off) + e.tag_len > string_size ||
+                uint64_t(e.speaker_off) + e.speaker_len > string_size ||
+                uint64_t(e.first_cue) + e.cue_count > cue_count ||
+                uint64_t(e.first_alias) + e.alias_count > alias_count ||
+                !std::isfinite(e.duration) || e.duration <= 0.0 || e.duration >= 600.0 ||
+                !e.cue_count || !e.alias_count) {
+                error = "entrada de voz invalida";
+                return false;
+            }
+            parsed_entries.push_back(e);
+        }
+        std::vector<VoiceCue> parsed_cues;
+        parsed_cues.reserve(cue_count);
+        for (uint32_t i = 0; i < cue_count; ++i) {
+            VoiceCue cue;
+            cue.start = f64le(cursor + 0);
+            cue.end = f64le(cursor + 8);
+            cue.text_off = u32le(cursor + 16);
+            cue.text_len = u32le(cursor + 20);
+            cursor += 32;
+            if (!std::isfinite(cue.start) || !std::isfinite(cue.end) ||
+                cue.start < 0.0 || cue.start >= cue.end || cue.end >= 600.0 ||
+                uint64_t(cue.text_off) + cue.text_len > string_size) {
+                error = "cue de voz invalido";
+                return false;
+            }
+            parsed_cues.push_back(cue);
+        }
+        std::vector<VoiceAliasRef> parsed_aliases;
+        parsed_aliases.reserve(alias_count);
+        for (uint32_t i = 0; i < alias_count; ++i) {
+            VoiceAliasRef a;
+            a.off = u32le(cursor + 0);
+            a.len = u32le(cursor + 4);
+            cursor += 8;
+            if (uint64_t(a.off) + a.len > string_size || !a.len) {
+                error = "alias de voz invalido";
+                return false;
+            }
+            parsed_aliases.push_back(a);
+        }
+        std::vector<std::pair<std::string, uint32_t>> alias_index;
+        std::vector<std::pair<std::string, uint32_t>> tag_index;
+        auto view = [&](uint32_t off, uint32_t len) {
+            return std::string(strings.data() + off, len);
+        };
+        for (uint32_t i = 0; i < parsed_entries.size(); ++i) {
+            const VoiceEntry &e = parsed_entries[i];
+            const std::string tag = view(e.tag_off, e.tag_len);
+            std::string upper = tag;
+            for (char &c : upper)
+                if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
+            tag_index.emplace_back(std::move(upper), i);
+            for (uint32_t j = 0; j < e.alias_count; ++j) {
+                const VoiceAliasRef &a = parsed_aliases[e.first_alias + j];
+                std::string alias = view(a.off, a.len);
+                for (char &c : alias)
+                    if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+                alias_index.emplace_back(std::move(alias), i);
+            }
+        }
+        std::sort(alias_index.begin(), alias_index.end(),
+                  [](const auto &a, const auto &b) { return a.first < b.first; });
+        std::sort(tag_index.begin(), tag_index.end(),
+                  [](const auto &a, const auto &b) { return a.first < b.first; });
+        voice_strings = std::move(strings);
+        voices = std::move(parsed_entries);
+        voice_cues = std::move(parsed_cues);
+        voice_aliases = std::move(parsed_aliases);
+        voice_alias_index = std::move(alias_index);
+        voice_tag_index = std::move(tag_index);
+        return true;
+    }
+
+    void load_gv_ranges(const std::filesystem::path &vfs_root) {
+        voice_ranges.clear();
+        if (vfs_root.empty() || voices.empty())
+            return;
+        std::error_code ec;
+        const std::array<std::filesystem::path, 3> bins = {
+            vfs_root / "PS3_GAME" / "USRDIR" / "D00.BIN",
+            vfs_root / "USRDIR" / "D00.BIN",
+            vfs_root / "D00.BIN",
+        };
+        std::filesystem::path bin_path;
+        for (const auto &candidate : bins) {
+            if (std::filesystem::is_regular_file(candidate, ec)) {
+                bin_path = candidate;
+                break;
+            }
+        }
+        if (bin_path.empty())
+            return;
+        std::filesystem::path arc_path = bin_path;
+        arc_path.replace_filename("D00.ARC");
+        if (!std::filesystem::is_regular_file(arc_path, ec))
+            return;
+        std::vector<char> paa;
+        std::string pa_error;
+        if (!read_file(bin_path, paa, pa_error))
+            return;
+        if (paa.size() < 0x24u || std::memcmp(paa.data(), "PAA\0", 4) != 0)
+            return;
+        const uint32_t count = u32be(paa.data() + 8);
+        const uint32_t table_off = u32be(paa.data() + 12);
+        const uint32_t dir_off = u32be(paa.data() + 16);
+        if (!count || uint64_t(table_off) + uint64_t(count) * 16u > paa.size() ||
+            uint64_t(dir_off) + uint64_t(count) * 4u > paa.size())
+            return;
+        std::ifstream arc(arc_path, std::ios::binary);
+        if (!arc)
+            return;
+        auto read_at = [&](uint64_t off, void *dst, size_t n) {
+            return arc && arc.seekg(static_cast<std::streamoff>(off), std::ios::beg) &&
+                   arc.read(static_cast<char *>(dst), static_cast<std::streamsize>(n)) &&
+                   arc.gcount() == static_cast<std::streamsize>(n);
+        };
+        std::vector<VoiceRange> ranges;
+        for (uint32_t i = 0; i < count; ++i) {
+            const char *ent = paa.data() + table_off + size_t(i) * 16u;
+            const uint32_t name_off = u32be(ent);
+            const uint32_t arc_size = u32be(ent + 4);
+            if (name_off >= paa.size() || arc_size < 64u || arc_size > 4u * 1024u * 1024u)
+                continue;
+            const char *name = paa.data() + name_off;
+            const size_t max_name = paa.size() - name_off;
+            const size_t nlen = ::strnlen(name, max_name);
+            std::string lower(name, nlen);
+            for (char &c : lower)
+                if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+            if (lower.rfind("sound/english/gv_", 0) != 0 || lower.size() < 5u ||
+                lower.compare(lower.size() - 4u, 4u, ".pas") != 0)
+                continue;
+            const uint32_t arc_off = u32be(paa.data() + dir_off + size_t(i) * 4u);
+            char hdr[12] = {};
+            if (!read_at(arc_off, hdr, sizeof(hdr)) || std::memcmp(hdr, "PAR\x02", 4) != 0)
+                continue;
+            const uint32_t clip_count = u32be(hdr + 8);
+            if (!clip_count || clip_count > 64u)
+                continue;
+            std::vector<char> off_buf(size_t(clip_count) * 4u);
+            if (!read_at(uint64_t(arc_off) + 0x10u, off_buf.data(), off_buf.size()))
+                continue;
+            std::vector<uint32_t> clip_offsets;
+            clip_offsets.reserve(clip_count);
+            for (uint32_t j = 0; j < clip_count; ++j)
+                clip_offsets.push_back(u32be(off_buf.data() + size_t(j) * 4u));
+            std::vector<char> name_buf(size_t(clip_count) * 32u);
+            if (!read_at(uint64_t(arc_off) + 0x10u + uint64_t(clip_count) * 4u,
+                         name_buf.data(), name_buf.size()))
+                continue;
+            for (uint32_t j = 0; j < clip_count; ++j) {
+                const uint32_t clip_off = clip_offsets[j];
+                if (clip_off >= arc_size)
+                    continue;
+                const char *clip_name = name_buf.data() + size_t(j) * 32u;
+                const size_t clip_name_len = ::strnlen(clip_name, 32);
+                if (!clip_name_len)
+                    continue;
+                std::string alias(clip_name, clip_name_len);
+                for (char &c : alias)
+                    if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+                if (!resolve_voice_alias(alias))
+                    continue;
+                char block[4] = {};
+                if (!read_at(uint64_t(arc_off) + clip_off, block, sizeof(block)) ||
+                    std::memcmp(block, "SNDP", 4) != 0)
+                    continue;
+                const uint32_t next_off = (j + 1u < clip_count) ? clip_offsets[j + 1u] : arc_size;
+                if (next_off <= clip_off)
+                    continue;
+                VoiceRange range;
+                range.arc_off = uint64_t(arc_off) + clip_off;
+                range.size = next_off - clip_off;
+                range.alias = std::move(alias);
+                ranges.push_back(std::move(range));
+            }
+        }
+        std::sort(ranges.begin(), ranges.end(),
+                  [](const VoiceRange &a, const VoiceRange &b) { return a.arc_off < b.arc_off; });
+        ranges.erase(std::unique(ranges.begin(), ranges.end(),
+                                 [](const VoiceRange &a, const VoiceRange &b) {
+                                     return a.arc_off == b.arc_off;
+                                 }),
+                     ranges.end());
+        voice_ranges = std::move(ranges);
+    }
+
+    const VoiceEntry *resolve_voice_alias(std::string_view name) const {
+        std::string key(name);
+        for (char &c : key)
+            if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+        auto it = std::lower_bound(
+            voice_alias_index.begin(), voice_alias_index.end(), key,
+            [](const auto &item, const std::string &value) { return item.first < value; });
+        if (it == voice_alias_index.end() || it->first != key)
+            return nullptr;
+        return &voices[it->second];
+    }
+
+    const VoiceEntry *resolve_voice_tag(std::string_view tag, double duration) const {
+        std::string key(tag);
+        for (char &c : key)
+            if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
+        auto range_begin = std::lower_bound(
+            voice_tag_index.begin(), voice_tag_index.end(), key,
+            [](const auto &item, const std::string &value) { return item.first < value; });
+        const VoiceEntry *matched = nullptr;
+        int matches = 0;
+        for (auto it = range_begin;
+             it != voice_tag_index.end() && it->first == key; ++it) {
+            const VoiceEntry &entry = voices[it->second];
+            if (std::fabs(entry.duration - duration) < 0.00011) {
+                matched = &entry;
+                ++matches;
+            }
+        }
+        return matches == 1 ? matched : nullptr;
     }
 
     bool load_font(const std::filesystem::path &path, std::string &error) {
@@ -476,6 +808,14 @@ struct CaptionData {
         if (!load_scenes(dir / "pt_br_scenes.bin", error))
             return false;
         std::error_code ec;
+        if (std::filesystem::is_regular_file(dir / "pt_br_voices.bin", ec)) {
+            std::string voice_error;
+            if (!load_voices(dir / "pt_br_voices.bin", voice_error)) {
+                fprintf(stderr, "[pt-br] voice captions disabled: %s\n", voice_error.c_str());
+            } else {
+                load_gv_ranges(vfs_root);
+            }
+        }
         if (std::filesystem::is_regular_file(dir / "pt_br_font.bin", ec))
             return load_font(dir / "pt_br_font.bin", error);
         return load_font_from_game(vfs_root, error);
@@ -774,6 +1114,29 @@ struct CaptionRuntime {
     uint64_t last_log_ms = 0;
     int last_script_log = -1;
     uint64_t last_script_log_ms = 0;
+    struct ActiveVoice {
+        uint64_t instance = 0;
+        uint32_t entry = 0;
+        uint64_t start_ms = 0;
+        uint32_t context = 0;
+    };
+    struct AudioSlot {
+        uint32_t addr = 0;
+        bool playing = false;
+        std::string tag;
+        uint32_t size = 0;
+    };
+    struct DeferredVoice {
+        uint64_t instance = 0;
+        std::string alias;
+        uint64_t since_ms = 0;
+    };
+    mutable std::vector<ActiveVoice> active_voices;
+    std::vector<std::pair<uint32_t, uint64_t>> preload_times;
+    std::vector<AudioSlot> audio_slots;
+    std::vector<DeferredVoice> deferred_voices;
+    uint64_t native_dialogue_until_ms = 0;
+    uint64_t entrance_since_ms = 0;
 
     void reset_locked() {
         data.clear();
@@ -792,6 +1155,12 @@ struct CaptionRuntime {
         last_log_ms = 0;
         last_script_log = -1;
         last_script_log_ms = 0;
+        active_voices.clear();
+        preload_times.clear();
+        audio_slots.clear();
+        deferred_voices.clear();
+        native_dialogue_until_ms = 0;
+        entrance_since_ms = 0;
     }
 
     void reset() {
@@ -820,6 +1189,9 @@ struct CaptionRuntime {
             if (glyph.present) ++glyph_count;
         printf("[pt-br] scene captions active: %zu scenes, %zu cues, %zu scripts, %zu glyphs\n",
                data.scenes.size(), data.cues.size(), data.scripts.size(), glyph_count);
+        if (!data.voices.empty())
+            printf("[pt-br] voice captions active: %zu entries, %zu cues, %zu aliases\n",
+                   data.voices.size(), data.voice_cues.size(), data.voice_aliases.size());
         if (trace) {
             std::string first_codes;
             size_t listed = 0;
@@ -859,18 +1231,32 @@ struct CaptionRuntime {
         std::lock_guard<std::mutex> lock(mtx);
         if (!enabled)
             return;
-        const int scene = data.scene_for_script_read(off, len);
-        if (!scene)
-            return;
         const uint64_t now = steady_ms();
-        pending_scene = scene;
-        pending_ms = now;
-        if (trace && (last_script_log != scene || now - last_script_log_ms >= 1000)) {
-            const ScriptRange *range = data.script_range_for_scene(static_cast<uint32_t>(scene));
-            fprintf(stderr, "[pt-br][trace] script read -> scene %d (%s) off=0x%llx len=%zu\n",
-                    scene, range ? range->name.c_str() : "?", (unsigned long long)off, len);
-            last_script_log = scene;
-            last_script_log_ms = now;
+        const int scene = data.scene_for_script_read(off, len);
+        if (scene) {
+            pending_scene = scene;
+            pending_ms = now;
+            if (trace && (last_script_log != scene || now - last_script_log_ms >= 1000)) {
+                const ScriptRange *range =
+                    data.script_range_for_scene(static_cast<uint32_t>(scene));
+                fprintf(stderr, "[pt-br][trace] script read -> scene %d (%s) off=0x%llx len=%zu\n",
+                        scene, range ? range->name.c_str() : "?", (unsigned long long)off, len);
+                last_script_log = scene;
+                last_script_log_ms = now;
+            }
+        }
+        if (!data.voice_ranges.empty()) {
+            auto it = std::lower_bound(
+                data.voice_ranges.begin(), data.voice_ranges.end(), off,
+                [](const VoiceRange &range, uint64_t value) { return range.arc_off < value; });
+            if (it != data.voice_ranges.end() && it->arc_off == off) {
+                const VoiceEntry *entry = data.resolve_voice_alias(it->alias);
+                if (entry) {
+                    const uint64_t instance =
+                        0x80000000ull | uint64_t(std::distance(data.voice_ranges.begin(), it));
+                    start_voice_locked(entry, instance, it->alias, now);
+                }
+            }
         }
     }
 
@@ -941,6 +1327,475 @@ struct CaptionRuntime {
                 last_log_ms = now;
             }
         }
+    }
+
+    static uint32_t voice_context(const VoiceEntry &entry) {
+        return (entry.flags >> 2) & 3u;
+    }
+
+    static uint32_t voice_placement(const VoiceEntry &entry) {
+        return (entry.flags >> 6) & 7u;
+    }
+
+    static int voice_placement_rank(uint32_t placement) {
+        switch (placement) {
+        case 1: return 3; // below_banner
+        case 2: return 2; // victory
+        case 3: return 1; // above_tips
+        default: return 0;
+        }
+    }
+
+    static std::string voice_text_key(std::string_view text) {
+        std::string out;
+        out.reserve(text.size());
+        for (unsigned char c : text) {
+            if (c >= 'A' && c <= 'Z')
+                c = static_cast<unsigned char>(c - 'A' + 'a');
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c >= 0x80)
+                out.push_back(static_cast<char>(c));
+        }
+        return out;
+    }
+
+    bool voice_is_selection_alias(const std::string &alias) const {
+        std::lock_guard<std::mutex> lock(mtx);
+        const VoiceEntry *entry = data.resolve_voice_alias(alias);
+        return entry && (((entry->flags >> 2) & 3u) == 2u);
+    }
+
+    void defer_voice(uint64_t instance, const std::string &alias, uint64_t now_ms) {
+        std::lock_guard<std::mutex> lock(mtx);
+        if (!enabled)
+            return;
+        for (auto &item : deferred_voices) {
+            if (item.instance == instance) {
+                item.alias = alias;
+                item.since_ms = now_ms;
+                return;
+            }
+        }
+        deferred_voices.push_back({instance, alias, now_ms});
+    }
+
+    std::vector<std::string> deferred_aliases() const {
+        std::lock_guard<std::mutex> lock(mtx);
+        std::vector<std::string> result;
+        for (const auto &item : deferred_voices)
+            if (std::find(result.begin(), result.end(), item.alias) == result.end())
+                result.push_back(item.alias);
+        return result;
+    }
+
+    bool has_deferred_voices() const {
+        std::lock_guard<std::mutex> lock(mtx);
+        return !deferred_voices.empty();
+    }
+
+    void clear_deferred_voices() {
+        std::lock_guard<std::mutex> lock(mtx);
+        deferred_voices.clear();
+    }
+
+    void flush_deferred_voices(uint64_t now_ms, uint64_t timeout_ms) {
+        std::lock_guard<std::mutex> lock(mtx);
+        if (!audio_slots.empty()) {
+            deferred_voices.clear();
+            return;
+        }
+        for (auto it = deferred_voices.begin(); it != deferred_voices.end();) {
+            if (now_ms >= it->since_ms && now_ms - it->since_ms >= timeout_ms) {
+                const VoiceEntry *entry = data.resolve_voice_alias(it->alias);
+                if (entry)
+                    start_voice_locked(entry, it->instance, it->alias, now_ms);
+                it = deferred_voices.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    void on_voice_preload(const std::string &alias) {
+        on_voice_preload_at(alias, steady_ms());
+    }
+
+    void on_voice_preload_at(const std::string &alias, uint64_t now_ms) {
+        std::lock_guard<std::mutex> lock(mtx);
+        if (!enabled || data.voices.empty())
+            return;
+        const VoiceEntry *entry = data.resolve_voice_alias(alias);
+        if (!entry)
+            return;
+        const uint32_t entry_index = static_cast<uint32_t>(entry - data.voices.data());
+        preload_times.erase(
+            std::remove_if(preload_times.begin(), preload_times.end(),
+                           [&](const auto &item) {
+                               return now_ms > item.second && now_ms - item.second > 30000ull;
+                           }),
+            preload_times.end());
+        for (auto &item : preload_times) {
+            if (item.first == entry_index) {
+                item.second = now_ms;
+                return;
+            }
+        }
+        preload_times.emplace_back(entry_index, now_ms);
+    }
+
+    std::string voice_tag_for_alias(const std::string &alias) const {
+        std::lock_guard<std::mutex> lock(mtx);
+        const VoiceEntry *entry = data.resolve_voice_alias(alias);
+        if (!entry)
+            return {};
+        const std::string_view tag = data.voice_string(entry->tag_off, entry->tag_len);
+        return std::string(tag);
+    }
+
+    void register_audio_slot(uint32_t addr) {
+        std::lock_guard<std::mutex> lock(mtx);
+        if (!addr)
+            return;
+        for (const auto &slot : audio_slots)
+            if (slot.addr == addr)
+                return;
+        AudioSlot slot;
+        slot.addr = addr;
+        audio_slots.push_back(std::move(slot));
+    }
+
+    bool audio_slots_ready() const {
+        std::lock_guard<std::mutex> lock(mtx);
+        return !audio_slots.empty();
+    }
+
+    void poll_audio_slots(const uint8_t *vm, uint64_t now_ms) {
+        if (!vm)
+            return;
+        std::lock_guard<std::mutex> lock(mtx);
+        if (!enabled || audio_slots.empty())
+            return;
+        auto rd32 = [&](uint32_t a) -> uint32_t {
+            return (uint32_t(vm[a]) << 24) | (uint32_t(vm[a + 1]) << 16) |
+                   (uint32_t(vm[a + 2]) << 8) | uint32_t(vm[a + 3]);
+        };
+        for (size_t i = 0; i < audio_slots.size(); ++i) {
+            AudioSlot &slot = audio_slots[i];
+            const uint32_t base = slot.addr;
+            const uint8_t state = vm[base + 0x20];
+            const uint8_t flag = vm[base + 0x23];
+            const uint32_t paused = rd32(base + 0x2c4);
+            const bool playing = state == 1 && flag != 0 && paused == 0;
+            if (!playing) {
+                if (slot.playing) {
+                    slot.playing = false;
+                    slot.tag.clear();
+                    remove_voice_locked(0x70000000ull | base);
+                }
+                continue;
+            }
+            const uint32_t tagptr = rd32(base + 0x34);
+            if (tagptr < 0x10000u || tagptr > 0xFFFF0000u) {
+                if (slot.playing)
+                    remove_voice_locked(0x70000000ull | base);
+                slot.playing = false;
+                continue;
+            }
+            char tagbuf[17] = {};
+            for (int j = 0; j < 16; ++j) {
+                const uint8_t c = vm[tagptr + 200u + uint32_t(j)];
+                if (!c)
+                    break;
+                if (c < 0x20 || c > 0x7E) {
+                    tagbuf[0] = 0;
+                    break;
+                }
+                tagbuf[j] = static_cast<char>(c);
+            }
+            if (!tagbuf[0] || std::strncmp(tagbuf, "VO_", 3) != 0) {
+                if (slot.playing)
+                    remove_voice_locked(0x70000000ull | base);
+                slot.playing = false;
+                continue;
+            }
+            const uint32_t size = rd32(base + 0x28c);
+            const uint32_t rate = rd32(base + 0x2a8);
+            if (slot.playing && slot.tag == tagbuf && slot.size == size)
+                continue;
+            if (slot.playing)
+                remove_voice_locked(0x70000000ull | base);
+            slot.playing = false;
+            slot.tag = tagbuf;
+            slot.size = size;
+            if (!size || !rate)
+                continue;
+            const double duration = double(size) * 28.0 / (16.0 * double(rate));
+            const VoiceEntry *entry = data.resolve_voice_tag(tagbuf, duration);
+            if (!entry) {
+                if (trace)
+                    fprintf(stderr, "[pt-br][trace] slot unmatched tag=\"%s\" size=%u rate=%u\\n",
+                            tagbuf, size, rate);
+                continue;
+            }
+            if (((entry->flags >> 2) & 3u) != 2u)
+                continue;
+            start_voice_locked(entry, 0x70000000ull | base, tagbuf, now_ms);
+            slot.playing = true;
+        }
+    }
+
+    void remove_voice_locked(uint64_t instance) {
+        active_voices.erase(
+            std::remove_if(active_voices.begin(), active_voices.end(),
+                           [&](const ActiveVoice &v) { return v.instance == instance; }),
+            active_voices.end());
+    }
+
+    void on_voice_start(uint64_t instance, const std::string &alias) {
+        on_voice_start_at(instance, alias, steady_ms());
+    }
+
+    void on_voice_start_at(uint64_t instance, const std::string &alias, uint64_t now_ms) {
+        std::lock_guard<std::mutex> lock(mtx);
+        if (!enabled || data.voices.empty())
+            return;
+        const VoiceEntry *entry = data.resolve_voice_alias(alias);
+        if (!entry) {
+            if (trace)
+                fprintf(stderr, "[pt-br][trace] voice unmatched alias=\"%s\"\n", alias.c_str());
+            return;
+        }
+        start_voice_locked(entry, instance, alias, now_ms);
+    }
+
+    void start_voice_locked(const VoiceEntry *entry, uint64_t instance,
+                            const std::string &alias, uint64_t now_ms) {
+        if (!enabled || !entry)
+            return;
+        const std::string_view tag_view = data.voice_string(entry->tag_off, entry->tag_len);
+        std::string tag(tag_view);
+        for (char &c : tag)
+            if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
+        if ((entry->flags & 1u) != 0u) {
+            if (trace)
+                fprintf(stderr, "[pt-br][trace] voice suppressed alias=\"%s\"\n", alias.c_str());
+            return;
+        }
+        if (tag.rfind("VO_BATTLE_FO_", 0) == 0) {
+            entrance_since_ms = now_ms;
+        } else if (tag == "VO_NA_CPU01" || tag.rfind("VO_COM_TITLE_ARE", 0) == 0 ||
+                   tag.rfind("VO_COM_ST_", 0) == 0 || tag.rfind("VO_BATTLE_", 0) == 0) {
+            entrance_since_ms = 0;
+        }
+        bool entrance = false;
+        if (entrance_since_ms && now_ms >= entrance_since_ms &&
+            now_ms - entrance_since_ms <= 60000ull) {
+            entrance = true;
+        } else {
+            entrance_since_ms = 0;
+        }
+        uint32_t context =
+            entrance ? ((entry->flags >> 4) & 3u) : ((entry->flags >> 2) & 3u);
+        const uint32_t entry_index = static_cast<uint32_t>(entry - data.voices.data());
+        if (context == 2u) {
+            for (const auto &item : preload_times) {
+                if (item.first == entry_index && now_ms >= item.second &&
+                    now_ms - item.second > 400ull) {
+                    context = (entry->flags >> 4) & 3u;
+                    break;
+                }
+            }
+        }
+        if (context == 2u) { // selection: only the latest selection voice
+            active_voices.erase(
+                std::remove_if(active_voices.begin(), active_voices.end(),
+                               [](const ActiveVoice &v) { return v.context == 2u; }),
+                active_voices.end());
+        }
+        active_voices.erase(
+            std::remove_if(active_voices.begin(), active_voices.end(),
+                           [&](const ActiveVoice &v) { return v.instance == instance; }),
+            active_voices.end());
+        active_voices.push_back({instance, entry_index, now_ms, context});
+        fprintf(stderr, "[pt-br][voice] start alias=\"%s\" context=%u placement=%u t=%llu\n",
+                alias.c_str(), context, voice_placement(*entry),
+                (unsigned long long)now_ms);
+        if (trace) {
+            fprintf(stderr, "[pt-br][trace] voice start alias=\"%s\" tag=\"%s\" "
+                            "context=%u placement=%u duration=%.3f\\n",
+                    alias.c_str(), tag.c_str(), context, voice_placement(*entry),
+                    entry->duration);
+        }
+    }
+
+    void on_voice_stop(uint64_t instance) {
+        std::lock_guard<std::mutex> lock(mtx);
+        active_voices.erase(
+            std::remove_if(active_voices.begin(), active_voices.end(),
+                           [&](const ActiveVoice &v) { return v.instance == instance; }),
+            active_voices.end());
+    }
+
+    bool voice_captions_active() const {
+        std::lock_guard<std::mutex> lock(mtx);
+        return enabled && !data.voices.empty();
+    }
+
+    bool current_view(uint64_t now_ms, CaptionView &out) const {
+        std::lock_guard<std::mutex> lock(mtx);
+        out.text.clear();
+        out.placement = CaptionPlacement::Normal;
+        out.from_scene = false;
+        if (!enabled)
+            return false;
+        if (active_scene != 0 && now_ms >= last_update_ms && now_ms - last_update_ms <= 750) {
+            const SceneCue *cue = data.cue_at(static_cast<uint32_t>(active_scene), scene_time);
+            if (!cue)
+                return false;
+            const std::string_view view = data.cue_text(*cue);
+            out.text.assign(view.data(), view.size());
+            out.placement = CaptionPlacement::Normal;
+            out.from_scene = true;
+            return true;
+        }
+        if (active_voices.empty() || data.voices.empty())
+            return false;
+        active_voices.erase(
+            std::remove_if(active_voices.begin(), active_voices.end(),
+                           [&](const ActiveVoice &v) {
+                               if (v.entry >= data.voices.size())
+                                   return true;
+                               const VoiceEntry &entry = data.voices[v.entry];
+                               if (now_ms < v.start_ms)
+                                   return true;
+                               const double elapsed = double(now_ms - v.start_ms) / 1000.0;
+                               return elapsed >= entry.duration + 0.12;
+                           }),
+            active_voices.end());
+        struct Row {
+            const VoiceEntry *entry = nullptr;
+            std::string text;
+            std::string speaker;
+            std::string key;
+            uint32_t context = 0;
+            uint32_t placement = 0;
+            uint64_t start_ms = 0;
+            uint64_t instance = 0;
+        };
+        std::vector<Row> rows;
+        for (const ActiveVoice &active : active_voices) {
+            const VoiceEntry &entry = data.voices[active.entry];
+            if (now_ms < active.start_ms)
+                continue;
+            if ((entry.flags & 2u) != 0u && active.context <= 1u &&
+                now_ms < native_dialogue_until_ms) {
+                continue;
+            }
+            const double elapsed = double(now_ms - active.start_ms) / 1000.0;
+            const VoiceCue *cue = nullptr;
+            for (uint32_t j = 0; j < entry.cue_count; ++j) {
+                const VoiceCue &candidate = data.voice_cues[entry.first_cue + j];
+                if (elapsed >= candidate.start && elapsed < candidate.end) {
+                    cue = &candidate;
+                    break;
+                }
+            }
+            if (!cue)
+                continue;
+            Row row;
+            row.entry = &entry;
+            const std::string_view text = data.voice_string(cue->text_off, cue->text_len);
+            row.text.assign(text.data(), text.size());
+            const std::string_view speaker =
+                data.voice_string(entry.speaker_off, entry.speaker_len);
+            row.speaker.assign(speaker.data(), speaker.size());
+            row.key = voice_text_key(row.text);
+            row.context = active.context;
+            row.placement = voice_placement(entry);
+            row.start_ms = active.start_ms;
+            row.instance = active.instance;
+            rows.push_back(std::move(row));
+        }
+        if (rows.empty())
+            return false;
+        const Row *selection = nullptr;
+        for (const Row &row : rows) {
+            if (row.context != 2u)
+                continue;
+            if (!selection || row.start_ms >= selection->start_ms)
+                selection = &row;
+        }
+        if (selection) {
+            out.text = selection->text;
+            out.placement = CaptionPlacement::Selection;
+            out.from_scene = false;
+            return true;
+        }
+        struct Group {
+            std::string key;
+            std::string text;
+            uint64_t start_ms = 0;
+            int priority = 0;
+            uint32_t placement = 0;
+            std::vector<std::string> speakers;
+        };
+        std::vector<Group> groups;
+        for (const Row &row : rows) {
+            auto it = std::find_if(groups.begin(), groups.end(),
+                                   [&](const Group &g) { return g.key == row.key; });
+            if (it == groups.end()) {
+                Group group;
+                group.key = row.key;
+                group.text = row.text;
+                group.start_ms = row.start_ms;
+                group.priority = row.context == 1u ? 1 : 0;
+                group.placement = row.placement;
+                if (!row.speaker.empty())
+                    group.speakers.push_back(row.speaker);
+                groups.push_back(std::move(group));
+            } else {
+                if (row.start_ms < it->start_ms)
+                    it->start_ms = row.start_ms;
+                if (row.context == 1u)
+                    it->priority = 1;
+                if (voice_placement_rank(row.placement) > voice_placement_rank(it->placement))
+                    it->placement = row.placement;
+                if (!row.speaker.empty() &&
+                    std::find(it->speakers.begin(), it->speakers.end(), row.speaker) ==
+                        it->speakers.end())
+                    it->speakers.push_back(row.speaker);
+            }
+        }
+        if (groups.empty())
+            return false;
+        std::sort(groups.begin(), groups.end(), [](const Group &a, const Group &b) {
+            if (a.priority != b.priority)
+                return a.priority > b.priority;
+            return a.start_ms < b.start_ms;
+        });
+        if (groups.size() > 2)
+            groups.resize(2);
+        uint32_t best_placement = 0;
+        for (const Group &group : groups)
+            if (voice_placement_rank(group.placement) > voice_placement_rank(best_placement))
+                best_placement = group.placement;
+        switch (best_placement) {
+        case 1: out.placement = CaptionPlacement::BelowBanner; break;
+        case 2: out.placement = CaptionPlacement::WinGap; break;
+        case 3: out.placement = CaptionPlacement::AboveTips; break;
+        default: out.placement = CaptionPlacement::Normal; break;
+        }
+        std::string text;
+        for (size_t i = 0; i < groups.size(); ++i) {
+            if (i)
+                text += '\n';
+            const Group &group = groups[i];
+            if (groups.size() > 1 && group.speakers.size() == 1)
+                text += group.speakers.front() + ": ";
+            text += group.text;
+        }
+        out.text = std::move(text);
+        out.from_scene = false;
+        return true;
     }
 
     bool current_text(uint64_t now_ms, std::string &out_text,

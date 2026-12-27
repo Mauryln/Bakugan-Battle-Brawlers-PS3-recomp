@@ -79,6 +79,34 @@ def main():
     cmake = (root / "bakugan-recomp/CMakeLists.txt").read_text(encoding="utf-8")
     if not re.search(r"target_compile_options\(BakuganLauncher\b[^)]*/utf-8", cmake):
         failures.append("BakuganLauncher must be compiled with /utf-8")
+    arena_sources = [
+        "bakugan-recomp/plugins/arena_continua/arena_motion.cpp",
+        "bakugan-recomp/plugins/arena_continua/arena_motion.h",
+        "bakugan-recomp/plugins/arena_continua/arena_overlay.cpp",
+        "bakugan-recomp/plugins/arena_continua/arena_overlay.h",
+        "bakugan-recomp/plugins/arena_continua/arena_profiles.hpp",
+        "bakugan-recomp/plugins/arena_continua/arena_field_idle.hpp",
+        "bakugan-recomp/plugins/arena_continua/arena_runtime.cpp",
+        "bakugan-recomp/plugins/arena_continua/arena_runtime.h",
+        "bakugan-recomp/plugins/arena_continua/plugin.cpp",
+        "bakugan-recomp/plugins/arena_continua/mod.json",
+        "tools/tests/arena_motion_test.cpp", "tools/package_arena.py",
+    ]
+    for name in arena_sources:
+        try:
+            (root / name).read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            failures.append(f"{name}: missing or not valid UTF-8 ({exc})")
+    manifest = json.loads((root / "bakugan-recomp/plugins/arena_continua/mod.json")
+                          .read_text(encoding="utf-8"))
+    if (manifest.get("kind") != "plugin" or manifest.get("targets") != ["launcher"] or
+            manifest.get("api_version") != 1 or "game_api_version" in manifest):
+        failures.append("Arena Continua must be a launcher plugin on the existing ABI v1")
+    catalog = json.loads((root / "tools/mods_catalog.json").read_text(encoding="utf-8"))
+    arena = next((m for m in catalog["mods"] if m.get("id") == "arena_continua"), None)
+    if (not arena or arena.get("kind") != "plugin" or not arena.get("url") or
+            not arena.get("page") or arena.get("b2_url")):
+        failures.append("Arena Enhancement must be published on GitHub without B2")
     if failures:
         raise SystemExit("\n".join(failures))
     print("PASS: maintained documentation links, game entry points and Store defaults")

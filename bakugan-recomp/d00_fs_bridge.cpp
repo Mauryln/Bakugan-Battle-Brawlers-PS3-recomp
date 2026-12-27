@@ -9,6 +9,9 @@
 #include "portrait_patch.h"
 #include "pt_br_mod.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include <atomic>
 #include <cctype>
 #include <cstdlib>
@@ -27,6 +30,207 @@ bakugan::arena::Archive g_arena_archive;
 std::mutex g_d00_fd_mtx;
 bakugan::D00PathKind g_d00_fd_kind[FS_MAX] = {};
 uint64_t g_d00_fd_pos[FS_MAX] = {};
+std::mutex g_voice_fd_mtx;
+std::string g_voice_pending[FS_MAX];
+uint8_t g_voice_started[FS_MAX] = {};
+
+bool voice_alias_from_path(const char *gpath, std::string &alias) {
+    if (!gpath || !*gpath)
+        return false;
+    std::string path(gpath);
+    for (char &c : path)
+        if (c == '\\') c = '/';
+    for (char &c : path)
+        if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
+    if (path.find("/SOUND/") == std::string::npos)
+        return false;
+    const size_t slash = path.rfind('/');
+    std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+    if (name.size() != 12u || name.compare(7u, 5u, ".PAST") != 0)
+        return false;
+    if (name.compare(0u, 3u, "VCM") != 0 && name.compare(0u, 3u, "VCP") != 0)
+        return false;
+    for (size_t i = 3u; i < 7u; ++i)
+        if (name[i] < '0' || name[i] > '9')
+            return false;
+    for (char &c : name)
+        if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    alias = std::move(name);
+    return true;
+}
+
+void voice_note_open(int fd, const char *gpath) {
+    if (fd < 0 || fd >= FS_MAX)
+        return;
+    std::string alias;
+    const bool voice = voice_alias_from_path(gpath, alias);
+    {
+        std::lock_guard<std::mutex> lock(g_voice_fd_mtx);
+        g_voice_started[fd] = 0;
+        if (voice)
+            g_voice_pending[fd] = alias;
+        else
+            g_voice_pending[fd].clear();
+    }
+    if (voice) {
+        fprintf(stderr, "[pt-br][voice] open alias=\"%s\" t=%llu\n", alias.c_str(),
+                (unsigned long long)bakugan::ptbr::steady_ms());
+        bakugan::ptbr::caption_runtime().on_voice_preload(alias);
+    }
+}
+
+void voice_note_read(int fd, uint64_t offset, size_t size) {
+    if (fd < 0 || fd >= FS_MAX)
+        return;
+    std::string alias;
+    {
+        std::lock_guard<std::mutex> lock(g_voice_fd_mtx);
+        if (g_voice_pending[fd].empty() || g_voice_started[fd])
+            return;
+        alias = g_voice_pending[fd];
+    }
+    // The 48-byte SNDP header (and zero-byte probes) are read while the
+    // sound engine preloads the clip; wait for sample payload before showing.
+    if (size == 0 || (offset <= 48 && size <= 48 - offset)) {
+        fprintf(stderr, "[pt-br][voice] header alias=\"%s\" off=%llu size=%zu t=%llu\n",
+                alias.c_str(), (unsigned long long)offset, size,
+                (unsigned long long)bakugan::ptbr::steady_ms());
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_voice_fd_mtx);
+        if (g_voice_started[fd])
+            return;
+        g_voice_started[fd] = 1;
+    }
+    const uint64_t payload_t = bakugan::ptbr::steady_ms();
+    auto &caption = bakugan::ptbr::caption_runtime();
+    if (caption.voice_is_selection_alias(alias)) {
+        caption.defer_voice(static_cast<uint64_t>(fd), alias, payload_t);
+        fprintf(stderr, "[pt-br][voice] defer alias=\"%s\" t=%llu\n",
+                alias.c_str(), (unsigned long long)payload_t);
+    } else {
+        fprintf(stderr, "[pt-br][voice] payload alias=\"%s\" off=%llu size=%zu t=%llu\n",
+                alias.c_str(), (unsigned long long)offset, size, (unsigned long long)payload_t);
+        caption.on_voice_start(static_cast<uint64_t>(fd), alias);
+    }
+}
+
+void voice_note_close(int fd) {
+    if (fd < 0 || fd >= FS_MAX)
+        return;
+    std::lock_guard<std::mutex> lock(g_voice_fd_mtx);
+    g_voice_pending[fd].clear();
+    g_voice_started[fd] = 0;
+}
+
+struct VoiceMemRegion {
+    uint32_t start = 0;
+    uint32_t size = 0;
+};
+
+bool voice_region_contains(const std::vector<VoiceMemRegion> &regions, uint32_t off, uint32_t len) {
+    for (const auto &region : regions) {
+        if (off >= region.start && uint64_t(off) + len <= uint64_t(region.start) + region.size)
+            return true;
+    }
+    return false;
+}
+
+bool voice_scan_slots_for_alias(const std::string &alias) {
+    if (!vm_base)
+        return false;
+    std::string tag = bakugan::ptbr::caption_runtime().voice_tag_for_alias(alias);
+    if (tag.empty())
+        return false;
+    if (tag.size() > 16u)
+        tag.resize(16u);
+    std::vector<VoiceMemRegion> regions;
+    const uintptr_t host_base = reinterpret_cast<uintptr_t>(vm_base);
+    uintptr_t cursor = host_base;
+    const uintptr_t end = host_base + 0x100000000ull;
+    for (int guard = 0; cursor < end && guard < 100000; ++guard) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(reinterpret_cast<LPCVOID>(cursor), &mbi, sizeof(mbi)) != sizeof(mbi))
+            break;
+        if (mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) {
+            const uint64_t guest_off = static_cast<uint64_t>(cursor - host_base);
+            if (guest_off < 0x100000000ull) {
+                const uint64_t avail = 0x100000000ull - guest_off;
+                VoiceMemRegion region;
+                region.start = static_cast<uint32_t>(guest_off);
+                region.size = static_cast<uint32_t>(std::min<uint64_t>(mbi.RegionSize, avail));
+                if (region.size)
+                    regions.push_back(region);
+            }
+        }
+        const uintptr_t next = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+        if (next <= cursor)
+            break;
+        cursor = next;
+    }
+    if (regions.empty())
+        return false;
+    std::vector<uint32_t> occurrences;
+    for (const auto &region : regions) {
+        if (region.size < tag.size())
+            continue;
+        const uint8_t *data = vm_base + region.start;
+        size_t pos = 0;
+        while (pos + tag.size() <= region.size && occurrences.size() < 32) {
+            const size_t remain = region.size - pos - tag.size() + 1;
+            const void *found = std::memchr(data + pos, static_cast<unsigned char>(tag[0]), remain);
+            if (!found)
+                break;
+            const size_t at = static_cast<const uint8_t *>(found) - data;
+            if (std::memcmp(data + at, tag.data(), tag.size()) == 0)
+                occurrences.push_back(region.start + static_cast<uint32_t>(at));
+            pos = at + 1;
+        }
+    }
+    auto rd32 = [&](uint32_t a) -> uint32_t {
+        return (uint32_t(vm_base[a]) << 24) | (uint32_t(vm_base[a + 1]) << 16) |
+               (uint32_t(vm_base[a + 2]) << 8) | uint32_t(vm_base[a + 3]);
+    };
+    size_t matches = 0;
+    for (uint32_t occurrence : occurrences) {
+        if (occurrence < 200u)
+            continue;
+        const uint32_t a = occurrence - 200u;
+        if (a < 0x10000u)
+            continue;
+        const unsigned char b0 = static_cast<unsigned char>(a >> 24);
+        const unsigned char b1 = static_cast<unsigned char>(a >> 16);
+        const unsigned char b2 = static_cast<unsigned char>(a >> 8);
+        const unsigned char b3 = static_cast<unsigned char>(a);
+        for (const auto &region : regions) {
+            if (region.size < 0x2C8u)
+                continue;
+            const uint32_t first = (region.start + 3u) & ~3u;
+            if (first + 0x2C8u > region.start + region.size)
+                continue;
+            const uint32_t limit = region.start + region.size - 0x2C8u;
+            for (uint32_t off = first; off <= limit; off += 4u) {
+                if (vm_base[off + 0x34u] != b0 || vm_base[off + 0x35u] != b1 ||
+                    vm_base[off + 0x36u] != b2 || vm_base[off + 0x37u] != b3)
+                    continue;
+                const uint8_t state = vm_base[off + 0x20u];
+                const uint32_t size = rd32(off + 0x28Cu);
+                const uint32_t rate = rd32(off + 0x2A8u);
+                const uint32_t paused = rd32(off + 0x2C4u);
+                if (state > 3u || !size || size > 8u * 1024u * 1024u ||
+                    rate < 8000u || rate > 96000u || paused > 1u)
+                    continue;
+                bakugan::ptbr::caption_runtime().register_audio_slot(off);
+                ++matches;
+            }
+        }
+    }
+    fprintf(stderr, "[pt-br][voice] scan alias=\"%s\" occ=%zu slots=%zu ready=%d\n",
+            alias.c_str(), occurrences.size(), matches,
+            bakugan::ptbr::caption_runtime().audio_slots_ready() ? 1 : 0);
+    return matches != 0;
+}
 
 struct PortraitArcEntry {
     uint64_t arc_off = 0;
@@ -197,6 +401,7 @@ void d00_cellFsOpen(ppu_context *ctx) {
                         g_fd_path[fd][sizeof(g_fd_path[fd]) - 1] = '\0';
                         fprintf(stderr, "[audio-mod] open '%s' -> '%s' (fd %d)\n",
                                 gpath, override_path->c_str(), fd);
+                        voice_note_open(fd, gpath);
                         ctx->gpr[3] = CELL_OK;
                         return;
                     }
@@ -209,19 +414,18 @@ void d00_cellFsOpen(ppu_context *ctx) {
     }
 
     cellFsOpen(ctx);
-    if (ctx->gpr[3] != CELL_OK || !fd_ptr)
+    if (ctx->gpr[3] != CELL_OK)
         return;
 
+    const int fd = fd_ptr ? static_cast<int>(guest_be32(fd_ptr)) : -1;
     const bakugan::D00PathKind kind = bakugan::classify_d00_path(gpath);
-    if (kind == bakugan::D00PathKind::None)
-        return;
-
-    const int fd = static_cast<int>(guest_be32(fd_ptr));
     if (fd >= 0 && fd < FS_MAX) {
         std::lock_guard<std::mutex> lock(g_d00_fd_mtx);
         g_d00_fd_kind[fd] = kind;
         g_d00_fd_pos[fd] = 0;
     }
+    if (fd >= 0)
+        voice_note_open(fd, gpath);
 }
 
 void d00_cellFsClose(ppu_context *ctx) {
@@ -231,6 +435,7 @@ void d00_cellFsClose(ppu_context *ctx) {
         g_d00_fd_kind[fd] = bakugan::D00PathKind::None;
         g_d00_fd_pos[fd] = 0;
     }
+    voice_note_close(fd);
     cellFsClose(ctx);
 }
 
@@ -436,7 +641,21 @@ void d00_cellFsRead(ppu_context *ctx) {
         return;
     }
 
+    const int64_t voice_before = (fd >= 0 && fd < FS_MAX && g_files[fd])
+                                     ? FS_TELL64(g_files[fd]) : -1;
     cellFsRead(ctx);
+    if (ctx->gpr[3] == CELL_OK) {
+        if (voice_before >= 0 && fd >= 0 && fd < FS_MAX && g_files[fd]) {
+            const int64_t voice_after = FS_TELL64(g_files[fd]);
+            if (voice_after >= voice_before)
+                voice_note_read(fd, static_cast<uint64_t>(voice_before),
+                                static_cast<size_t>(voice_after - voice_before));
+            else
+                voice_note_read(fd, 48, 1);
+        } else {
+            voice_note_read(fd, 48, 1);
+        }
+    }
 }
 
 void d00_cellFsAioRead(ppu_context *ctx) {
@@ -464,6 +683,8 @@ void d00_cellFsAioRead(ppu_context *ctx) {
                                               g_ptbr.overlaps(offset, size));
     if (!handle_virtual && !handle_portrait) {
         cellFsAioRead(ctx);
+        if (ctx->gpr[3] == CELL_OK && size > 0)
+            voice_note_read(fd, offset, static_cast<size_t>(size));
         if (kind == bakugan::D00PathKind::Arc && ctx->gpr[3] == CELL_OK) {
             g_arena_archive.observe(offset, size);
             bakugan::ptbr::caption_runtime().observe_arc_read(offset, size);
@@ -519,6 +740,12 @@ void d00_cellFsAioRead(ppu_context *ctx) {
 }
 
 } // namespace
+
+extern "C" bool bakugan_voice_scan_selection_alias(const char *alias) {
+    if (!alias || !*alias)
+        return false;
+    return voice_scan_slots_for_alias(alias);
+}
 
 bool bakugan_install_portrait_d00_bridge(const char *vfs_root) {
     if (!g_portrait_fs.init(vfs_root))

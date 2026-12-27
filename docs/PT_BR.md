@@ -48,9 +48,10 @@ los hashes `before` y `after` del RC2, la firma `index_sha256` de `D00.BIN` y
 expande las copias PAA duplicadas. La distribución del contenido del RC2 requiere
 acordar antes la atribución con sus autores.
 
-Fases 1 y 2 implementadas: texturas de UI, 191 cartas, banco de texto y
-subtítulos de escenas (`legendas.json`, 26 escenas / 355 cues). Los subtítulos
-de voces (`falas_ptbr.json` / `voice_policy.json`) quedan para la Fase 3.
+Fases 1, 2 y 3 implementadas: texturas de UI, 191 cartas, banco de texto,
+subt?tulos de escenas (`legendas.json`, 26 escenas / 355 cues) y subt?tulos
+din?micos de voces (`falas_ptbr.json` / `voice_policy.json`, 803 entradas con
+908 cues y 808 alias en `pt_br_voices.bin`).
 
 ## Subtítulos de escenas (Fase 2)
 
@@ -82,3 +83,14 @@ El log muestra `[pt-br][trace] script read -> scene N (script_mev_XXX.bin)`,
 cambiar de subtítulo, además de `[pt-br][trace] task=... state=... cs_state=...
 time=... pending=... active=... cue=... text=...`. Sin la variable no se emite
 nada.
+
+
+## Subt?tulos de voces (Fase 3)
+
+`pt_br_voices.bin` incluye las 803 entradas con cues de `falas_ptbr.json` y
+`voice_policy.json`. El runtime detecta la lectura/reproducci?n de
+`VCM*.PAST`/`VCP*.PAST` y de los bloques `SNDP` dentro de `GV_*.PAS` le?dos
+desde `D00.ARC` (`VO_BATTLE_*`). Aplica supresi?n de entradas `ui_only` y de
+texto nativo duplicado, oculta voces marcadas `hide_with_dialogue` mientras hay
+di?logo nativo, respeta la fase de entrada (`entrance_context`) y usa los
+placements de selecci?n, batalla, `above_tips`, `below_banner` y `win_gap`.

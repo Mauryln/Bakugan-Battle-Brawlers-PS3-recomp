@@ -308,15 +308,18 @@ def build_white(model: Path, icon: Path, base_dir: Path, outputs: dict[int, byte
                 entries: list[tuple[int, str, int, int]]) -> None:
     from white_naga_codec import build_sphere
     from white_naga_cinematics import build_cinematics, load_story_hover
+    from white_naga_vfx import apply_naga_attack_vfx_u1, inject_naga_attack_vfx
 
     p1, p2 = build_sphere(model, base_dir)
     p1_raw, p2_raw = decompress_segs(p1), decompress_segs(p2)
     # Lower Naga's red iris +64 px (+16 DXT1 block rows) inside vanilla 816's black socket so he looks straight ahead.
     vanilla_816 = read_d00_entry(vfs_root / "PS3_GAME" / "USRDIR" / "D00.ARC", entries, 816)
     u2_raw = center_naga_eye_u2(decompress_segs(vanilla_816), shift_blocks=16)
+    u2_raw = inject_naga_attack_vfx(u2_raw, p2_raw, preview_png=WORK / "white_naga_vfx_atlas.png")
     hover_clip = load_story_hover(vfs_root)
     u1_raw, cinematic_metadata = build_cinematics(decompress_segs(outputs[815]), u2_raw, hover_clip)
     u1_raw = use_beam_for_all_attacks_u1(u1_raw)
+    u1_raw = apply_naga_attack_vfx_u1(u1_raw, u2_raw)
     portrait_da, portrait_all = build_portraits(outputs, icon)
     result = dict(outputs)
     result.update({
@@ -356,14 +359,16 @@ def main() -> int:
     parser.add_argument("--out", type=Path, default=REPO / "mods" / "white-naga")
     parser.add_argument("--silent-out", type=Path, default=REPO / "mods" / "silent-naga")
     parser.add_argument("--silent-only", action="store_true", help="Build only the compatible Silent overlay")
+    parser.add_argument("--white-only", action="store_true", help="Build only the White Naga overlay")
     args = parser.parse_args()
     entries = validate_disc(args.vfs_root)
     base = read_phase2(args.phase2)
     attribution = (args.phase2 / "ATTRIBUTION.txt").read_text(encoding="utf-8-sig").strip()
-    write_package(args.silent_out, base, "silent", {
-        "phase2": {str(i): sha256(p) for i, p in base.items()},
-        "omitted_indices": [5557, 5558],
-    }, attribution)
+    if not args.white_only:
+        write_package(args.silent_out, base, "silent", {
+            "phase2": {str(i): sha256(p) for i, p in base.items()},
+            "omitted_indices": [5557, 5558],
+        }, attribution)
     if not args.silent_only:
         build_white(args.model, args.icon, args.phase2, base, args.out, args.vfs_root, entries)
     return 0

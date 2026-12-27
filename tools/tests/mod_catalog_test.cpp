@@ -30,14 +30,14 @@ int main() {
                                std::istreambuf_iterator<char>());
         std::vector<ModEntry> parsed;
         CHECK(parse_catalog_json(json, parsed));
-        CHECK(parsed.size() == 11);
+        CHECK(parsed.size() == 12);
         const auto offline = builtin_catalog();
         const auto cards = std::find_if(offline.begin(), offline.end(), [](const ModEntry &e) {
             return e.id == "anime_cards";
         });
         CHECK(cards != offline.end() && cards->builtin && !cards->url.empty() &&
               cards->version == "1.1");
-        CHECK(merge_catalog(parsed).size() == offline.size() + 1); // pt_br only in remote catalog
+        CHECK(merge_catalog(parsed).size() == offline.size() + 2); // pt_br + arena_continua only in remote catalog
 
         auto find_id = [&](const char *id) -> const ModEntry * {
             for (const auto &e : parsed)
@@ -80,6 +80,14 @@ int main() {
         const auto *themes = find_id("themes");
         CHECK(themes && themes->kind == "plugin" && themes->install_dir == "themes" &&
               themes->zip_prefix == "themes/");
+        const auto *arena = find_id("arena_continua");
+        CHECK(arena && arena->kind == "plugin" && arena->version == "1.3" &&
+              !arena->url.empty() && !arena->page.empty() && arena->b2_url.empty() &&
+              arena->install_dir == "arena_continua" && arena->zip_prefix == "arena_continua/");
+        if (arena) {
+            const auto urls = candidate_download_urls(*arena);
+            CHECK(urls.size() == 1 && urls[0] == arena->url);
+        }
     }
 
     // 2. Merge remote catalog with updated hd_textures and a new future mod.

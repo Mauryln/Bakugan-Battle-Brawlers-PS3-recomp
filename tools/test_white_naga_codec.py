@@ -93,7 +93,10 @@ def inspect_pmd(pmd,exported,line):
                 nx,ny,nz,dz=struct.unpack_from(">4h",record,header+j*stride+16)
                 assert nz==dz and abs(math.sqrt(nx*nx+ny*ny+nz*nz)-32767)<2
                 u,v=struct.unpack_from(">2f",record,header+j*stride+24)
-                assert 0<u<1 and v==0.5
+                if meshes[part].get("uvs") is not None:
+                    assert 0.0<=u<=1.0 and 0.0<=v<=1.0
+                else:
+                    assert 0<u<1 and v==0.5
         source={tuple(round((x-y)*SCALE,4) for x,y in zip(p,pivots[part]))
                 for p in meshes[part]["positions"]}
         # The stored rigid vertices correspond to actual model coordinates.
@@ -102,7 +105,7 @@ def inspect_pmd(pmd,exported,line):
         for j in range((ni+1)//4):
             a,b,c,restart=struct.unpack_from(">4H",record,header+ipos+8*j)
             assert restart==0x7fff and max(a,b,c)<n and len({a,b,c})==3
-            if not line:
+            if not line and meshes[part].get("uvs") is None:
                 uv=[struct.unpack_from(">2f",record,header+k*stride+24) for k in (a,b,c)]
                 assert uv[0]==uv[1]==uv[2]
         counts[part]=(n,(ni+1)//4)
@@ -195,7 +198,7 @@ def inspect_rigs(motion,appearance,template):
             assert words(node,0x2c,1)==(parent_index,)
 
 
-def inspect_par(par):
+def inspect_par(par, has_baked_textures=False):
     assert par[:4]==b"PAR\x02"
     assert b"00_Dragonoid" not in par
     assert b"66_Naga_P_FI.gtf\x00" in par and b"66_Naga_P_n_FI.gtf\x00" in par
@@ -203,6 +206,17 @@ def inspect_par(par):
     rel,size=words(par,gtf+0x10,2)
     w,h=struct.unpack_from(">HH",par,gtf+0x20)
     assert (w,h)==(1024,1024) and par[gtf+0x18]==0x86
+    if has_baked_textures:
+        # Verify baked DXT1 diffuse + DXT5nm normal have non-trivial encoded payloads
+        assert size > 0 and gtf + rel + size <= len(par)
+        diff_slice = par[gtf + rel : gtf + rel + size]
+        assert len(set(diff_slice[::64])) > 32
+        gtf_n,=words(par,0x14,1)
+        rel_n,size_n=words(par,gtf_n+0x10,2)
+        assert size_n > 0 and gtf_n + rel_n + size_n <= len(par)
+        norm_slice = par[gtf_n + rel_n : gtf_n + rel_n + size_n]
+        assert len(set(norm_slice[::64])) > 16
+        return
     for i,(key,rgb) in enumerate(SWATCHES.items()):
         u=(i+0.5)/len(SWATCHES)
         block=int(u*w)//4
@@ -242,7 +256,7 @@ def main():
     inspect_rigs(motion,meshes,args.template)
     counts=inspect_pmd(meshes[0],exported,False)
     assert inspect_pmd(meshes[1],exported,True)==counts
-    inspect_par(meshes[2])
+    inspect_par(meshes[2], has_baked_textures=bool(exported.get("textures")))
     print("Native PMD/PMT/PAR verified. Vertices and triangles by rigid part:",counts)
     print("SEGS bytes:",len(appearance),"; motion bytes:",len(motion))
 

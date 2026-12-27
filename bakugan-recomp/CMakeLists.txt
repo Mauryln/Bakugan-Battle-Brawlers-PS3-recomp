@@ -251,7 +251,6 @@ add_executable(${PROJECT_NAME}
     ${RECOMP_SOURCES}
     ${SPU_SOURCES}
 )
-
 # Region of the lifted game. EU = BLES00758 (default), US = BLUS30356. The two
 # discs are the same build with a 0x70-byte layout delta; the port layer maps
 # the addresses at compile time (see docs/NTSCU_BLUS30356.md).
@@ -518,12 +517,27 @@ if(WIN32)
     target_include_directories(BakuganLauncher PRIVATE "${BAKUGAN_SDL3_ROOT}/include")
     target_link_libraries(BakuganLauncher PRIVATE
         user32 comdlg32 gdi32 gdiplus comctl32 shell32 ole32 winhttp bcrypt "${BAKUGAN_SDL3_LIBRARY}")
+    add_library(BakuganArena SHARED
+        plugins/arena_continua/plugin.cpp
+        plugins/arena_continua/arena_motion.cpp
+        plugins/arena_continua/arena_overlay.cpp
+        plugins/arena_continua/arena_runtime.cpp)
+    target_include_directories(BakuganArena PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(BakuganArena PRIVATE /utf-8)
+    set_target_properties(BakuganArena PROPERTIES PREFIX "" OUTPUT_NAME "BakuganArena"
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_link_options(BakuganArena PRIVATE /RELEASE /OPT:REF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /CETCOMPAT)
     add_library(BakuganThemes SHARED plugins/themes/themes_plugin.cpp)
     target_include_directories(BakuganThemes PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_definitions(BakuganThemes PRIVATE "BAKUGAN_VERSION=\"${PROJECT_VERSION}\"")
     set_target_properties(BakuganThemes PROPERTIES PREFIX "" OUTPUT_NAME "BakuganThemes"
         MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     target_link_options(BakuganThemes PRIVATE /RELEASE /OPT:REF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /CETCOMPAT)
+    add_executable(ArenaMotionTest EXCLUDE_FROM_ALL
+        ../tools/tests/arena_motion_test.cpp plugins/arena_continua/arena_motion.cpp
+        plugins/arena_continua/arena_overlay.cpp)
+    target_include_directories(ArenaMotionTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(ArenaMotionTest PRIVATE /utf-8)
     add_executable(ModCatalogTest EXCLUDE_FROM_ALL ../tools/tests/mod_catalog_test.cpp)
     target_include_directories(ModCatalogTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     add_library(BakuganTestLocale SHARED ../tools/tests/fixtures/launcher_test_locale.cpp)
@@ -536,8 +550,6 @@ if(WIN32)
         "BAKUGAN_TEST_THEMES_DLL=\"${CMAKE_CURRENT_BINARY_DIR}/BakuganThemes.dll\""
         "BAKUGAN_TEST_LOCALE_DLL=\"${CMAKE_CURRENT_BINARY_DIR}/BakuganTestLocale.dll\"")
     add_dependencies(LauncherPluginsTest BakuganThemes BakuganTestLocale)
-    add_executable(FemaleMcOverlayTest EXCLUDE_FROM_ALL ../tools/tests/female_mc_overlay_test.cpp)
-    target_include_directories(FemaleMcOverlayTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_options(BakuganLauncher PRIVATE
         /RELEASE /OPT:REF /OPT:NOICF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /CETCOMPAT /MANIFEST:NO
         /VERSION:${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
