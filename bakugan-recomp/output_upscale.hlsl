@@ -173,8 +173,13 @@ float4 smaa_weight_main(float4 p : SV_Position) : SV_Target {
     return float4(w_top, w_bot, w_left, w_right);
 }
 float4 smaa_blend_main(float4 p : SV_Position) : SV_Target {
-    float2 uv = fitted_uv(p.xy);
-    int2 ip = min(int2(uv * viewport_sizes.zw), int2(viewport_sizes.zw) - 1);
+    /* record_scene_aa renders into the 16:9 internal scene target at
+     * {0, 0, input_width, input_height} (viewport_sizes.zw), never the
+     * letterboxed swapchain rect. Using fitted_uv() here shifted/clipped
+     * the 3D scene on 21:9 monitors and mismatched display resolutions. */
+    float2 size = float2(viewport_sizes.zw);
+    float2 uv = p.xy / size;
+    int2 ip = clamp(int2(p.xy), int2(0, 0), int2(viewport_sizes.zw) - 1);
     float4 w = aux_texture.Load(int3(ip, 0));
     if (dot(w, float4(1.0, 1.0, 1.0, 1.0)) < 1e-5)
         return float4(apply_dither(apply_grade(input_color.SampleLevel(clamp_sampler, uv, 0).rgb), p.xy), 1.0);

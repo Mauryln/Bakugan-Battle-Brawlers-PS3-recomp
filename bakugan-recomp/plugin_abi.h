@@ -62,6 +62,28 @@ typedef struct BakuganLauncherHostApi {
 typedef int (*BakuganLauncherPluginInitFn)(const BakuganLauncherHostApi *host,
                                            const wchar_t *mod_dir);
 
+#define BAKUGAN_GAME_PLUGIN_API_VERSION 1u
+#define BAKUGAN_GAME_PLUGIN_ENTRY "bakugan_game_plugin_v1"
+
+typedef struct BakuganGameHostApi {
+    uint32_t api_version;
+    uint32_t struct_size;
+    const char *host_version;
+    const char *title_id;
+    int is_ntscu;
+    uint8_t *vm_base;
+    size_t vm_size;
+    const char *vfs_root;
+    const wchar_t *data_root;
+    void (*log)(int level, const char *message);
+    int (*set_d00_overlay_dir)(const char *dir_utf8);
+    int (*read_player_ini)(const wchar_t *section, const wchar_t *key,
+                           wchar_t *out, size_t out_cap);
+} BakuganGameHostApi;
+
+typedef int (*BakuganGamePluginInitFn)(const BakuganGameHostApi *host,
+                                       const wchar_t *mod_dir);
+
 #ifdef __cplusplus
 }
 #endif

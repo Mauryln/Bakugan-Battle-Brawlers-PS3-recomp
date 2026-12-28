@@ -11,15 +11,10 @@ CATALOG = ROOT / "tools/mods_catalog.json"
 SOURCES = {
     "white_naga": ROOT / "mods/white-naga",
     "alice_hal_g": ROOT / "analysis/alice_hal_g/players",
-    "female_mc": ROOT / "mods/female-mc/package/female_mc",
 }
 
 
 def files_for(name, source):
-    if name == "female_mc":
-        for path in sorted(p for p in source.rglob("*") if p.is_file()):
-            yield path.relative_to(source).as_posix()
-        return
     if name == "white_naga":
         yield "ATTRIBUTION.txt"
         yield "manifest.json"
@@ -68,18 +63,15 @@ def package(out, payload=None):
         prefix = name + "/"
         if entry["zip_prefix"] != prefix or entry["install_dir"] != name:
             raise ValueError(name)
-        # package_female_mc.py owns its verified archive with a distinct ZIP layout.
-        if not (name == "female_mc" and archive.is_file()):
-            with zipfile.ZipFile(archive.with_suffix(".tmp"), "w") as z:
-                for rel in sorted(files_for(name, source)):
-                    path = source / rel
-                    if not path.resolve().is_relative_to(source.resolve()) or not path.stat().st_size:
-                        raise ValueError(path)
-                    z.writestr(zipfile.ZipInfo(prefix + rel), path.read_bytes(), zipfile.ZIP_DEFLATED)
-                if name != "female_mc":
-                    z.writestr(zipfile.ZipInfo(prefix + "mod.json"),
-                               json.dumps(dict(id=name, version=version, region="BLES00758")))
-            archive.with_suffix(".tmp").replace(archive)
+        with zipfile.ZipFile(archive.with_suffix(".tmp"), "w") as z:
+            for rel in sorted(files_for(name, source)):
+                path = source / rel
+                if not path.resolve().is_relative_to(source.resolve()) or not path.stat().st_size:
+                    raise ValueError(path)
+                z.writestr(zipfile.ZipInfo(prefix + rel), path.read_bytes(), zipfile.ZIP_DEFLATED)
+            z.writestr(zipfile.ZipInfo(prefix + "mod.json"),
+                       json.dumps(dict(id=name, version=version, region="BLES00758")))
+        archive.with_suffix(".tmp").replace(archive)
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         entry["sha256"] = digest
         entry["size_mb"] = max(1, round(archive.stat().st_size / 1048576))

@@ -33,6 +33,11 @@ CORE_NAMES = {
     3599: "texture/bakugan/66.bin",
     4016: "texture/bakugan/66_DA.bin",
 }
+SFX_NAMES = {
+    5491: "sound/g_00dra.pas",
+    5537: "sound/gbk_com.pas",
+}
+ALL_NAMES = {**CORE_NAMES, **SFX_NAMES}
 VIRTUAL_STRIDE = 0x00400000
 VIRTUAL_BASE = 0x72000000
 
@@ -174,8 +179,8 @@ def build_portraits(base: dict[int, bytes], icon_path: Path) -> tuple[bytes, byt
 
 
 def validate_package(outputs: dict[int, bytes]) -> None:
-    if set(outputs) != set(CORE_NAMES):
-        raise ValueError("The overlay must include all eight PAL Naga entries")
+    if set(outputs) not in (set(CORE_NAMES), set(ALL_NAMES)):
+        raise ValueError("The overlay must include all eight PAL Naga entries (plus optional SFX banks)")
     for index, payload in outputs.items():
         if not payload or len(payload) > VIRTUAL_STRIDE:
             raise ValueError(f"Entry {index} exceeds the virtual slot size")
@@ -202,8 +207,26 @@ def validate_package(outputs: dict[int, bytes]) -> None:
     for slot, magic in ((6, b"PMD\x01"), (7, b"PMD\x01"), (8, b"PAR\x02")):
         if container_slot(models[812], slot) != container_slot(models[816], slot, magic):
             raise ValueError(f"Combined model differs in monster slot {slot}")
+    # Prevent battle heap / RSX buffer overflow (black screen flashes) when combined 812 exceeds 4 MiB uncompressed.
+    if len(models[812]) >= VIRTUAL_STRIDE:
+        raise ValueError(f"Uncompressed 812.bin ({len(models[812])} B) exceeds 4 MiB battle arena limit")
+    # Verify strict 16-byte PAR\x02 name-table alignment and _DA texture naming in monster slot 8.
+    par8 = container_slot(models[816], 8, b"PAR\x02")
+    par_count = struct.unpack_from(">I", par8, 8)[0]
+    name_base = (16 + 4 * par_count + 15) & ~15
+    if name_base + 32 * par_count > struct.unpack_from(">I", par8, 16)[0]:
+        raise ValueError("Monster PAR\\x02 name table overlaps first GTF payload")
+    for idx in range(par_count):
+        nm = par8[name_base + 32 * idx : name_base + 32 * (idx + 1)].split(b"\x00", 1)[0]
+        if not nm.endswith(b".gtf"):
+            raise ValueError(f"Misaligned PAR\\x02 name entry {idx}: {nm!r}")
+        if nm.startswith(b"66_Naga") and not nm.endswith(b"_DA.gtf"):
+            raise ValueError(f"Monster PAR\\x02 entry {idx} must use _DA.gtf suffix: {nm!r}")
     if not outputs[3599].startswith(b"PAR\x02") or not outputs[4016].startswith(b"PAR\x02"):
         raise ValueError("Invalid portrait archive")
+    for sfx_idx in SFX_NAMES:
+        if sfx_idx in outputs and not outputs[sfx_idx].startswith(b"PAR\x02"):
+            raise ValueError(f"Invalid SFX PAR\\x02 archive for {sfx_idx}")
 
 
 def write_package(target: Path, outputs: dict[int, bytes], variant: str,
@@ -224,7 +247,7 @@ def write_package(target: Path, outputs: dict[int, bytes], variant: str,
             (stage / filename).write_bytes(payload)
             manifest[str(index)] = {
                 "file": filename,
-                "d00_name": CORE_NAMES[index],
+                "d00_name": ALL_NAMES[index],
                 "size": len(payload),
                 "segs": int(payload.startswith(b"segs")),
                 "sha256": sha256(payload),
@@ -308,6 +331,7 @@ def build_white(model: Path, icon: Path, base_dir: Path, outputs: dict[int, byte
                 entries: list[tuple[int, str, int, int]]) -> None:
     from white_naga_codec import build_sphere
     from white_naga_cinematics import build_cinematics, load_story_hover
+    from white_naga_sfx import build_naga_attack_sfx
     from white_naga_vfx import apply_naga_attack_vfx_u1, inject_naga_attack_vfx
 
     p1, p2 = build_sphere(model, base_dir)
@@ -315,12 +339,22 @@ def build_white(model: Path, icon: Path, base_dir: Path, outputs: dict[int, byte
     # Lower Naga's red iris +64 px (+16 DXT1 block rows) inside vanilla 816's black socket so he looks straight ahead.
     vanilla_816 = read_d00_entry(vfs_root / "PS3_GAME" / "USRDIR" / "D00.ARC", entries, 816)
     u2_raw = center_naga_eye_u2(decompress_segs(vanilla_816), shift_blocks=16)
-    u2_raw = inject_naga_attack_vfx(u2_raw, p2_raw, preview_png=WORK / "white_naga_vfx_atlas.png")
+    u2_raw = inject_naga_attack_vfx(
+        u2_raw,
+        p2_raw,
+        vfs_root=vfs_root,
+        preview_png=destination.parent / f"{destination.name}_vfx_atlas.png",
+    )
     hover_clip = load_story_hover(vfs_root)
     u1_raw, cinematic_metadata = build_cinematics(decompress_segs(outputs[815]), u2_raw, hover_clip)
     u1_raw = use_beam_for_all_attacks_u1(u1_raw)
     u1_raw = apply_naga_attack_vfx_u1(u1_raw, u2_raw)
     portrait_da, portrait_all = build_portraits(outputs, icon)
+    sfx_outputs, sfx_metadata = build_naga_attack_sfx(
+        vfs_root,
+        entries,
+        preview_wav=Path(r"C:\Temp\white_naga_sfx_preview\attack_sfx_timeline_preview.wav"),
+    )
     result = dict(outputs)
     result.update({
         811: compress_segs(build_combined_1(p1_raw, u1_raw)),
@@ -332,6 +366,7 @@ def build_white(model: Path, icon: Path, base_dir: Path, outputs: dict[int, byte
         3599: portrait_all,
         4016: portrait_da,
     })
+    result.update(sfx_outputs)
     data = json.loads(model.read_text(encoding="utf-8"))
     attribution = (
         "White Naga model: user-approved derivative of Infinity Dragonoid V2 - Bakugan\n"
@@ -347,6 +382,7 @@ def build_white(model: Path, icon: Path, base_dir: Path, outputs: dict[int, byte
         "icon_sha256": sha256(icon.read_bytes()),
         "phase2": {str(i): sha256(p) for i, p in outputs.items()},
         "cinematics": cinematic_metadata,
+        "sfx": sfx_metadata,
     }, attribution)
 
 

@@ -27,6 +27,8 @@
 #include <gdiplus.h>
 #include <wrl/client.h>
 #include "savedata_gdi_cache.h"
+#include "savedata_validation.h"
+#include "autosave_flow.h"
 #ifdef BAKUGAN_LAN_BUILD
 #include "bakugan_ui_assets.h"
 #include "online_mod.h"
@@ -105,7 +107,10 @@ struct SlotSummary {
     std::wstring name, play_time, label, date;
     const SlotLocale* locale = nullptr;
     bakugan::ChallengeMode mode = bakugan::ChallengeMode::Normal;
+    bakugan::SaveSlotCheck check{};
 };
+
+extern "C" bool bakugan_battle_arena_char_load_active();
 
 struct OverlayState {
     CRITICAL_SECTION lock;
@@ -114,6 +119,7 @@ struct OverlayState {
     int active;
     int input_blocked;
     int is_save;
+    int require_story_char;
     int count;
     int sel;
     int chosen_sel = -1;
@@ -244,6 +250,8 @@ SlotSummary summarize_slot(const CellSaveDataSlotInfo& slot, int index)
     summary.label = L"Save Slot " + number;
     summary.date = format_date(slot.mtime);
     summary.mode = bakugan::read_slot_challenge_mode(utf8(slot.path));
+    summary.check = bakugan::validate_bakugan_save_slot(
+        utf8(slot.path), slot.dirName, g.require_story_char != 0);
 
     const std::wstring detail = utf8(slot.detail);
     std::wstring_view rest(detail);
@@ -433,15 +441,18 @@ void draw_picker_footer(Graphics& gr, const Layout& l)
     hint(L"Cancel", 52);
 
     const int hover = __atomic_load_n(&g.hovered_button, __ATOMIC_RELAXED);
-    const int focus = hover == kHitNone ? (g.count ? kHitConfirm : kHitCancel) : hover;
+    const int sel = __atomic_load_n(&g.sel, __ATOMIC_RELAXED);
+    const bool can_confirm = g.count > 0 &&
+                             (g.is_save || (sel >= 0 && sel < g.count && g.summaries[sel].check.valid()));
+    const int focus = hover == kHitNone ? (can_confirm ? kHitConfirm : kHitCancel) : hover;
     const Color gold = rgba(255, 226, 187, 105);
     const Color quiet_edge = rgba(185, 123, 113, 111);
     const Color action_text = rgba(255, 255, 244, 225);
     draw_capsule(gr, l.confirm, g.is_save ? L"SAVE" : L"LOAD",
-                 g.count ? rgba(255, 115, 33, 47) : rgba(255, 44, 38, 43),
-                 focus == kHitConfirm ? gold : quiet_edge,
-                 g.count ? action_text : rgba(255, 162, 151, 153),
-                 18 * s, (focus == kHitConfirm ? 1.6f : 1.0f) * s, centered);
+                 can_confirm ? rgba(255, 115, 33, 47) : rgba(255, 44, 38, 43),
+                 (can_confirm && focus == kHitConfirm) ? gold : quiet_edge,
+                 can_confirm ? action_text : rgba(255, 162, 151, 153),
+                 18 * s, (can_confirm && focus == kHitConfirm ? 1.6f : 1.0f) * s, centered);
     draw_capsule(gr, l.cancel, L"CANCEL", rgba(255, 38, 38, 48),
                  focus == kHitCancel ? gold : quiet_edge, action_text,
                  18 * s, (focus == kHitCancel ? 1.6f : 1.0f) * s, centered);
@@ -484,7 +495,10 @@ void draw_slot_preview(Graphics& gr, const Layout& l, const CellSaveDataSlotInfo
     draw_text(gr, utf8(slot.dirName), RectF(left, panel.Y + 343 * s, width, 19 * s), 13 * s, false, muted);
     draw_text(gr, summary.date + L"  \u00B7  " + format_size(slot.sizeKB),
               RectF(left, panel.Y + 361 * s, width, 19 * s), 13 * s, false, muted);
-    if (summary.mode != active_mode) {
+    if (!g.is_save && !summary.check.valid()) {
+        draw_text(gr, summary.check.message(), RectF(left, panel.Y + 381 * s, width, 32 * s),
+                  13.5f * s, true, rgba(255, 255, 126, 126), StringAlignmentNear, true);
+    } else if (summary.mode != active_mode) {
         const std::wstring notice =
             (g.is_save ? L"Mode differs \u2014 saves to new slot ("
                        : L"Mode differs \u2014 copies to new slot (") +
@@ -527,8 +541,14 @@ void render_picker(OverlayCanvas& canvas)
 
     draw_text(gr, g.is_save ? L"SAVE DATA" : L"LOAD DATA",
               RectF(l.lx, l.py + 21 * s, 650 * s, 55 * s), 38 * s, true, title);
-    draw_text(gr, L"Bakugan: Battle Brawlers",
-              RectF(l.lx, l.py + 71 * s, 630 * s, 28 * s), 19 * s, false, muted);
+    if (!g.is_save && bakugan::flow::previous_session_crashed()) {
+        draw_text(gr, bakugan::flow::crash_recovery_banner_text(bakugan::flow::active_flow_lang()),
+                  RectF(l.lx, l.py + 71 * s, 630 * s, 28 * s), 16.5f * s, true,
+                  rgba(255, 255, 206, 122));
+    } else {
+        draw_text(gr, L"Bakugan: Battle Brawlers",
+                  RectF(l.lx, l.py + 71 * s, 630 * s, 28 * s), 19 * s, false, muted);
+    }
     StringFormat badge_format(g.gdi_cache.get_format(StringAlignmentCenter, false));
     badge_format.SetLineAlignment(StringAlignmentCenter);
 
@@ -581,9 +601,15 @@ void render_picker(OverlayCanvas& canvas)
         meta += summary.date;
         draw_text(gr, meta, RectF(left, box.Y + 52 * s, box.Width - 38 * s, 24 * s), 16 * s, false, muted);
         const float mode_right = has_locale ? (box.GetRight() - 69 * s) : (box.GetRight() - 19 * s);
-        draw_capsule(gr, RectF(mode_right - mstyle.width_px * s, box.Y + 15 * s,
-                               mstyle.width_px * s, 25 * s),
-                     mstyle.badge, mstyle.fill, mstyle.edge, mstyle.text, 12.5f * s, s, badge_format);
+        if (!g.is_save && !summary.check.valid()) {
+            draw_capsule(gr, RectF(mode_right - 92 * s, box.Y + 15 * s, 92 * s, 25 * s),
+                         summary.check.badge(), rgba(255, 84, 24, 28), rgba(220, 232, 92, 92),
+                         rgba(255, 255, 186, 186), 12.5f * s, s, badge_format);
+        } else {
+            draw_capsule(gr, RectF(mode_right - mstyle.width_px * s, box.Y + 15 * s,
+                                   mstyle.width_px * s, 25 * s),
+                         mstyle.badge, mstyle.fill, mstyle.edge, mstyle.text, 12.5f * s, s, badge_format);
+        }
         if (has_locale) {
             draw_capsule(gr, RectF(box.GetRight() - 61 * s, box.Y + 15 * s, 42 * s, 25 * s),
                          summary.locale->code, rgba(255, 43, 39, 45), rgba(145, 158, 131, 89),
@@ -961,6 +987,14 @@ void accept_choice(void)
     EnterCriticalSection(&g.lock);
     const int sel = __atomic_load_n(&g.sel, __ATOMIC_RELAXED);
     if (g.result == 0 && sel >= 0 && sel < g.count) {
+        if (!g.is_save && !g.summaries[sel].check.valid()) {
+            fprintf(stderr, "[savedata-ui] blocked invalid load slot '%s' (%s); returning CANCEL\n",
+                    g.slots[sel].dirName, g.summaries[sel].check.code());
+            g.result = 0;
+            SetEvent(g.done);
+            LeaveCriticalSection(&g.lock);
+            return;
+        }
         g.chosen_sel = sel;
         snprintf(g.out_dir, sizeof g.out_dir, "%s", g.slots[sel].dirName);
         g.result = 1;
@@ -1476,6 +1510,7 @@ int pick_slot(int is_save, const CellSaveDataSlotInfo* slots, int count, int foc
     EnterCriticalSection(&g.lock);
     __atomic_store_n(&g.input_blocked, 1, __ATOMIC_RELAXED);
     g.is_save = is_save;
+    g.require_story_char = (!is_save && bakugan_battle_arena_char_load_active()) ? 1 : 0;
     g.count = count < kMaxSlots ? count : kMaxSlots;
     if (g.count < 0) g.count = 0;
     for (int i = 0; i < g.count; i++) g.slots[i] = slots[i];
@@ -1494,7 +1529,7 @@ int pick_slot(int is_save, const CellSaveDataSlotInfo* slots, int count, int foc
     WaitForSingleObject(g.done, INFINITE);
 
     EnterCriticalSection(&g.lock);
-    const int result = g.result;
+    int result = g.result;
     const int chosen_sel = g.chosen_sel;
     CellSaveDataSlotInfo picked{};
     const bool have_picked = (result == 1 && chosen_sel >= 0 && chosen_sel < g.count);
@@ -1504,10 +1539,22 @@ int pick_slot(int is_save, const CellSaveDataSlotInfo* slots, int count, int foc
     if (result == 1) snprintf(out_dir, out_size, "%s", g.out_dir);
     LeaveCriticalSection(&g.lock);
 
-    if (have_picked) {
+    if (have_picked && !is_save) {
+        const auto check = bakugan::validate_bakugan_save_slot(
+            utf8(picked.path), picked.dirName, g.require_story_char != 0);
+        if (!check.valid()) {
+            fprintf(stderr, "[savedata-ui] defense-in-depth blocked load slot '%s' (%s) -> CANCEL\n",
+                    picked.dirName, check.code());
+            result = 0;
+            if (out_dir && out_size > 0) out_dir[0] = '\0';
+        }
+    }
+
+    if (have_picked && result == 1) {
         const std::wstring picked_path = utf8(picked.path);
         const auto slot_mode = bakugan::read_slot_challenge_mode(picked_path);
         const auto active_mode = bakugan::challenge_active_mode();
+        std::wstring bound_path = picked_path;
         if (slot_mode != active_mode) {
             std::string new_dir;
             std::wstring new_path;
@@ -1521,6 +1568,7 @@ int pick_slot(int is_save, const CellSaveDataSlotInfo* slots, int count, int foc
             if (ok) {
                 snprintf(out_dir, out_size, "%s", new_dir.c_str());
                 bakugan::challenge_bind_slot(new_path);
+                bound_path = new_path;
                 printf("[savedata-ui] mode mismatch (slot=%s active=%s): %s '%s' -> '%s'\n",
                        bakugan::challenge_mode_name(slot_mode),
                        bakugan::challenge_mode_name(active_mode),
@@ -1535,12 +1583,35 @@ int pick_slot(int is_save, const CellSaveDataSlotInfo* slots, int count, int foc
         } else {
             bakugan::challenge_bind_slot(picked_path);
         }
+        // Discard pending autosave triggers before the load/save executes; bind
+        // the active profile only after cellSaveData completes successfully.
+        if (!g.require_story_char)
+            bakugan::flow::discard_pending_for_transition(!is_save);
     }
 
+    if (result != 1)
+        g.require_story_char = 0;
+
     finish_choice();
+    bakugan::flow::on_savedata_event("savedata_pick", is_save != 0,
+                                     result == 1 ? out_dir : "", result);
     printf("[savedata-ui] %s -> '%s'\n", is_save ? "save" : "load",
            result == 1 ? out_dir : "(cancelled)");
     return result;
+}
+
+void on_savedata_complete(int is_save, const char* dir_name, const char* save_path)
+{
+    bakugan::challenge_on_savedata_complete(is_save, dir_name, save_path);
+    const bool char_import = !is_save && (g.require_story_char != 0 ||
+                                          bakugan_battle_arena_char_load_active());
+    g.require_story_char = 0;
+    if (!dir_name || !dir_name[0] || !save_path || !save_path[0])
+        return;
+    if (std::strstr(dir_name, "SYSTEM-DATA") != nullptr || char_import)
+        return;
+    bakugan::flow::bind_active_slot(utf8(save_path), dir_name, is_save == 0);
+    bakugan::flow::on_savedata_event("savedata_complete", is_save != 0, dir_name, 1);
 }
 
 } // namespace
@@ -1591,7 +1662,7 @@ void bakugan_savedata_overlay_install(const char* vfs_root)
         printf("[savedata-ui] backend does not accept a host overlay\n");
         return;
     }
-    ps3_savedata_set_complete_hook(bakugan::challenge_on_savedata_complete);
+    ps3_savedata_set_complete_hook(on_savedata_complete);
     if (g.picker_enabled) {
         ps3_savedata_set_chooser(pick_slot);
         printf("[savedata-ui] in-game save picker installed\n");

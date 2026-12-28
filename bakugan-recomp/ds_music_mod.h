@@ -91,6 +91,8 @@ inline std::string resolve_ds_music_dir(const char *vfs_root) {
     std::vector<std::filesystem::path> candidates;
     if (const std::string rl_data = ds_music_detail::get_env_string("RECOMPLAUNCHER_DATA"); !rl_data.empty())
         candidates.emplace_back(std::filesystem::path(rl_data) / "mods" / "ds_music");
+    if (const std::string gd_root = ds_music_detail::get_env_string("PS3_GAMEDATA_ROOT"); !gd_root.empty())
+        candidates.emplace_back(std::filesystem::path(gd_root) / "mods" / "ds_music");
 #ifdef _WIN32
     if (const std::string local_app = ds_music_detail::get_env_string("LOCALAPPDATA"); !local_app.empty())
         candidates.emplace_back(std::filesystem::path(local_app) / "BakuganRecomp" / "mods" / "ds_music");

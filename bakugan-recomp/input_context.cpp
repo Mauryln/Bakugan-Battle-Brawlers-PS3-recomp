@@ -473,6 +473,14 @@ PortPromptStyles resolve_port_prompt_styles(PortPromptStyles detected,
 }
 
 PortAssignment RoomSeats::assign(std::span<const uint32_t> ids, bool keyboard_host, unsigned reserved) {
+    // Release stale seat ownership when a controller disconnects so a replugged
+    // device (which gets a new SDL_JoystickID) can reclaim the open port.
+    for (int p = 0; p < kMaxPlayerPorts; ++p) {
+        if (!owners[p]) continue;
+        const bool still_present = std::find(ids.begin(), ids.end(), owners[p]) != ids.end();
+        if (!still_present)
+            owners[p] = 0;
+    }
     PortAssignment result;
     if (keyboard_host) result.keyboard_port = 0;
     for (int p = 0; p < kMaxPlayerPorts; ++p) {

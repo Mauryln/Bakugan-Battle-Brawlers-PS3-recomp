@@ -203,6 +203,37 @@ void observe_shake_sensor_read(ppu_context* ctx) {
     func_002A74E0(ctx);
     if (minigame_read)
         log_shake_sample(static_cast<int>(port), now);
+    static const bool gyro_audit = std::getenv("BAKUGAN_GYRO_AUDIT") != nullptr;
+    if (gyro_audit && port < MAX_PORTS) {
+        static uint64_t last_audit_ms = 0;
+        static uint64_t last_audit_lr = 0;
+        if (ctx->lr != last_audit_lr || now - last_audit_ms >= 100) {
+            last_audit_lr = ctx->lr;
+            last_audit_ms = now;
+            float xyz[3]{};
+            const uint32_t holder = vm_read32(kModuleToc + 0x2228);
+            if (holder >= 0x10000u && holder < 0xF0000000u) {
+                for (int i = 0; i < 3; ++i) {
+                    const uint32_t bits = vm_read32(holder + 0x70u + static_cast<uint32_t>(i) * 4u);
+                    std::memcpy(&xyz[i], &bits, sizeof bits);
+                }
+            }
+            std::array<uint16_t, 4> sent{512, 399, 512, 512};
+            AcquireSRWLockShared(&lock);
+            if (ports[port].connected) {
+                for (int i = 0; i < 4; ++i)
+                    sent[i] = ports[port].report.sensors[i];
+            }
+            ReleaseSRWLockShared(&lock);
+            fprintf(stderr,
+                    "[GYRO_AUDIT][002A74E0] t=%llu flip=%u P%u lr=0x%08llX holder=0x%08X "
+                    "xyz=(%+.3f,%+.3f,%+.3f) sent=(%u,%u,%u,%u) ctx=%s\n",
+                    static_cast<unsigned long long>(now), cellGcm_flip_request_count(),
+                    static_cast<unsigned>(port + 1), static_cast<unsigned long long>(ctx->lr),
+                    holder, xyz[0], xyz[1], xyz[2], sent[0], sent[1], sent[2], sent[3],
+                    player::context_name(player::current_context(cellGcm_flip_request_count())));
+        }
+    }
 }
 /* Mirrors the active keyboard/mouse port (0..3) when PcControls=1, or -1. */
 std::atomic<int> pc_mouse_port{-1};
@@ -503,6 +534,44 @@ ps3_host_pad_report sample_gamepad(const player::Config &config, player::Device 
     pad_shake_axis[port].store(state.sixaxis.shake.axis, std::memory_order_relaxed);
     pad_shake_mode[port].store(mode, std::memory_order_relaxed);
     pad_shake_active[port].store(shake_battle ? 1 : 0, std::memory_order_relaxed);
+    static const bool gyro_audit = std::getenv("BAKUGAN_GYRO_AUDIT") != nullptr;
+    if (gyro_audit && port == 0) {
+        static ULONGLONG last_host_audit_ms = 0;
+        static bool last_real = false;
+        static bool last_shake = false;
+        static bool last_rolling = false;
+        if (last_host_audit_ms == 0 || now - last_host_audit_ms >= 200 ||
+            real != last_real || shake_battle != last_shake || rolling_active != last_rolling) {
+            last_host_audit_ms = now;
+            last_real = real;
+            last_shake = shake_battle;
+            last_rolling = rolling_active;
+            fprintf(stderr,
+                    "[GYRO_AUDIT][HOST] t=%llu flip=%u P1 dev=\"%s\" fg=%d motion_cfg=%d "
+                    "gyro=%d accel=%d en=%d healthy=%d corrupt=%d bad=%u good=%u real=%d "
+                    "raw_a=(%+.2f,%+.2f,%+.2f) raw_g=(%+.2f,%+.2f,%+.2f) "
+                    "out_s=(%u,%u,%u,%u) sv=%u btn=0x%04X rx=%u ry=%u "
+                    "shake=%d roll=%d ctx=%s\n",
+                    static_cast<unsigned long long>(now), cellGcm_flip_request_count(),
+                    device ? device->name.c_str() : "<null>", foreground ? 1 : 0,
+                    static_cast<int>(config.motion),
+                    device ? (device->gyro ? 1 : 0) : 0,
+                    device ? (device->accel ? 1 : 0) : 0,
+                    device ? (device->sensors_enabled ? 1 : 0) : 0,
+                    device ? (device->sensor_verified_healthy ? 1 : 0) : 0,
+                    device ? (device->sensor_corrupt ? 1 : 0) : 0,
+                    device ? device->sensor_bad_samples : 0u,
+                    device ? device->sensor_good_samples : 0u,
+                    real ? 1 : 0,
+                    a[0], a[1], a[2], g[0], g[1], g[2],
+                    report.sensors[0], report.sensors[1], report.sensors[2], report.sensors[3],
+                    static_cast<unsigned>(report.sensors_valid),
+                    static_cast<unsigned>(report.buttons),
+                    static_cast<unsigned>(report.rx), static_cast<unsigned>(report.ry),
+                    shake_battle ? 1 : 0, rolling_active ? 1 : 0,
+                    player::context_name(player::current_context(cellGcm_flip_request_count())));
+        }
+    }
     return report;
 }
 void reset_keyboard_state(MouseCapture &capture,
@@ -672,10 +741,11 @@ unsigned __stdcall run(void *arg) {
                                         0.001f, 0.05f);
         prev_tick = tick_now;
         ULONGLONG now = GetTickCount64();
-        if (!first_tick && now >= refresh) {
+        if (first_tick || now >= refresh) {
             pads.refresh();
-            refresh = now + 250;
-        } else if (!first_tick) {
+            refresh = now + (pads.devices().empty() ? 50 : 250);
+        } else {
+            SDL_UpdateJoysticks();
             SDL_UpdateGamepads();
         }
         /* BAKUGAN_RUMBLE_TEST=1 proves the SDL/host chain on this machine

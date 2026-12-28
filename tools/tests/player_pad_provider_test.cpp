@@ -330,11 +330,167 @@ static bool test_sdl_profiles() {
         cellPadEnd();
     for (int port = 0; port < static_cast<int>(ids.size()); ++port)
         detach(port);
+    bool unmapped_hotplug_ok = [&] {
+        SDL_VirtualJoystickDesc desc{};
+        SDL_INIT_INTERFACE(&desc);
+        desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+        desc.naxes = 6;
+        desc.nbuttons = 12;
+        desc.nhats = 1;
+        desc.vendor_id = 0x1234;
+        desc.product_id = 0x5678;
+        desc.name = "Unmapped Generic DirectInput Pad";
+        SDL_JoystickID jid = SDL_AttachVirtualJoystick(&desc);
+        if (!jid)
+            return false;
+        pads.refresh();
+        auto find_by_id = [&](SDL_JoystickID target) -> const Device * {
+            for (const auto &d : pads.devices())
+                if (d.id == target)
+                    return &d;
+            return nullptr;
+        };
+        const Device *dev = find_by_id(jid);
+        if (!dev || gamepad_profile_for_device(*dev) != GamepadProfile::Generic) {
+            SDL_DetachVirtualJoystick(jid);
+            pads.refresh();
+            return false;
+        }
+        auto *joy = SDL_GetGamepadJoystick(dev->handle);
+        if (!joy || !SDL_SetJoystickVirtualButton(joy, 0, true)) {
+            SDL_DetachVirtualJoystick(jid);
+            pads.refresh();
+            return false;
+        }
+        SDL_UpdateGamepads();
+        const bool south_down = gamepad_button_down(*dev, SDL_GAMEPAD_BUTTON_SOUTH);
+
+        RoomSeats seats;
+        const std::array<uint32_t, 1> first_ids{jid};
+        const auto a1 = seats.assign(first_ids, false, 0);
+        if (!south_down || a1.gamepad_index[0] != 0) {
+            SDL_DetachVirtualJoystick(jid);
+            pads.refresh();
+            return false;
+        }
+
+        // Disconnect and reconnect -> new SDL_JoystickID must reclaim port 0.
+        SDL_DetachVirtualJoystick(jid);
+        pads.refresh();
+        if (find_by_id(jid) != nullptr)
+            return false;
+        const std::array<uint32_t, 0> empty_ids{};
+        const auto a_empty = seats.assign(empty_ids, false, 0);
+        if (a_empty.gamepad_count != 0)
+            return false;
+
+        SDL_JoystickID jid2 = SDL_AttachVirtualJoystick(&desc);
+        if (!jid2 || jid2 == jid)
+            return false;
+        pads.refresh();
+        const Device *dev2 = find_by_id(jid2);
+        const std::array<uint32_t, 1> second_ids{jid2};
+        const auto a2 = seats.assign(second_ids, false, 0);
+        const bool reclaimed = dev2 != nullptr && a2.gamepad_index[0] == 0 && a2.gamepad_count == 1;
+        SDL_DetachVirtualJoystick(jid2);
+        pads.refresh();
+        return reclaimed;
+    }();
+    std::printf("SDL unmapped joystick fallback and hotplug reconnect: %s\n",
+                unmapped_hotplug_ok ? "PASS" : "FAIL");
     pads.close(true);
     std::printf("SDL Xbox / Switch A B X Y / Generic USB to cellPad: %s\n", ok ? "PASS" : "FAIL");
     std::printf("SDL Switch Pro / Generic USB and GameCube profiles and four distinct face bits: %s\n",
                 switch_and_usb_ok ? "PASS" : "FAIL");
-    return ok && switch_and_usb_ok && pairs_ok;
+    return ok && switch_and_usb_ok && pairs_ok && unmapped_hotplug_ok;
+}
+
+static bool test_imu_quarantine_and_recovery() {
+    using namespace player;
+    bool ok = true;
+
+    // 1. Repeated identical bad sample polled every 4 ms must count as 1 sample,
+    //    never tripping quarantine or disabling sensors.
+    {
+        Device d{};
+        d.name = "Test PS4 Repeated";
+        d.gyro = true;
+        d.accel = true;
+        d.sensors_enabled = true;
+        bool rearm = false;
+        for (int i = 0; i < 12; ++i) {
+            std::array<float, 3> a{30.0f, 0.0f, 0.0f}, g{0.0f, 0.0f, 0.0f};
+            const bool res = evaluate_device_motion_sample(d, true, true, a, g, 1000u + static_cast<uint64_t>(i * 4), rearm);
+            ok = ok && !res && !rearm;
+        }
+        ok = ok && d.sensor_bad_samples == 1 && !d.sensor_corrupt && d.gyro && d.accel && d.sensors_enabled;
+    }
+
+    // 2. Vigorous initial pickup (6+ distinct bad samples) temporarily quarantines
+    //    without permanently killing gyro/accel, and recovers once 8 distinct 1G samples arrive.
+    {
+        Device d{};
+        d.name = "Test PS4 Pickup";
+        d.gyro = true;
+        d.accel = true;
+        d.sensors_enabled = true;
+        bool rearm = false;
+        for (int i = 0; i < 8; ++i) {
+            std::array<float, 3> a{28.0f + static_cast<float>(i), 0.0f, 0.0f}, g{15.0f, 0.0f, 0.0f};
+            const bool res = evaluate_device_motion_sample(d, true, true, a, g, 2000u + static_cast<uint64_t>(i * 8), rearm);
+            ok = ok && !res;
+        }
+        ok = ok && d.sensor_corrupt && d.gyro && d.accel && d.sensors_enabled && !d.sensor_verified_healthy;
+
+        bool recovered = false;
+        for (int i = 0; i < 8; ++i) {
+            std::array<float, 3> a{0.05f * static_cast<float>(i), 9.80f, 0.0f}, g{0.0f, 0.01f * static_cast<float>(i), 0.0f};
+            const bool res = evaluate_device_motion_sample(d, true, true, a, g, 2200u + static_cast<uint64_t>(i * 8), rearm);
+            if (i < 7)
+                ok = ok && !res && d.sensor_corrupt;
+            else
+                recovered = res && !d.sensor_corrupt && d.sensor_verified_healthy;
+        }
+        ok = ok && recovered;
+
+        // Once verified healthy, vigorous real shakes must never be dropped.
+        std::array<float, 3> shake_a{35.0f, 9.8f, -12.0f}, shake_g{16.0f, -4.0f, 2.0f};
+        ok = ok && evaluate_device_motion_sample(d, true, true, shake_a, shake_g, 2400u, rearm) && !d.sensor_corrupt;
+    }
+
+    // 3. (0,0,0) zero-sample stall for >1s warns once and caps re-arm attempts at 3,
+    //    then resets cleanly once a real sample arrives.
+    {
+        Device d{};
+        d.name = "Test PS4 Zero";
+        d.gyro = true;
+        d.accel = true;
+        d.sensors_enabled = true;
+        int rearm_count = 0;
+        for (uint64_t t = 1000; t <= 6500; t += 250) {
+            std::array<float, 3> a{0.0f, 0.0f, 0.0f}, g{0.0f, 0.0f, 0.0f};
+            bool rearm = false;
+            const bool res = evaluate_device_motion_sample(d, true, true, a, g, t, rearm);
+            ok = ok && !res;
+            if (rearm)
+                ++rearm_count;
+            if (t < 2000)
+                ok = ok && !d.sensor_zero_warned && !rearm;
+            else
+                ok = ok && d.sensor_zero_warned;
+        }
+        ok = ok && rearm_count == 3 && d.sensor_zero_rearm_attempts == 3;
+
+        // Real sample clears zero-stall state.
+        std::array<float, 3> a{0.1f, 9.81f, 0.0f}, g{0.0f, 0.0f, 0.0f};
+        bool rearm = false;
+        ok = ok && evaluate_device_motion_sample(d, true, true, a, g, 7000u, rearm) &&
+             !rearm && !d.sensor_zero_warned && d.sensor_zero_rearm_attempts == 0 && d.sensor_zero_since_ms == 0;
+    }
+
+    std::printf("IMU repeated-sample guard, pickup recovery, and (0,0,0) rearm cap: %s\n",
+                ok ? "PASS" : "FAIL");
+    return ok;
 }
 
 // Opt-in hardware check. No title, keyboard injection or nonzero motor commands.
@@ -646,5 +802,5 @@ int main(int argc, char **argv) {
     ok = ok && set_act(0, 1, 1) == (s32)CELL_PAD_ERROR_NOT_OPENED;
     std::printf("cellPad multi-port provider / GetInfo / GetData / Sixaxis / Actuator: %s\n",
                 ok ? "PASS" : "FAIL");
-    return test_sdl_profiles() && ok ? 0 : 3;
+    return test_sdl_profiles() && test_imu_quarantine_and_recovery() && ok ? 0 : 3;
 }

@@ -27,6 +27,7 @@
 #include "cutscene_pacing.h"
 #include "arena_effects.h"
 #include "port_region.h"
+#include "native_char/mc_bridge.h"
 #include "bakugan_ui_assets.h"
 #include "extra_players.h"
 #include "rsx_d3d12_backend.h"
@@ -35,6 +36,7 @@
 #include "online_overlay.h"
 #endif
 #include "cellPad.h"
+#include "ps3emu/host_input.h"
 #include "cellSysutil.h"
 #include "input_bridge.h"
 #include "input_context.h"
@@ -42,6 +44,8 @@
 #include "store_patch.h"
 #include "challenge_mode.h"
 #include "pt_br_captions.h"
+#include "autosave_flow.h"
+#include "spani_guard.h"
 
 /* BLUS30356 moved every function after the recompiled 0x2B412C function down
  * by 0x70 bytes, so the US lift names them func_<US VA>. Alias the EU names
@@ -79,9 +83,31 @@ extern "C" uint64_t ppu_guest_call(uint32_t, uint64_t, uint64_t, uint64_t, uint6
 extern "C" uint64_t ppu_guest_call_ct(uint32_t, uint32_t, uint64_t, uint64_t, uint64_t, uint64_t,
                                      uint64_t, uint64_t, uint64_t, uint64_t);
 
+extern "C" bool bakugan_savedata_overlay_active();
+
+static bool read_live_save_bp_and_deck(uint32_t& out_bp, uint64_t& out_deck_hash,
+                                       const uint8_t** out_body_3660 = nullptr);
+
 static int pause_trace_on();
 static std::atomic<uint32_t> s_cached_pad_state[CELL_PAD_MAX_PORT_NUM]{};
 static std::atomic<bool> s_cached_pad_valid[CELL_PAD_MAX_PORT_NUM]{};
+
+static std::atomic<uint64_t> s_frontend_menu_flip{0};
+
+static bool frontend_menu_active()
+{
+    const uint64_t tick = s_frontend_menu_flip.load(std::memory_order_relaxed);
+    if (!tick)
+        return false;
+    return (cellGcm_flip_request_count() - static_cast<uint32_t>(tick - 1u)) <= 15u;
+}
+
+static void note_frontend_menu_active(bool unbind_slot)
+{
+    s_frontend_menu_flip.store(uint64_t{cellGcm_flip_request_count()} + 1u,
+                               std::memory_order_relaxed);
+    bakugan::flow::discard_pending_for_transition(unbind_slot);
+}
 
 static void trace_pad_report(ppu_context* ctx)
 {
@@ -102,6 +128,41 @@ static void trace_pad_report(ppu_context* ctx)
                                 ((static_cast<uint32_t>(ly) & 0xFFu) << 24);
         s_cached_pad_state[port].store(packed, std::memory_order_relaxed);
         s_cached_pad_valid[port].store(true, std::memory_order_relaxed);
+    }
+    if (port == 0) {
+        static const bool gyro_audit = std::getenv("BAKUGAN_GYRO_AUDIT") != nullptr;
+        if (gyro_audit) {
+            static ULONGLONG last_pad_audit_ms = 0;
+            const ULONGLONG now_ms = GetTickCount64();
+            if (len > 0 && (last_pad_audit_ms == 0 || now_ms - last_pad_audit_ms >= 200)) {
+                last_pad_audit_ms = now_ms;
+                const u16 sx = vm_read16(data + offsetof(CellPadData, button) + CELL_PAD_BTN_OFFSET_SENSOR_X * sizeof(u16));
+                const u16 sy = vm_read16(data + offsetof(CellPadData, button) + CELL_PAD_BTN_OFFSET_SENSOR_Y * sizeof(u16));
+                const u16 sz = vm_read16(data + offsetof(CellPadData, button) + CELL_PAD_BTN_OFFSET_SENSOR_Z * sizeof(u16));
+                const u16 sg = vm_read16(data + offsetof(CellPadData, button) + CELL_PAD_BTN_OFFSET_SENSOR_G * sizeof(u16));
+                fprintf(stderr,
+                        "[GYRO_AUDIT][CELLPAD] t=%llu flip=%u port=0 data_ea=0x%08X len=%u sensor_on=%d "
+                        "s=(%u,%u,%u,%u)\n",
+                        static_cast<unsigned long long>(now_ms), cellGcm_flip_request_count(),
+                        data, len, ps3_pad_sensor_active(0), sx, sy, sz, sg);
+            }
+        }
+        static std::atomic<uint32_t> s_last_flow_poll_flip{0};
+        const uint32_t flip = cellGcm_flip_request_count();
+        uint32_t prev = s_last_flow_poll_flip.load(std::memory_order_relaxed);
+        if (flip - prev >= 15u &&
+            s_last_flow_poll_flip.compare_exchange_strong(prev, flip, std::memory_order_relaxed)) {
+            if (!frontend_menu_active()) {
+                uint32_t bp = 0;
+                uint64_t deck = 0;
+                const uint8_t* body = nullptr;
+                const bool have_live = read_live_save_bp_and_deck(bp, deck, &body);
+                bakugan::flow::on_live_poll(flip,
+                                            rsx_d3d12_backend_video_active() != 0,
+                                            bakugan_savedata_overlay_active(),
+                                            bp, deck, have_live ? body : nullptr);
+            }
+        }
     }
     if (!pause_trace_on())
         return;
@@ -173,6 +234,38 @@ static void pad_update_start_pressed(ppu_context* ctx)
     if (latch[slot] && !pause_menu_open) {
         vm_write32(pad + 0x14, pressed | 0x800);
         latch[slot]--;
+    }
+
+    static const bool gyro_audit = std::getenv("BAKUGAN_GYRO_AUDIT") != nullptr;
+    if (gyro_audit && slot == 0) {
+        static ULONGLONG last_guest_pad_ms = 0;
+        const ULONGLONG now_ms = GetTickCount64();
+        if (last_guest_pad_ms == 0 || now_ms - last_guest_pad_ms >= 200) {
+            last_guest_pad_ms = now_ms;
+            auto rd_f = [](uint32_t ea) {
+                uint32_t bits = vm_read32(ea);
+                float f = 0.0f;
+                std::memcpy(&f, &bits, 4);
+                return f;
+            };
+            const uint32_t pad_mgr_ptr = vm_read32(static_cast<uint32_t>(ctx->gpr[2]) + 0x2BD8u);
+            const uint32_t pad_mgr = (pad_mgr_ptr >= 0x10000u && pad_mgr_ptr < 0xF0000000u)
+                                         ? vm_read32(pad_mgr_ptr) : 0u;
+            const uint32_t mgr_status = (pad_mgr >= 0x10000u && pad_mgr < 0xF0000000u)
+                                            ? vm_read32(pad_mgr + 0x44u) : 0xFFFFFFFFu;
+            const uint32_t cached_len = vm_read32(pad + 0x1ACu);
+            const uint16_t cs0 = vm_read16(pad + 0x1B0u + 20u * 2u);
+            const uint16_t cs1 = vm_read16(pad + 0x1B0u + 21u * 2u);
+            const uint16_t cs2 = vm_read16(pad + 0x1B0u + 22u * 2u);
+            const uint16_t cs3 = vm_read16(pad + 0x1B0u + 23u * 2u);
+            fprintf(stderr,
+                    "[GYRO_AUDIT][CPAD] t=%llu flip=%u pad=0x%08X conn=%u mgr=0x%08X st=%u "
+                    "clen=%u cs=(%u,%u,%u,%u) f=(%+.3f,%+.3f,%+.3f,%+.3f)\n",
+                    static_cast<unsigned long long>(now_ms), flip, pad,
+                    static_cast<unsigned>(vm_read8(pad + 0x8u)), pad_mgr, mgr_status,
+                    cached_len, cs0, cs1, cs2, cs3,
+                    rd_f(pad + 0x18Cu), rd_f(pad + 0x190u), rd_f(pad + 0x194u), rd_f(pad + 0x198u));
+        }
     }
 
     if (!pause_trace_on())
@@ -740,28 +833,69 @@ static void hook_challenge_upgrade_0002DC9C(ppu_context* ctx)
     func_0002DC9C(ctx);
 }
 
+static bool read_live_save_bp_and_deck(uint32_t& out_bp, uint64_t& out_deck_hash,
+                                       const uint8_t** out_body_3660)
+{
+    out_bp = 0;
+    out_deck_hash = 0;
+    if (out_body_3660)
+        *out_body_3660 = nullptr;
+    const uint32_t save_ptr_va = vm_read32(kModuleToc + 0x1004u);
+    if (!valid_guest_ptr(save_ptr_va))
+        return false;
+    const uint32_t save = vm_read32(save_ptr_va);
+    if (!valid_guest_ptr(save) || !valid_guest_ptr(save + 0x2E48u))
+        return false;
+    const uint32_t story_va = save + bakugan::flow::kSavePtrStoryOffset;
+    if (!valid_guest_ptr(story_va) ||
+        !valid_guest_ptr(story_va + static_cast<uint32_t>(bakugan::flow::kPlayerBinStoryBlockSize) - 1u))
+        return false;
+    const uint8_t* story_ptr = vm_base + story_va;
+    if (!bakugan::story_block_has_progress(story_ptr))
+        return false;
+    out_bp = vm_read32(save + 0x2E44u);
+    out_deck_hash = bakugan::flow::compute_deck_hash(vm_base + save + 0x2C9Cu, 6u * 0x4Cu);
+    if (out_body_3660)
+        *out_body_3660 = story_ptr;
+    return true;
+}
+
 static void hook_challenge_store_tx_00251D84(ppu_context* ctx)
 {
     const uint32_t mode_task = static_cast<uint32_t>(ctx->gpr[3]);
+    uint32_t bp_before = 0;
+    uint64_t deck_before = 0;
+    const bool have_save = read_live_save_bp_and_deck(bp_before, deck_before);
+    const uint32_t tx_type = valid_guest_ptr(mode_task) ? vm_read32(mode_task + 0x20u) : 0xFFFFFFFFu;
+    const uint32_t buy_idx = valid_guest_ptr(mode_task) ? vm_read8(mode_task + 0x37Bu) : 0u;
+
     if (const auto *plug = bakugan::challenge_loaded_plugin(); plug && plug->on_store_tx) {
         if (plug->on_store_tx(ctx, mode_task) != 0)
             return;
         func_00251D84(ctx);
+        uint32_t bp_after = 0;
+        uint64_t deck_after = 0;
+        if (have_save && read_live_save_bp_and_deck(bp_after, deck_after))
+            bakugan::flow::on_shop_tx("00251D84", tx_type, buy_idx,
+                                      cellGcm_flip_request_count(), bp_before, bp_after, deck_after);
         return;
     }
     const bakugan::ChallengeMode cm = bakugan::challenge_active_mode();
     if (!bakugan::is_nuzlocke_rules(cm) || !valid_guest_ptr(mode_task)) {
         func_00251D84(ctx);
+        uint32_t bp_after = 0;
+        uint64_t deck_after = 0;
+        if (have_save && read_live_save_bp_and_deck(bp_after, deck_after))
+            bakugan::flow::on_shop_tx("00251D84", tx_type, buy_idx,
+                                      cellGcm_flip_request_count(), bp_before, bp_after, deck_after);
         return;
     }
 
     const uint32_t save_ptr_va = vm_read32(kModuleToc + 0x1004u);
     const uint32_t save = valid_guest_ptr(save_ptr_va) ? vm_read32(save_ptr_va) : 0u;
-    const uint32_t tx_type = vm_read32(mode_task + 0x20u);
 
     // Block re-buying lost Bakugan in Nuzlocke (case 0 = buy Bakugan).
     if (tx_type == 0u && valid_guest_ptr(save)) {
-        const uint32_t buy_idx = vm_read8(mode_task + 0x37Bu);
         const uint32_t entry_va = bakugan::kStoreTableBaseVa + (buy_idx < 39u ? buy_idx : 0u) * 20u;
         const uint32_t sp = vm_read32(entry_va);
         // Check against lost list for the active attribute.
@@ -789,6 +923,88 @@ static void hook_challenge_store_tx_00251D84(ppu_context* ctx)
             vm_write8(count_va, static_cast<uint8_t>(cur + 1u));
         fprintf(stderr, "[challenge] randomlock bonus/random card_id=%u\n", rand_card);
     }
+
+    uint32_t bp_after = 0;
+    uint64_t deck_after = 0;
+    if (have_save && read_live_save_bp_and_deck(bp_after, deck_after))
+        bakugan::flow::on_shop_tx("00251D84", tx_type, buy_idx,
+                                  cellGcm_flip_request_count(), bp_before, bp_after, deck_after);
+}
+
+static void hook_flow_store_task_0025ABD4(ppu_context* ctx)
+{
+    const uint32_t task = static_cast<uint32_t>(ctx->gpr[3]);
+    uint32_t bp_before = 0;
+    uint64_t deck_before = 0;
+    const bool have_save = read_live_save_bp_and_deck(bp_before, deck_before);
+    func_0025ABD4(ctx);
+    uint32_t bp_after = 0;
+    uint64_t deck_after = 0;
+    if (have_save && read_live_save_bp_and_deck(bp_after, deck_after) && bp_after != bp_before) {
+        const uint32_t tx_type = valid_guest_ptr(task) ? vm_read32(task + 0x20u) : 0xFFFFFFFFu;
+        const uint32_t item_id = valid_guest_ptr(task) ? vm_read16(task + 0x37Eu) : 0u;
+        bakugan::flow::on_shop_tx("0025ABD4", tx_type, item_id,
+                                  cellGcm_flip_request_count(), bp_before, bp_after, deck_after);
+    }
+}
+
+/* CSpaniFile::Load (0x002A0C0C) computes alloc_size = total_size - (w1 - w0)
+ * without bounds checks and throws std::bad_alloc on underflow or OOM.
+ * Invoked exclusively via indirect call from 0x0004AE64. */
+static void hook_spani_load_002A0C0C(ppu_context* ctx)
+{
+    const uint32_t self_va = static_cast<uint32_t>(ctx->gpr[3]);
+    const uint32_t data_va = static_cast<uint32_t>(ctx->gpr[4]);
+    const uint32_t total_size = static_cast<uint32_t>(ctx->gpr[5]);
+    const uint32_t vtable = valid_guest_ptr(self_va) ? vm_read32(self_va) : 0u;
+    const uint16_t d00_id = valid_guest_ptr(self_va + 0x20u) ? vm_read16(self_va + 0x20u) : 0u;
+
+    uint32_t mspace_va = 0u;
+    uint32_t footprint = 0u;
+    uint32_t max_footprint = 0u;
+    uint32_t topsize = 0u;
+    uint32_t dvsize = 0u;
+    const uint32_t mspace_slot_va = kModuleToc + 0x4E80u;
+    if (valid_guest_ptr(mspace_slot_va)) {
+        mspace_va = vm_read32(mspace_slot_va);
+        if (valid_guest_ptr(mspace_va) && valid_guest_ptr(mspace_va + 0x1B0u)) {
+            dvsize = vm_read32(mspace_va + 0x08u);
+            topsize = vm_read32(mspace_va + 0x0Cu);
+            footprint = vm_read32(mspace_va + 0x1ACu);
+            max_footprint = vm_read32(mspace_va + 0x1B0u);
+        }
+    }
+
+    if (!valid_guest_ptr(data_va) || total_size < 8u || !valid_guest_ptr(data_va + 4u)) {
+        fprintf(stderr,
+                "[spani] INVALID ptr/size this=0x%08X vt=0x%08X d00=%u data=0x%08X size=0x%X "
+                "mspace=0x%08X fp=0x%X max_fp=0x%X top=0x%X dv=0x%X\n",
+                self_va, vtable, static_cast<unsigned>(d00_id), data_va, total_size,
+                mspace_va, footprint, max_footprint, topsize, dvsize);
+        return;
+    }
+
+    const uint32_t w0 = vm_read32(data_va + 0x0u);
+    const uint32_t w1 = vm_read32(data_va + 0x4u);
+    const auto check = bakugan::validate_spani_header(total_size, w0, w1);
+    if (!check.valid) {
+        fprintf(stderr,
+                "[spani] INVALID header(%s) this=0x%08X vt=0x%08X d00=%u data=0x%08X size=0x%X "
+                "w0=0x%08X w1=0x%08X raw_alloc=0x%X mspace=0x%08X fp=0x%X max_fp=0x%X top=0x%X dv=0x%X\n",
+                check.reason, self_va, vtable, static_cast<unsigned>(d00_id), data_va, total_size,
+                w0, w1, check.alloc_size, mspace_va, footprint, max_footprint, topsize, dvsize);
+        return;
+    }
+
+    if (check.alloc_size >= 0x400000u || footprint >= 192u * 1024u * 1024u) {
+        fprintf(stderr,
+                "[spani] HIGH-WATER this=0x%08X vt=0x%08X d00=%u size=0x%X w0=0x%X w1=0x%X "
+                "alloc=0x%X fp=0x%X max_fp=0x%X top=0x%X dv=0x%X\n",
+                self_va, vtable, static_cast<unsigned>(d00_id), total_size, w0, w1,
+                check.alloc_size, footprint, max_footprint, topsize, dvsize);
+    }
+
+    func_002A0C0C(ctx);
 }
 
 /* Battle attribute bitmask getter (func_0009575C): Angelo returns Aquos|Haos (0x0A),
@@ -801,7 +1017,6 @@ void func_0009575C_orig(ppu_context* ctx);
 void func_000AFC88_orig(ppu_context* ctx);
 void func_002BBAE8_orig(ppu_context* ctx);
 void func_002BCF28_orig(ppu_context* ctx);
-static thread_local uint8_t s_naga_dual_hud_badge_attr = 0xFFu;
 
 static uint8_t naga_gained_attr_for_battle_slot(uint32_t slot)
 {
@@ -831,38 +1046,110 @@ static uint32_t battle_slot_for_hud_side(uint32_t hud_side)
 {
     const uint32_t app_ptr_va = vm_read32(kModuleToc - 0x59F0u);
     if (!valid_guest_ptr(app_ptr_va))
-        return hud_side;
+        return 2u;
     const uint32_t app_raw = vm_read32(app_ptr_va);
     if (!valid_guest_ptr(app_raw))
-        return hud_side;
+        return 2u;
     const uint32_t b0 = vm_read32(app_raw + 0x2184u);
     const uint32_t b1 = vm_read32(app_raw + 0x2194u);
     if (!valid_guest_ptr(b0) || !valid_guest_ptr(b1))
-        return hud_side;
+        return 2u;
     const uint8_t owner0 = vm_read8(b0 + 0x19u);
     const uint8_t owner1 = vm_read8(b1 + 0x19u);
+    if (owner0 == owner1)
+        return 2u;
     if (hud_side == 0u)
         return (owner0 < owner1) ? 0u : 1u;
     return (owner0 < owner1) ? 1u : 0u;
 }
 
-static uint8_t naga_gained_attr_any_active()
+#if !BAKUGAN_REGION_IS_NTSCU
+// 000324AC copies stats into each landing portrait, but drops the hand ID.
+// Keep the binding across frames, including when the roulette finishes later.
+struct NagaPortrait {
+    uint32_t panel;
+    uint16_t id;
+};
+static std::array<NagaPortrait, 4> s_naga_portraits{};
+
+void func_0003242C_orig(ppu_context* ctx);
+void func_0003242C(ppu_context* ctx)
 {
-    if (s_preyas_roulette.baku_id < s_naga_gained_attr.size()) {
-        const uint8_t g = s_naga_gained_attr[s_preyas_roulette.baku_id];
-        if (g < 6u && g != 4u)
-            return g;
+    const uint32_t panel = static_cast<uint32_t>(ctx->gpr[3]);
+    const uint16_t id = static_cast<uint16_t>(ctx->gpr[4]);
+    switch (static_cast<uint32_t>(ctx->lr)) {
+    case 0xB785C: s_naga_portraits[0] = {panel, id}; break;
+    case 0xB76A0:
+    case 0xB7878: s_naga_portraits[1] = {panel, id}; break;
+    case 0xB74D8: s_naga_portraits[2] = {panel, id}; break;
+    case 0xB74F4: s_naga_portraits[3] = {panel, id}; break;
     }
-    for (uint32_t s = 0; s < 2u; ++s) {
-        const uint8_t g = naga_gained_attr_for_battle_slot(s);
-        if (g < 6u && g != 4u)
-            return g;
+    func_0003242C_orig(ctx);
+}
+#endif
+
+// The STAND panel and the two G-Power bars use different work records.
+// Resolve the owner at draw time: a panel can outlive the roulette that created it.
+static uint8_t naga_hud_badge(uint32_t self, uint32_t draw_list, uint32_t lr)
+{
+#if !BAKUGAN_REGION_IS_NTSCU
+    // 0015A990 passes a battle slot directly to the attribute selector.
+    // The alternate animation (+108) has a fixed frame, not an attribute.
+    if (lr == 0x0015A968u && vm_read32(self + 0x108u) == 0u)
+        return naga_gained_attr_for_battle_slot(vm_read32(self + 0x104u));
+
+    if (lr == 0x003FB698u && vm_read16(self + 0xAu) == 27u && vm_read16(self + 0xD8u) == 7u) {
+        const uint32_t panel = vm_read32(self + 0x11Cu);
+        if (valid_guest_ptr(panel) && vm_read32(panel + 0x24u) == 66u) {
+            for (const auto& portrait : s_naga_portraits) {
+                if (portrait.panel == panel && portrait.id < s_naga_gained_attr.size())
+                    return s_naga_gained_attr[portrait.id];
+            }
+        }
+        return 0xFFu;
     }
-    for (uint8_t g : s_naga_gained_attr) {
-        if (g < 6u && g != 4u)
-            return g;
+#endif
+    const bool stand = lr == 0x000AA6CCu;
+    const bool bar = lr == 0x000A36A4u || lr == 0x000A4140u;
+    if ((!stand && !bar) || !valid_guest_ptr(draw_list))
+        return 0xFFu;
+    const uint32_t groups = vm_read32(draw_list + 0xCu);
+    if (!valid_guest_ptr(groups))
+        return 0xFFu;
+    const uint32_t begin = vm_read32(groups + 4u);
+    const uint32_t index = vm_read16(self + 0xAu);
+    if (!valid_guest_ptr(begin))
+        return 0xFFu;
+    const uint32_t work = vm_read32(begin + 4u * index);
+    if (!valid_guest_ptr(work))
+        return 0xFFu;
+    if (stand) {
+        // 000AA864 stores actual hand IDs, independent of player ordering.
+        const uint32_t side = vm_read32(self + 0xDCu);
+        const uint32_t app_ptr = vm_read32(kModuleToc - 0x59F0u);
+        const uint32_t app = valid_guest_ptr(app_ptr) ? vm_read32(app_ptr) : 0u;
+        if (side >= 2u || !valid_guest_ptr(app))
+            return 0xFFu;
+        const uint32_t table = vm_read32(app + 0x1B74u);
+        const uint32_t id = vm_read8(work + 9u + side);
+        if (!valid_guest_ptr(table) || id >= s_naga_gained_attr.size())
+            return 0xFFu;
+        const uint32_t species = vm_read32(table + 20u * id);
+        return species == 66u ? s_naga_gained_attr[id] : 0xFFu;
     }
-    return 0xFFu;
+
+    // 000AFDCC binds group 10 to HUD + 0x780 + side * 0x24. The
+    // guest sorts the two owners for display, not by their battle slot.
+    const uint32_t hud_ptr = vm_read32(kModuleToc - 0x28B0u);
+    const uint32_t hud = valid_guest_ptr(hud_ptr) ? vm_read32(hud_ptr) : 0u;
+    if (!valid_guest_ptr(hud))
+        return 0xFFu;
+    if (work != hud + 0x780u && work != hud + 0x7A4u) {
+        return 0xFFu;
+    }
+    const uint32_t side = work == hud + 0x780u ? 0u : 1u;
+    const uint32_t slot = battle_slot_for_hud_side(side);
+    return naga_gained_attr_for_battle_slot(slot);
 }
 
 void func_0009575C(ppu_context* ctx)
@@ -888,7 +1175,7 @@ void func_002BBAE8(ppu_context* ctx)
     const uint32_t mat_ptr = static_cast<uint32_t>(ctx->gpr[8]);
     const double saved_f1 = ctx->fpr[1];
     uint8_t gained = 0xFFu;
-    if (lr == 0x000BBDF0u && spr_id == 0xDu && static_cast<float>(saved_f1) == 4.0f &&
+    if (lr == 0x000BBDF0u && spr_id == 0xDu && saved_f1 >= 0.0 && saved_f1 <= 5.0 &&
         valid_guest_ptr(mat_ptr)) {
         const uint32_t app_base = static_cast<uint32_t>(ctx->gpr[15]);
         const uint32_t off = static_cast<uint32_t>(ctx->gpr[16]);
@@ -952,58 +1239,25 @@ void func_002BBAE8(ppu_context* ctx)
     ctx->fpr[1] = saved_f1;
 }
 
-/* Battle G-Power bar icon setup (func_000AFC88, called by Gate Card func_00150E58 and
- * Shooting Battle func_0015BC60): encode Naga's gained attribute as sentinel 10 + gained
- * so func_000A35E0/func_000A4090 pass it straight to func_002BCF28 for the dual badge. */
+// Keep the native attribute frame. Out-of-range markers can be normalized
+// by the sprite player and cannot track selections made after setup.
 void func_000AFC88(ppu_context* ctx)
 {
-    const uint32_t side = static_cast<uint32_t>(ctx->gpr[4]);
-    const uint32_t app_ptr_va = vm_read32(kModuleToc - 0x5644u);
-    const uint32_t app_raw = valid_guest_ptr(app_ptr_va) ? vm_read32(app_ptr_va) : 0u;
-    const uint32_t baku_table = valid_guest_ptr(app_raw) ? vm_read32(app_raw + 0x1B74u) : 0u;
-    const uint32_t obj0 = valid_guest_ptr(app_raw) ? vm_read32(app_raw + 0x2184u) : 0u;
-    const uint32_t obj1 = valid_guest_ptr(app_raw) ? vm_read32(app_raw + 0x2194u) : 0u;
-    if (side < 2u && valid_guest_ptr(baku_table) && valid_guest_ptr(obj0) && valid_guest_ptr(obj1)) {
-        const uint8_t p0 = vm_read8(obj0 + 0x19u);
-        const uint8_t p1 = vm_read8(obj1 + 0x19u);
-        const uint32_t slot = (side == 0u) ? ((p0 < p1) ? 0u : 1u) : ((p0 > p1) ? 0u : 1u);
-        const uint32_t baku_obj = (slot == 0u) ? obj0 : obj1;
-        const uint32_t baku_id = vm_read8(baku_obj + 0x18u);
-        if (baku_id < s_naga_gained_attr.size() && vm_read32(baku_table + baku_id * 20u) == 66u) {
-            const uint8_t gained = s_naga_gained_attr[baku_id];
-            if (gained < 6u && gained != 4u)
-                ctx->gpr[5] = static_cast<uint64_t>(10u + gained);
-        }
-    }
     func_000AFC88_orig(ctx);
 }
 
 void func_002BCF28(ppu_context* ctx)
 {
-    uint8_t gained = s_naga_dual_hud_badge_attr;
     const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
-    const uint32_t lr = static_cast<uint32_t>(ctx->lr);
-    const float frame = valid_guest_ptr(self) ? std::bit_cast<float>(vm_read32(self + 0x18u)) : -1.0f;
-    // Sentinel 10..15 set by func_000AFC88 for Gate Card & Shooting Battle G-Power bars
-    // (drawn only by func_000A35E0 LR=0x000A36A4 and func_000A4090 LR=0x000A4140).
-    const bool is_sentinel = (lr == 0x000A36A4u || lr == 0x000A4140u) && frame >= 10.0f && frame <= 15.0f;
-    if (gained >= 6u && is_sentinel)
-        gained = static_cast<uint8_t>(frame - 10.0f);
-    // STAND card attribute icon (func_004F0DE4 LR=0x004F0F24): species is int16 at sp+0x72.
-    if (gained >= 6u && lr == 0x004F0F24u) {
-        const uint32_t sp = static_cast<uint32_t>(ctx->gpr[1]);
-        if (valid_guest_ptr(sp) && static_cast<int16_t>(vm_read16(sp + 0x72u)) == 66)
-            gained = naga_gained_attr_any_active();
-    }
-    if (gained >= 6u || gained == 4u || !valid_guest_ptr(self)) {
+    const uint32_t draw_list = static_cast<uint32_t>(ctx->gpr[4]);
+    const uint8_t gained = valid_guest_ptr(self)
+                               ? naga_hud_badge(self, draw_list, static_cast<uint32_t>(ctx->lr)) : 0xFFu;
+    if (gained >= 6u || gained == 4u) {
         func_002BCF28_orig(ctx);
         return;
     }
-    if (!is_sentinel && (frame < 0.0f || frame > 5.0f)) {
-        func_002BCF28_orig(ctx);
-        return;
-    }
-
+    const uint32_t frame = vm_read32(self + 0x18u);
+    const uint32_t playback = vm_read32(self + 0x14u);
     const uint64_t saved_r3 = ctx->gpr[3];
     const uint64_t saved_r4 = ctx->gpr[4];
     const uint64_t saved_r5 = ctx->gpr[5];
@@ -1033,46 +1287,14 @@ void func_002BCF28(ppu_context* ctx)
         func_002BCF28_orig(ctx);
     };
 
-    const uint8_t prev_hud_badge = s_naga_dual_hud_badge_attr;
-    s_naga_dual_hud_badge_attr = 0xFFu;
-    draw_mini(gained, 9.0f, -8.0f);
+    const bool landing_portrait = ctx->lr == 0x003FB698u;
+    draw_mini(gained, landing_portrait ? -27.0f : 9.0f, -8.0f);
     draw_mini(4u, -8.0f, 8.0f);
-    s_naga_dual_hud_badge_attr = prev_hud_badge;
 
     for (uint32_t i = 0; i < 16u; ++i)
         vm_write32(self + 0x30u + i * 4u, std::bit_cast<uint32_t>(base_mat[i]));
-    vm_write32(self + 0x18u, std::bit_cast<uint32_t>(frame));
-}
-
-/* Battle & STAND HUD 2D icon draw (func_000AA440): read baku_id directly from
- * work+0x9+side (set by func_000AA6E0 for both STAND card and Battle G-Power bar),
- * verify species == 66, and arm the dual-attribute badge for func_002BCF28. */
-static void hook_battle_hud_icon_000AA440(ppu_context* ctx)
-{
-    const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
-    const uint32_t draw_list = static_cast<uint32_t>(ctx->gpr[4]);
-    uint8_t gained = 0xFFu;
-    if (valid_guest_ptr(self) && valid_guest_ptr(draw_list) &&
-        static_cast<uint32_t>(ctx->gpr[2]) == kModuleToc) {
-        const uint32_t side = vm_read32(self + 0xDCu);
-        const uint32_t groups_vec = vm_read32(draw_list + 0xCu);
-        const uint32_t groups_begin = valid_guest_ptr(groups_vec) ? vm_read32(groups_vec + 0x4u) : 0u;
-        const uint32_t work = valid_guest_ptr(groups_begin)
-                                  ? vm_read32(groups_begin + static_cast<uint32_t>(vm_read16(self + 0xAu)) * 4u)
-                                  : 0u;
-        const uint32_t app_ptr_va = vm_read32(kModuleToc - 0x5644u);
-        const uint32_t app_raw = valid_guest_ptr(app_ptr_va) ? vm_read32(app_ptr_va) : 0u;
-        const uint32_t baku_table = valid_guest_ptr(app_raw) ? vm_read32(app_raw + 0x1B74u) : 0u;
-        if (side < 2u && valid_guest_ptr(work) && valid_guest_ptr(baku_table)) {
-            const uint32_t baku_id = vm_read8(work + 0x9u + side);
-            if (baku_id < s_naga_gained_attr.size() && vm_read32(baku_table + baku_id * 20u) == 66u)
-                gained = s_naga_gained_attr[baku_id];
-        }
-    }
-    const uint8_t prev = s_naga_dual_hud_badge_attr;
-    s_naga_dual_hud_badge_attr = (gained < 6u && gained != 4u) ? gained : 0xFFu;
-    func_000AA440(ctx);
-    s_naga_dual_hud_badge_attr = prev;
+    vm_write32(self + 0x14u, playback);
+    vm_write32(self + 0x18u, frame);
 }
 
 /* Battle attack sequence (func_0012164C): the native attack event-script tables
@@ -1171,6 +1393,15 @@ static void hook_battle_task_preyas_00118034(ppu_context* ctx)
         bakugan::challenge_observe_battle_tick(self, app_c, save_c);
     }
 
+    {
+        uint32_t live_bp = 0;
+        uint64_t live_deck = 0;
+        if (read_live_save_bp_and_deck(live_bp, live_deck)) {
+            bakugan::flow::on_battle_tick(self, vm_read32(self + 0x14u),
+                                          cellGcm_flip_request_count(), live_bp, live_deck);
+        }
+    }
+
     const uint32_t next_state = vm_read32(self + 0x14u);
     if (next_state == prev_state || (next_state != 0x28u && next_state != 0x33u))
         return;
@@ -1221,15 +1452,16 @@ void bakugan_install_portrait_patch(const char* vfs_root)
     /* 2D portrait & direct PAR texture loaders */
     ppu_register_function(bakugan::port_va(0x004FFDB0u), hook_portrait_par_4FFDB0);
     ppu_register_function(0x0007A864, hook_portrait_obj_complete_0007A864);
-    ppu_register_function(0x000AA440, hook_battle_hud_icon_000AA440);
     ppu_register_function(0x0012164C, hook_battle_attack_0012164C);
     ppu_register_function(0x00118034, hook_battle_task_preyas_00118034);
     ppu_register_function(0x000C4A58, hook_roulette_glow_000C4A58);
     ppu_register_function(0x000C4B28, hook_roulette_icon_000C4B28);
     ppu_register_function(0x000C4E50, hook_roulette_frame_000C4E50);
+    ppu_register_function(0x00251D84, hook_challenge_store_tx_00251D84);
+    ppu_register_function(0x0025ABD4, hook_flow_store_task_0025ABD4);
+    ppu_register_function(0x002A0C0C, hook_spani_load_002A0C0C);
     if (bakugan::challenge_active_mode() != bakugan::ChallengeMode::Normal) {
         ppu_register_function(0x0002DC9C, hook_challenge_upgrade_0002DC9C);
-        ppu_register_function(0x00251D84, hook_challenge_store_tx_00251D84);
         bakugan::challenge_install_hooks();
     }
     ppu_register_function(0x0007B9B4, hook_asset_loader_req<func_0007B9B4>);
@@ -1244,7 +1476,11 @@ void bakugan_install_portrait_patch(const char* vfs_root)
     ppu_register_function(0x00053C50, hook_asset_direct_r4<func_00053C50>);
     ppu_register_function(0x00054994, hook_asset_direct_r4<func_00054994>);
     ppu_register_function(0x00059DD4, hook_asset_direct_r4<func_00059DD4>);
-    ppu_register_function(0x0005A0F8, hook_asset_direct_r4<func_0005A0F8>);
+    ppu_register_function(0x0005A0F8, [](ppu_context* ctx) {
+        const uint32_t self_ea = static_cast<uint32_t>(ctx->gpr[3]);
+        hook_asset_direct_r4<func_0005A0F8>(ctx);
+        bakugan::native_char::notify_player_model_updated(self_ea);
+    });
     ppu_register_function(0x00211DBC, hook_asset_direct_r4<func_00211DBC>);
     ppu_register_function(0x00211FD0, hook_asset_direct_r4<func_00211FD0>);
     ppu_register_function(0x0004DDF8, hook_asset_loader_req<func_0004DDF8>);
@@ -1475,14 +1711,141 @@ static struct {
  * its message at self+0x84; self+0x80 is a different argument. CPointerDraw
  * reads a style index from its group's work record, so use the menu factory
  * to install the cursor's own work instead of sharing the popup's group. */
+static bool match_utf16be_at(uint32_t ea, const char16_t* needle, size_t nlen)
+{
+    for (size_t i = 0; i < nlen; ++i) {
+        if (vm_read16(ea + static_cast<uint32_t>(i * 2u)) != static_cast<uint16_t>(needle[i]))
+            return false;
+    }
+    return true;
+}
+
+static void patch_crash_recovery_popup_text_0E47()
+{
+    static bool s_patched = false;
+    if (s_patched || !bakugan::flow::previous_session_crashed())
+        return;
+#ifdef _WIN32
+    // Scan committed guest RAM (0x00100000..0x40000000) for either the loaded
+    // pastrtbl entry 0xE47 or the UTF-16BE startup autosave warning string
+    // itself, and replace it in-place so CPopupOK renders the crash-recovery
+    // confirmation in the title's own native font.
+    constexpr uint32_t kMsgId = 0xE47u;
+    constexpr uint32_t kScanStart = 0x00100000u;
+    constexpr uint32_t kScanEnd   = 0x40000000u;
+    static constexpr char16_t kNeedleEn[] = u"Warning: This game saves data";
+    static constexpr char16_t kNeedleEs1[] = u"guarda datos autom";
+    static constexpr char16_t kNeedleEs2[] = u"guarda autom";
+    constexpr size_t kNeedleEnLen = (sizeof(kNeedleEn) / sizeof(kNeedleEn[0])) - 1u;
+    constexpr size_t kNeedleEs1Len = (sizeof(kNeedleEs1) / sizeof(kNeedleEs1[0])) - 1u;
+    constexpr size_t kNeedleEs2Len = (sizeof(kNeedleEs2) / sizeof(kNeedleEs2[0])) - 1u;
+
+    const bakugan::flow::FlowLang active_lang = bakugan::flow::active_flow_lang();
+
+    auto apply_patch = [&](uint32_t str_va, uint16_t orig_len, bakugan::flow::FlowLang lang,
+                           uint32_t len_field_va) {
+        const char16_t* msg = bakugan::flow::crash_recovery_popup_text(lang);
+        size_t msg_len = 0;
+        while (msg[msg_len] != 0)
+            ++msg_len;
+        const uint16_t write_len = static_cast<uint16_t>(
+            (msg_len < orig_len) ? msg_len : orig_len);
+        for (uint16_t i = 0; i < write_len; ++i)
+            vm_write16(str_va + i * 2u, static_cast<uint16_t>(msg[i]));
+        for (uint16_t i = write_len; i <= orig_len; ++i)
+            vm_write16(str_va + i * 2u, 0u);
+        if (len_field_va)
+            vm_write16(len_field_va, write_len);
+        s_patched = true;
+        char det[160];
+        std::snprintf(det, sizeof(det), "lang=%s len=%u/%u str=0x%08X len_va=0x%08X",
+                      bakugan::flow::flow_lang_code(lang),
+                      static_cast<unsigned>(write_len),
+                      static_cast<unsigned>(orig_len), str_va, len_field_va);
+        bakugan::flow::log_event("crash_popup_text_patched", det);
+    };
+
+    uint32_t cur = kScanStart;
+    while (cur < kScanEnd) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(vm_base + cur, &mbi, sizeof(mbi)) == 0 || mbi.RegionSize == 0)
+            break;
+        const uintptr_t reg_base = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+        const uintptr_t reg_end = reg_base + mbi.RegionSize;
+        const uintptr_t vm_addr = reinterpret_cast<uintptr_t>(vm_base);
+        const uint32_t next_cur = (reg_end > vm_addr && (reg_end - vm_addr) < kScanEnd)
+                                      ? static_cast<uint32_t>(reg_end - vm_addr)
+                                      : kScanEnd;
+        const bool writable = (mbi.State == MEM_COMMIT) &&
+                              (mbi.Protect == PAGE_READWRITE || mbi.Protect == PAGE_EXECUTE_READWRITE);
+        if (writable && next_cur > cur + 64u) {
+            // Pass 1: pastrtbl table with entry 0xE47 (4-byte aligned, works for all 8 languages).
+            const uint32_t tbl_limit = next_cur - 32u;
+            for (uint32_t ea = (cur + 3u) & ~3u; ea < tbl_limit; ea += 4u) {
+                if (vm_base[ea] != 'p' || std::memcmp(vm_base + ea, "pastrtbl", 8) != 0)
+                    continue;
+                const uint32_t count = vm_read32(ea + 12u);
+                const uint32_t offsets_off = vm_read32(ea + 16u);
+                const uint32_t lengths_off = vm_read32(ea + 20u);
+                if (count <= kMsgId || offsets_off != 32u)
+                    continue;
+                if (ea + lengths_off + (kMsgId + 1u) * 2u >= next_cur)
+                    continue;
+                const uint32_t str_off = vm_read32(ea + offsets_off + kMsgId * 4u);
+                const uint16_t orig_len = vm_read16(ea + lengths_off + kMsgId * 2u);
+                if (orig_len < 32u || orig_len > 512u)
+                    continue;
+                const uint32_t str_va = ea + str_off;
+                if (str_va + static_cast<uint32_t>(orig_len + 1u) * 2u > next_cur)
+                    continue;
+                apply_patch(str_va, orig_len, active_lang, ea + lengths_off + kMsgId * 2u);
+                return;
+            }
+
+            // Pass 2: direct UTF-16BE string scan fallback if pastrtbl header was stripped.
+            const uint32_t str_limit = next_cur - 64u;
+            for (uint32_t ea = (cur + 1u) & ~1u; ea < str_limit; ea += 2u) {
+                const uint16_t ch0 = vm_read16(ea);
+                bool hit = false;
+                if (ch0 == u'W' && match_utf16be_at(ea, kNeedleEn, kNeedleEnLen)) {
+                    hit = true;
+                } else if (ch0 == u'g' && (match_utf16be_at(ea, kNeedleEs1, kNeedleEs1Len) ||
+                                           match_utf16be_at(ea, kNeedleEs2, kNeedleEs2Len))) {
+                    hit = true;
+                }
+                if (!hit)
+                    continue;
+                // Walk back to start of null-terminated UTF-16BE string.
+                uint32_t start = ea;
+                while (start >= cur + 2u && (ea - start) < 128u && vm_read16(start - 2u) != 0u)
+                    start -= 2u;
+                uint16_t orig_len = 0;
+                while (orig_len < 512u && start + (orig_len + 1u) * 2u <= next_cur &&
+                       vm_read16(start + orig_len * 2u) != 0u) {
+                    ++orig_len;
+                }
+                if (orig_len >= 40u) {
+                    apply_patch(start, orig_len, active_lang, 0u);
+                    return;
+                }
+            }
+        }
+        cur = (next_cur > cur) ? next_cur : (cur + 0x10000u);
+    }
+    bakugan::flow::log_event("crash_popup_text_not_found");
+#endif
+}
+
 static void autosave_popup_update(ppu_context* ctx)
 {
     const uint32_t popup = static_cast<uint32_t>(ctx->gpr[3]);
-    const bool opening = ctx->gpr[2] == kModuleToc &&
-                         popup >= 0x00010000u && popup < 0x40000000u &&
-                         bakugan_input_pc_mouse_enabled() &&
-                         vm_read32(popup + 0x14) == 0 &&
-                         vm_read32(popup + 0x84) == 0xE47;
+    const bool is_0e47_init = ctx->gpr[2] == kModuleToc &&
+                              popup >= 0x00010000u && popup < 0x40000000u &&
+                              vm_read32(popup + 0x14) == 0 &&
+                              vm_read32(popup + 0x84) == 0xE47;
+    if (is_0e47_init)
+        patch_crash_recovery_popup_text_0E47();
+    const bool opening = is_0e47_init && bakugan_input_pc_mouse_enabled();
     func_000411A0(ctx);
     if (!opening || s_autosave_cursor.popup || vm_read32(popup + 0x14) != 1)
         return;
@@ -2258,6 +2621,23 @@ static void ctx_throw(ppu_context* ctx)
     if (state != 4 && state != 5)
         bakugan::arena::last_action.store(cellGcm_flip_request_count(), std::memory_order_relaxed);
     const int port = valid_guest_ptr(self) ? update_battle_prompt_player(ctx, vm_read32(self + 0x34)) : -1;
+    static const bool gyro_audit = std::getenv("BAKUGAN_GYRO_AUDIT") != nullptr;
+    if (gyro_audit) {
+        static uint32_t last_throw_self = 0;
+        static uint32_t last_throw_state = 0xFFFFFFFFu;
+        if (self != last_throw_self || state != last_throw_state) {
+            last_throw_self = self;
+            last_throw_state = state;
+            const uint32_t save_ptr = vm_read32(kModuleToc + 0x1004u);
+            const uint32_t save = valid_guest_ptr(save_ptr) ? vm_read32(save_ptr) : 0u;
+            fprintf(stderr,
+                    "[GYRO_AUDIT][THROW] flip=%u self=0x%08X state=%u port=%d save=0x%08X "
+                    "roulette=(init=%d naga=%d task=0x%08X)\n",
+                    cellGcm_flip_request_count(), self, state, port, save,
+                    s_preyas_roulette.initialized ? 1 : 0, s_preyas_roulette.is_naga ? 1 : 0,
+                    s_preyas_roulette.task_va);
+        }
+    }
     const int kb_port = bakugan_input_pc_mouse_port();
     if (kb_port >= 0 && port == kb_port) {
         enter_context(state == 4 || state == 5 ? player::GameInputContext::BakuganTray
@@ -2268,6 +2648,17 @@ static void ctx_throw(ppu_context* ctx)
 
 static void ctx_power(ppu_context* ctx)
 {
+    static const bool gyro_audit = std::getenv("BAKUGAN_GYRO_AUDIT") != nullptr;
+    if (gyro_audit) {
+        static uint32_t last_p = 0;
+        const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+        const uint32_t st = valid_guest_ptr(self) ? vm_read32(self + 0x14u) : 0xFFFFFFFFu;
+        if (st != last_p) {
+            last_p = st;
+            fprintf(stderr, "[GYRO_AUDIT][POWER] flip=%u self=0x%08X state=%u\n",
+                    cellGcm_flip_request_count(), self, st);
+        }
+    }
     update_minigame_prompts(ctx);
     // Published for pad-only players too: the input bridge opens the Sixaxis
     // shake window from this context when the keyboard/mouse port is absent.
@@ -2277,6 +2668,17 @@ static void ctx_power(ppu_context* ctx)
 
 static void ctx_sync(ppu_context* ctx)
 {
+    static const bool gyro_audit = std::getenv("BAKUGAN_GYRO_AUDIT") != nullptr;
+    if (gyro_audit) {
+        static uint32_t last_s = 0;
+        const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+        const uint32_t st = valid_guest_ptr(self) ? vm_read32(self + 0x14u) : 0xFFFFFFFFu;
+        if (st != last_s) {
+            last_s = st;
+            fprintf(stderr, "[GYRO_AUDIT][SYNC] flip=%u self=0x%08X state=%u\n",
+                    cellGcm_flip_request_count(), self, st);
+        }
+    }
     update_minigame_prompts(ctx);
     enter_context(player::GameInputContext::SyncBattle);
     func_00186100(ctx);
@@ -2500,8 +2902,10 @@ static void title_screen_update(ppu_context* ctx)
             vm_write32(self + 0x34, idle_frames - 1);
     }
     func_0019CFF4(ctx);
-    if (is_title)
+    if (is_title) {
+        note_frontend_menu_active(true);
         bakugan_input_observe_title_screen(vm_read32(self + 0x14) == wait_for_continue);
+    }
 }
 
 #include "extra_players_hooks.inc"
@@ -2521,6 +2925,7 @@ static void main_menu_task_update(ppu_context* ctx)
     }
 
     const uint32_t state = vm_read32(self + 0x14u);
+    note_frontend_menu_active(false);
     if (bakugan::extras::enabled) bakugan::extras::reset();
     // Always unlock native Row 3 (MY ROOM -> MULTIPLAYER) and hide its lock icon
     // (CMenuGroupWork at self+0x38, locked[5] at +0x19 -> Row 3 at self+0x54).
@@ -2628,6 +3033,7 @@ static void main_menu_dispatch_guard(ppu_context* ctx)
 void bakugan_install_pc_input()
 {
     ppu_register_function(0x0019CFF4, title_screen_update);
+    ppu_register_function(bakugan::port_va(0x00194D6Cu), local_extra_menu_update);
     // The D00 pack mounts later in ppu_fs_register. Use the launch setting here.
     const char* players = std::getenv("PS3_EXTRA_PLAYERS");
 #ifdef BAKUGAN_LAN_BUILD
@@ -2697,13 +3103,33 @@ static void cutscene_task_update(ppu_context* ctx)
     const bool is_cutscene = ctx->gpr[2] == kModuleToc && valid_guest_ptr(task) &&
                              vm_read32(task) == kCutSceneTaskVtable;
     const uint32_t state_before = is_cutscene ? vm_read32(task + 0x14) : 4u;
+    const bool video_now = rsx_d3d12_backend_video_active() != 0;
+    const uint32_t flip_now = cellGcm_flip_request_count();
     if (is_cutscene && state_before <= 3) {
-        s_cutscene_tick.store(uint64_t{cellGcm_flip_request_count()} + 1, std::memory_order_relaxed);
+        s_cutscene_tick.store(uint64_t{flip_now} + 1, std::memory_order_relaxed);
         bakugan::ptbr::caption_runtime().on_task_begin(task);
+        if (!video_now && state_before < 3u) {
+            uint32_t bp = 0;
+            uint64_t deck = 0;
+            const uint8_t* body = nullptr;
+            if (read_live_save_bp_and_deck(bp, deck, &body)) {
+                bakugan::flow::on_cutscene_begin(task, state_before, video_now, flip_now,
+                                                 bp, deck, body, bakugan_savedata_overlay_active());
+            }
+        }
     }
     func_0024433C(ctx);
     if (!is_cutscene)
         return;
+    const uint32_t state_after = valid_guest_ptr(task) ? vm_read32(task + 0x14) : 4u;
+    if (state_before >= 3u || state_after >= 3u) {
+        uint32_t bp = 0;
+        uint64_t deck = 0;
+        if (read_live_save_bp_and_deck(bp, deck)) {
+            bakugan::flow::on_cutscene_end(task, state_after, rsx_d3d12_backend_video_active() != 0,
+                                           cellGcm_flip_request_count(), bp, deck);
+        }
+    }
     bakugan::ptbr::CutSceneSample sample{};
     sample.task_ptr = task;
     if (state_before <= 2 && valid_guest_ptr(task)) {
@@ -2807,9 +3233,38 @@ static void shadow_light_dir_scaled_pcf(ppu_context* ctx)
     }
 }
 
+static std::atomic<uint64_t> s_ba_char_load_flip{0};
+
+extern "C" bool bakugan_battle_arena_char_load_active()
+{
+    const uint64_t tick = s_ba_char_load_flip.load(std::memory_order_relaxed);
+    if (!tick)
+        return false;
+    const uint32_t flip = cellGcm_flip_request_count();
+    return (flip - static_cast<uint32_t>(tick - 1)) <= 10u;
+}
+
+static void ba_character_load_task_update(ppu_context* ctx)
+{
+    const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+    constexpr uint32_t kBaCharLoadVtable = bakugan::port_va(0x0068C5B8u);
+    if (ctx->gpr[2] == kModuleToc && valid_guest_ptr(self) &&
+        vm_read32(self) == kBaCharLoadVtable) {
+        const uint32_t state = vm_read32(self + 0x14u);
+        if (state <= 5u) {
+            s_ba_char_load_flip.store(uint64_t{cellGcm_flip_request_count()} + 1u,
+                                      std::memory_order_relaxed);
+        } else {
+            s_ba_char_load_flip.store(0u, std::memory_order_relaxed);
+        }
+    }
+    func_0020CEA4(ctx);
+}
+
 extern "C" void ps3_load_prx_modules(void)
 {
     ppu_register_function(bakugan::port_va(0x0024433Cu), cutscene_task_update);
+    ppu_register_function(bakugan::port_va(0x0020CEA4u), ba_character_load_task_update);
 #if defined(_WIN32) && !BAKUGAN_REGION_IS_NTSCU
     rsx_d3d12_backend_set_shadow_gap_repair(0x0F100000u, []() -> int {
         return bakugan::realtime_cutscene_active();

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.23)
 project(BakuganRecomp
-    VERSION 1.5.3.2
+    VERSION 1.5.3.3
     LANGUAGES C CXX
     DESCRIPTION "Bakugan: Battle Brawlers (BLES00758) native port - ps3recomp"
 )
@@ -246,11 +246,36 @@ add_executable(${PROJECT_NAME}
     savedata_overlay.cpp
     scene_state.cpp
     challenge_mode.cpp
+    game_plugins.cpp
+    native_char/d3d12_char_renderer.cpp
+    native_char/d3d12_probe_renderer.cpp
+    native_char/gltf_loader.cpp
+    native_char/mc_bridge.cpp
+    native_char/modular_character.cpp
+    native_char/skeleton_retarget.cpp
     ${PS3RECOMP_SCAFFOLD}
     ${HLE_NID_TABLE}
     ${RECOMP_SOURCES}
     ${SPU_SOURCES}
 )
+if(WIN32)
+    include(native_char/scene_backend.cmake)
+    add_executable(CharacterPreview EXCLUDE_FROM_ALL
+        native_char/character_preview_main.cpp native_char/modular_character.cpp
+        native_char/gltf_loader.cpp native_char/d3d12_char_renderer.cpp)
+    target_compile_definitions(CharacterPreview PRIVATE NATIVE_CHAR_PREVIEW_ONLY=1 NOMINMAX)
+    target_compile_features(CharacterPreview PRIVATE cxx_std_20)
+    target_link_libraries(CharacterPreview PRIVATE d3d12 dxgi d3dcompiler)
+    # Stage local female_mc assets only for the standalone CharacterPreview tool,
+    # never into the main BakuganRecomp build/release output.
+    add_custom_target(female_mc_assets
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/../assets/female_mc"
+            "$<TARGET_FILE_DIR:CharacterPreview>/assets/female_mc"
+        VERBATIM)
+    add_dependencies(CharacterPreview female_mc_assets)
+endif()
+
 # Region of the lifted game. EU = BLES00758 (default), US = BLUS30356. The two
 # discs are the same build with a 0x70-byte layout delta; the port layer maps
 # the addresses at compile time (see docs/NTSCU_BLUS30356.md).
@@ -521,18 +546,20 @@ if(WIN32)
         plugins/arena_continua/plugin.cpp
         plugins/arena_continua/arena_motion.cpp
         plugins/arena_continua/arena_overlay.cpp
-        plugins/arena_continua/arena_runtime.cpp)
+        plugins/arena_continua/arena_runtime.cpp
+        plugins/arena_continua/arena.rc)
     target_include_directories(BakuganArena PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_options(BakuganArena PRIVATE /utf-8)
     set_target_properties(BakuganArena PROPERTIES PREFIX "" OUTPUT_NAME "BakuganArena"
         MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-    target_link_options(BakuganArena PRIVATE /RELEASE /OPT:REF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /CETCOMPAT)
+    target_link_options(BakuganArena PRIVATE /RELEASE /OPT:REF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF)
     add_library(BakuganThemes SHARED plugins/themes/themes_plugin.cpp)
     target_include_directories(BakuganThemes PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_definitions(BakuganThemes PRIVATE "BAKUGAN_VERSION=\"${PROJECT_VERSION}\"")
+    target_compile_options(BakuganThemes PRIVATE /utf-8)
     set_target_properties(BakuganThemes PROPERTIES PREFIX "" OUTPUT_NAME "BakuganThemes"
         MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-    target_link_options(BakuganThemes PRIVATE /RELEASE /OPT:REF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /CETCOMPAT)
+    target_link_options(BakuganThemes PRIVATE /RELEASE /OPT:REF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF)
     add_executable(ArenaMotionTest EXCLUDE_FROM_ALL
         ../tools/tests/arena_motion_test.cpp plugins/arena_continua/arena_motion.cpp
         plugins/arena_continua/arena_overlay.cpp)
@@ -540,6 +567,15 @@ if(WIN32)
     target_compile_options(ArenaMotionTest PRIVATE /utf-8)
     add_executable(ModCatalogTest EXCLUDE_FROM_ALL ../tools/tests/mod_catalog_test.cpp)
     target_include_directories(ModCatalogTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    add_executable(SavedataValidationTest EXCLUDE_FROM_ALL ../tools/tests/savedata_validation_test.cpp)
+    target_include_directories(SavedataValidationTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(SavedataValidationTest PRIVATE /utf-8)
+    add_executable(D00CoexistenceTest EXCLUDE_FROM_ALL
+        ../tools/tests/d00_coexistence_test.cpp game_plugins.cpp)
+    target_include_directories(D00CoexistenceTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(D00CoexistenceTest PRIVATE /utf-8)
+    target_compile_definitions(D00CoexistenceTest PRIVATE
+        "BAKUGAN_TEST_ARENA_DLL=\"${CMAKE_CURRENT_BINARY_DIR}/BakuganArena.dll\"")
     add_library(BakuganTestLocale SHARED ../tools/tests/fixtures/launcher_test_locale.cpp)
     target_include_directories(BakuganTestLocale PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     set_target_properties(BakuganTestLocale PROPERTIES PREFIX "" OUTPUT_NAME "BakuganTestLocale")
@@ -551,7 +587,7 @@ if(WIN32)
         "BAKUGAN_TEST_LOCALE_DLL=\"${CMAKE_CURRENT_BINARY_DIR}/BakuganTestLocale.dll\"")
     add_dependencies(LauncherPluginsTest BakuganThemes BakuganTestLocale)
     target_link_options(BakuganLauncher PRIVATE
-        /RELEASE /OPT:REF /OPT:NOICF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /CETCOMPAT /MANIFEST:NO
+        /RELEASE /OPT:REF /OPT:NOICF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /MANIFEST:NO
         /VERSION:${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
     bakugan_copy_sdl3(BakuganLauncher)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
@@ -561,11 +597,15 @@ if(WIN32)
         target_compile_options(ps3recomp_runtime PRIVATE /guard:cf,nochecks)
         target_compile_options(bakugan_fidelityfx PRIVATE /guard:cf,nochecks)
         target_compile_options(BakuganLauncher PRIVATE /O2 /guard:cf)
+        target_compile_options(BakuganArena PRIVATE /guard:cf)
+        target_compile_options(BakuganThemes PRIVATE /guard:cf)
     elseif(MSVC)
         target_compile_options(${PROJECT_NAME} PRIVATE /guard:cf)
         target_compile_options(ps3recomp_runtime PRIVATE /guard:cf)
         target_compile_options(bakugan_fidelityfx PRIVATE /guard:cf)
         target_compile_options(BakuganLauncher PRIVATE /O2 /guard:cf)
+        target_compile_options(BakuganArena PRIVATE /guard:cf)
+        target_compile_options(BakuganThemes PRIVATE /guard:cf)
     endif()
     # Launcher sources and their embedded UTF-8 literals are UTF-8 without BOM.
     target_compile_options(BakuganLauncher PRIVATE /utf-8)
@@ -689,7 +729,10 @@ else()
 endif()
 
 foreach(_recomp_src IN LISTS RECOMP_SOURCES)
-    if(_recomp_src MATCHES "ppu_recomp_001\\.cpp$")
+    if(BAKUGAN_REGION STREQUAL "EU" AND _recomp_src MATCHES "ppu_recomp_000\\.cpp$")
+        set_property(SOURCE "${_recomp_src}" APPEND PROPERTY
+            COMPILE_DEFINITIONS "func_0003242C=func_0003242C_orig")
+    elseif(_recomp_src MATCHES "ppu_recomp_001\\.cpp$")
         set_property(SOURCE "${_recomp_src}" APPEND PROPERTY
             COMPILE_DEFINITIONS "func_0009575C=func_0009575C_orig" "func_000AFC88=func_000AFC88_orig")
     elseif(_recomp_src MATCHES "ppu_recomp_008\\.cpp$")

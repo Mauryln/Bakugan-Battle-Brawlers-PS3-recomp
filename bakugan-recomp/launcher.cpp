@@ -807,6 +807,7 @@ void remove_legacy_anime_cards_fix() {
 std::filesystem::path mod_entry_dir(const bakugan::mods::ModEntry &entry) {
     if (entry.kind == "custom_textures")
         return mods_root_dir() / L"custom_textures";
+    if (entry.kind == "female_mc") return mods_root_dir() / L"female_mc";
     if (bakugan::mods::bundled_kind(entry.kind)) {
         const auto pack = player::pal_pack(mods_root_dir().parent_path().wstring(), entry.kind);
         return pack.empty() ? mods_root_dir() / player::utf8_wide(entry.install_dir) : std::filesystem::path(pack);
@@ -1198,6 +1199,9 @@ void refresh_selected_mod_ui() {
     const bool port_ok = bakugan::mods::is_port_compatible(entry, BAKUGAN_VERSION);
     const bool region_blocked = entry.pal_only && region_is_ntscu();
     const bool is_this_busy = mod_busy && busy_mod_id == entry.id;
+    std::error_code pack_ec;
+    const bool legacy_female = entry.kind == "female_mc" && !st.installed &&
+        std::filesystem::is_regular_file(mod_entry_dir(entry) / L"mod.json", pack_ec);
 
     std::wstring title = mod_display_name(entry);
     if (!entry.version.empty())
@@ -1350,6 +1354,8 @@ void refresh_selected_mod_ui() {
     } else if (region_blocked) {
         st_text = S(L"No disponible en NTSC-U (BLUS30356). Requiere copia PAL BLES00758.",
                     L"Unavailable on NTSC-U (BLUS30356). Requires PAL BLES00758.");
+    } else if (!port_ok && entry.kind == "female_mc") {
+        st_text = S(L"Requiere exactamente v1.5.3.3.", L"Requires exactly v1.5.3.3.");
     } else if (!port_ok) {
         st_text = S(L"Requiere una versión más nueva del juego (≥ v",
                     L"Requires a newer port version (≥ v") +
@@ -1375,6 +1381,9 @@ void refresh_selected_mod_ui() {
         if (!st.version.empty())
             st_text += L" (v" + player::utf8_wide(st.version) + L")";
         st_text += S(L" · Al día.", L" · Up to date.");
+    } else if (legacy_female) {
+        st_text = S(L"Paquete antiguo o incompleto. Instala FemC v1.1 o posterior.",
+                    L"Legacy or incomplete pack. Install FemC v1.1 or later.");
     } else if (!mod_has_download(entry) && entry.kind == "online_multiplayer") {
         st_text = S(L"No instalado (pruebas internas: instala el ZIP del mod).",
                     L"Not installed (internal test: install the mod ZIP).");
@@ -1394,7 +1403,7 @@ void refresh_selected_mod_ui() {
                 config.online_multiplayer = false;
         }
         SetWindowTextW(enable_w, S(L"Activar este mod", L"Enable this mod"));
-        check(ID_MOD_ENABLE, get_mod_enabled(entry));
+        check(ID_MOD_ENABLE, get_mod_enabled(entry) && (entry.kind != "female_mc" || (st.installed && port_ok && !region_blocked)));
         EnableWindow(enable_w, can_enable ? TRUE : FALSE);
     }
 
@@ -1406,7 +1415,11 @@ void refresh_selected_mod_ui() {
         SetWindowTextW(action_w, S(L"Instalando…", L"Installing…"));
         EnableWindow(action_w, FALSE);
         ShowWindow(action_w, on_mods ? SW_SHOW : SW_HIDE);
-    } else if (bundled && st.installed && !has_upd) {
+    } else if (entry.kind == "female_mc" && !direct) {
+        SetWindowTextW(action_w, S(L"Instalar ZIP…", L"Install ZIP…"));
+        EnableWindow(action_w, !mod_busy && !region_blocked && port_ok);
+        ShowWindow(action_w, on_mods ? SW_SHOW : SW_HIDE);
+    } else if (bundled && entry.kind != "female_mc" && st.installed && !has_upd) {
         ShowWindow(action_w, SW_HIDE);
     } else if (!port_ok && !entry.page.empty()) {
         SetWindowTextW(action_w, S(L"Ver en GitHub", L"View on GitHub"));
@@ -1433,7 +1446,7 @@ void refresh_selected_mod_ui() {
         ShowWindow(action_w, SW_HIDE);
     }
 
-    const bool show_remove = on_mods && st.installed &&
+    const bool show_remove = on_mods && (st.installed || legacy_female) &&
         (!bakugan::mods::bundled_kind(entry.kind) || entry.kind == "female_mc");
     ShowWindow(remove_w, show_remove ? SW_SHOW : SW_HIDE);
     if (show_remove) {
@@ -1450,6 +1463,10 @@ void refresh_selected_mod_ui() {
         } else if (entry.kind == "online_multiplayer" && !disabled_remote) {
             SetWindowTextW(extra_w, S(L"Limpiar Firewall", L"Clean Firewall"));
             EnableWindow(extra_w, !mod_busy ? TRUE : FALSE);
+            show_extra = true;
+        } else if (entry.kind == "female_mc" && direct && !disabled_remote) {
+            SetWindowTextW(extra_w, S(L"Instalar ZIP…", L"Install ZIP…"));
+            EnableWindow(extra_w, !mod_busy && !region_blocked && port_ok);
             show_extra = true;
         } else if (!entry.page.empty()) {
             SetWindowTextW(extra_w, S(L"Ver en GitHub", L"View on GitHub"));
@@ -1469,7 +1486,10 @@ void refresh_selected_mod_ui() {
     } else if (entry.kind == "hd_textures") {
         hint = S(L"También puedes activar o quitar este pack desde la pestaña Ajustes.",
                  L"You can also toggle or remove this pack from the Settings tab.");
-    } else if (entry.kind == "white_naga" || entry.kind == "extra_players" || entry.kind == "female_mc") {
+    } else if (entry.kind == "female_mc") {
+        hint = S(L"Solo v1.5.3.3 · PAL BLES00758. Tras activar o desactivar, pulsa Guardar o Jugar.",
+                 L"v1.5.3.3 only · PAL BLES00758. Press Save or Play after toggling.");
+    } else if (entry.kind == "white_naga" || entry.kind == "extra_players") {
         hint = S(L"Compatible con la edición PAL BLES00758. Pulsa Guardar o Jugar tras activarlo.",
                  L"Compatible with PAL BLES00758. Press Save or Play after enabling it.");
     }
@@ -1595,6 +1615,19 @@ bool winhttp_download_file(const std::wstring &url, const std::filesystem::path 
     if (status_code != 200) {
         out_error = L"HTTP " + std::to_wstring(status_code);
         return false;
+    }
+    wchar_t ct_buf[256]{};
+    DWORD ct_size = sizeof(ct_buf);
+    if (WinHttpQueryHeaders(request.h, WINHTTP_QUERY_CONTENT_TYPE,
+                            WINHTTP_HEADER_NAME_BY_INDEX, ct_buf, &ct_size,
+                            WINHTTP_NO_HEADER_INDEX) && ct_buf[0]) {
+        std::string ct_ascii;
+        for (const wchar_t *p = ct_buf; *p; ++p)
+            ct_ascii.push_back((*p >= 0 && *p < 128) ? static_cast<char>(*p) : '?');
+        if (bakugan::mods::is_html_content_type(ct_ascii)) {
+            out_error = L"HTTP Content-Type text/html (mirror no disponible)";
+            return false;
+        }
     }
     // Inspect optional Content-Disposition (GameBanana /dl/ endpoints) without
     // trusting remote filenames for local path construction.
@@ -1849,11 +1882,16 @@ void mark_new_mods_as_seen() {
     }
 }
 
-void start_mod_download(const bakugan::mods::ModEntry &entry, bool is_auto_update = false) {
-    if (mod_busy)
+std::string sha256_file_hex(const std::filesystem::path &file_path);
+
+void start_mod_download(bakugan::mods::ModEntry entry, bool is_auto_update = false,
+                        std::filesystem::path local_zip = {}) {
+    const bool local = !local_zip.empty();
+    if (mod_busy || (local && entry.kind != "female_mc") ||
+        !bakugan::mods::is_port_compatible(entry, BAKUGAN_VERSION) || is_mod_remotely_disabled(entry))
         return;
     if (bakugan::mods::bundled_kind(entry.kind) &&
-        ((entry.kind != "anime_cards" && region_is_ntscu()) || entry.sha256.empty() ||
+        ((entry.kind != "anime_cards" && region_is_ntscu()) || (!local && entry.sha256.empty()) ||
          entry.version.empty() || entry.install_dir != bakugan::mods::pack_name(entry.kind))) {
         if (!is_auto_update)
             message(S(L"Paquete PAL incompatible o incompleto.", L"Incompatible or incomplete PAL package."));
@@ -1862,7 +1900,7 @@ void start_mod_download(const bakugan::mods::ModEntry &entry, bool is_auto_updat
     const auto download_urls = bakugan::mods::candidate_download_urls(entry);
     if (!bakugan::mods::is_safe_id(entry.id) || !bakugan::mods::is_safe_id(entry.install_dir) ||
         !bakugan::mods::is_safe_zip_prefix(entry.zip_prefix) ||
-        download_urls.empty() || !bakugan::mods::is_valid_sha256(entry.sha256)) {
+        (!local && download_urls.empty()) || !bakugan::mods::is_valid_sha256(entry.sha256)) {
         if (!is_auto_update)
             message(S(L"Entrada de mod inválida en el catálogo.", L"Invalid mod entry in catalog."));
         return;
@@ -1872,12 +1910,13 @@ void start_mod_download(const bakugan::mods::ModEntry &entry, bool is_auto_updat
     update_hd_button();
     refresh_selected_mod_ui();
     const std::wstring mod_name = mod_display_name(entry);
-    message((is_auto_update ? S(L"Actualizando automáticamente ", L"Auto-updating ")
+    message((local ? S(L"Instalando ", L"Installing ") :
+             is_auto_update ? S(L"Actualizando automáticamente ", L"Auto-updating ")
                             : S(L"Descargando ", L"Downloading ")) + mod_name + L"…");
 
     HWND target = window;
     const auto root = mods_root_dir();
-    std::thread([entry, download_urls, mod_name, root, target, is_auto_update] {
+    std::thread([entry, download_urls, mod_name, root, target, is_auto_update, local_zip, local]() mutable {
         auto *res = new ModDonePayload{entry.id, false, {}, is_auto_update};
         const auto tmp_zip = root / (L"_tmp_" + player::utf8_wide(entry.id) + L".zip.part");
         const auto tmp_dir = root / (L"_tmp_extract_" + player::utf8_wide(entry.id));
@@ -1886,7 +1925,13 @@ void start_mod_download(const bakugan::mods::ModEntry &entry, bool is_auto_updat
         const bool en = ui_english;
         bool dl_ok = false;
         std::wstring last_error;
+        if (local) {
+            actual_sha = sha256_file_hex(local_zip);
+            dl_ok = !actual_sha.empty();
+            last_error = en ? L"Cannot read ZIP" : L"No se puede leer el ZIP";
+        }
         for (const auto &candidate : download_urls) {
+            if (local) break;
             std::error_code rm_ec;
             std::filesystem::remove(tmp_zip, rm_ec);
             actual_sha.clear();
@@ -1914,7 +1959,7 @@ void start_mod_download(const bakugan::mods::ModEntry &entry, bool is_auto_updat
         }
         if (!dl_ok) {
             std::error_code rm_ec;
-            std::filesystem::remove(tmp_zip, rm_ec);
+            if (!local) std::filesystem::remove(tmp_zip, rm_ec);
             res->error = last_error;
             if (!PostMessageW(target, WM_APP_MOD_DONE, 0, reinterpret_cast<LPARAM>(res)))
                 delete res;
@@ -1926,15 +1971,15 @@ void start_mod_download(const bakugan::mods::ModEntry &entry, bool is_auto_updat
             if (!PostMessageW(target, WM_APP_MOD_PROGRESS, 0, reinterpret_cast<LPARAM>(line)))
                 delete line;
         }
-        if (!extract_zip_safe(tmp_zip, tmp_dir, entry.zip_prefix)) {
-            std::filesystem::remove(tmp_zip, ec);
+        if (!extract_zip_safe(local ? local_zip : tmp_zip, tmp_dir, entry.zip_prefix)) {
+            if (!local) std::filesystem::remove(tmp_zip, ec);
             std::filesystem::remove_all(tmp_dir, ec);
             res->error = en ? L"ZIP extraction failed" : L"Error al extraer el ZIP";
             if (!PostMessageW(target, WM_APP_MOD_DONE, 0, reinterpret_cast<LPARAM>(res)))
                 delete res;
             return;
         }
-        std::filesystem::remove(tmp_zip, ec);
+        if (!local) std::filesystem::remove(tmp_zip, ec);
 
         if (entry.kind == "custom_textures") {
             remove_pack_files(entry.id);
@@ -1959,9 +2004,18 @@ void start_mod_download(const bakugan::mods::ModEntry &entry, bool is_auto_updat
             res->ok = !ec;
         } else if (bakugan::mods::bundled_kind(entry.kind)) {
             const auto dst = root / player::utf8_wide(entry.install_dir);
-            res->ok = bakugan::mods::install_pack(tmp_dir, dst, entry, actual_sha);
+            if (local)
+                entry.version = bakugan::mods::detail::extract_json_string_simple(
+                    bakugan::mods::detail::read_small_file(tmp_dir / "mod.json", 8192), "version");
+            const bool valid = entry.kind != "female_mc" ||
+                bakugan::mods::verify_female_mc(tmp_dir, entry.version, sha256_file_hex);
+            res->ok = valid && bakugan::mods::install_pack(tmp_dir, dst, entry, actual_sha);
             if (!res->ok) {
-                res->error = en ? L"Could not install PAL package" : L"No se pudo instalar el paquete PAL";
+                if (!valid)
+                    res->error = en ? L"FemC ZIP incompatible, incomplete or damaged."
+                                    : L"ZIP de FemC incompatible, incompleto o dañado.";
+                else
+                    res->error = en ? L"Could not install PAL package" : L"No se pudo instalar el paquete PAL";
                 std::filesystem::remove_all(tmp_dir, ec);
             }
         } else {
@@ -1990,7 +2044,7 @@ void start_mod_download(const bakugan::mods::ModEntry &entry, bool is_auto_updat
     }).detach();
 }
 
-void install_online_mod_from_zip() {
+void install_mod_from_zip(bakugan::mods::ModEntry entry) {
     if (mod_busy)
         return;
     wchar_t zip_buf[MAX_PATH]{};
@@ -2000,11 +2054,16 @@ void install_online_mod_from_zip() {
     ofn.lpstrFilter = L"ZIP (*.zip)\0*.zip\0";
     ofn.lpstrFile = zip_buf;
     ofn.nMaxFile = MAX_PATH;
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-    ofn.lpstrTitle = S(L"Selecciona el ZIP del mod de Multijugador Online",
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    ofn.lpstrTitle = entry.kind == "female_mc" ? S(L"Selecciona el ZIP de FemC", L"Select FemC ZIP") :
+        S(L"Selecciona el ZIP del mod de Multijugador Online",
                        L"Select the Online Multiplayer mod ZIP");
     if (!GetOpenFileNameW(&ofn))
         return;
+    if (entry.kind == "female_mc") {
+        start_mod_download(entry, false, zip_buf);
+        return;
+    }
     const std::filesystem::path zip_file(zip_buf);
     const std::filesystem::path dst = mods_root_dir() / L"online_multiplayer";
     const std::filesystem::path tmp = mods_root_dir() / L"_online_mod_extract_tmp";
@@ -2061,6 +2120,12 @@ void remove_mod_entry(const bakugan::mods::ModEntry &entry) {
     } else {
         if (is_mod_toggleable(entry))
             set_mod_enabled(entry, false);
+        if (entry.kind == "female_mc" && !WritePrivateProfileStringW(L"Mods", L"FemaleMC", L"0", path.c_str())) {
+            message(S(L"Mod eliminado. No se pudo guardar el ajuste.", L"Removed mod. Could not save setting."));
+            refresh_mods_list();
+            refresh_selected_mod_ui();
+            return;
+        }
         if (entry.kind == "online_multiplayer") {
             if (MessageBoxW(window,
                             S(L"¿Quieres eliminar también las reglas de Firewall creadas para este mod?",
@@ -2091,8 +2156,8 @@ void trigger_selected_mod_action() {
         ShellExecuteW(window, L"open", player::utf8_wide(entry.page).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         return;
     }
-    if (entry.kind == "online_multiplayer" && !mod_has_download(entry)) {
-        install_online_mod_from_zip();
+    if ((entry.kind == "online_multiplayer" || entry.kind == "female_mc") && !mod_has_download(entry)) {
+        install_mod_from_zip(entry);
         return;
     }
     if (can_direct_install_kind(entry.kind) && mod_has_download(entry)) {
@@ -2112,7 +2177,9 @@ void trigger_selected_mod_extra() {
     const auto &entry = mod_catalog[selected_mod_index];
     if (is_mod_remotely_disabled(entry))
         return;
-    if (entry.kind == "save_editor") {
+    if (entry.kind == "female_mc" && mod_has_download(entry)) {
+        install_mod_from_zip(entry);
+    } else if (entry.kind == "save_editor") {
         const auto exe = find_save_editor_exe(mod_entry_dir(entry));
         if (exe.empty()) {
             message(S(L"El editor de partidas aún no está instalado. Pulsa Instalar primero.",
@@ -3837,6 +3904,11 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 const auto &entry = mod_catalog[selected_mod_index];
                 if (is_mod_toggleable(entry)) {
                     const bool on = checked(ID_MOD_ENABLE);
+                    if (on && entry.kind == "female_mc" &&
+                        (mod_busy || region_is_ntscu() || is_mod_remotely_disabled(entry) ||
+                         !bakugan::mods::is_port_compatible(entry, BAKUGAN_VERSION) ||
+                         !inspect_mod_state(entry).installed))
+                        return 0;
                     set_mod_enabled(entry, on);
                     refresh_mods_list();
                     refresh_selected_mod_ui();

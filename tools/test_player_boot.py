@@ -87,6 +87,36 @@ def main():
             assert result.returncode == 1, (result.args, result.stdout, result.stderr)
             return dict(line.split("=", 1) for line in report_path.read_text().splitlines() if "=" in line)
 
+        # A native GLB package without legacy manifest.json/PMDs must activate mode 6.
+        female = config.parent / "mods/female_mc"
+        (female / "mod.json").parent.mkdir(parents=True, exist_ok=True)
+        (female / "mod.json").write_text(
+            '{"id":"female_mc","region":"BLES00758","kind":"data",'
+            '"min_port_version":"1.5.3.3","version":"1.1"}\n',
+            encoding="utf-8",
+        )
+        for name in ("character.json", "body/base.glb", "textures/eye_00.png",
+                     "voices/english/gv_hero.pas", "voices/spanish/gv_hero.pas"):
+            path = female / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"{}")
+        env.pop("NATIVE_CHAR_MANIFEST", None)
+        for enabled, forced, expected_mode in ((1, None, "6"), (1, "0", "0"), (0, "6", "0")):
+            config.write_text(contents.format(player_cfg="", graphics="", input_cfg="") +
+                              f"[Mods]\nFemaleMC={enabled}\n", encoding="ascii")
+            if forced is None:
+                env.pop("NATIVE_CHAR", None)
+            else:
+                env["NATIVE_CHAR"] = forced
+            report = boot(exe, [work / "missing.elf"])
+            assert report["PS3_MOD_FEMALE_MC"] == str(enabled)
+            assert report["NATIVE_CHAR"] == expected_mode
+            if expected_mode == "6":
+                manifest = Path(report["NATIVE_CHAR_MANIFEST"])
+                assert manifest == female / "character.json"
+                assert (manifest.parent / "body/base.glb").is_file()
+        env.pop("NATIVE_CHAR", None)
+
         legacy = contents.format(player_cfg="", graphics="display_mode=fullscreen\n",
                                  input_cfg="button_prompts=nintendo\nPcControls=1\n")
         legacy += "[Gamepad]\n14=button:2\n[Gamepad.Nintendo]\n14=button:3\n[User]\nExtra=old\n"

@@ -1,0 +1,344 @@
+diff --git a/libs/video/rsx_commands.h b/libs/video/rsx_commands.h
+--- a/libs/video/rsx_commands.h
++++ b/libs/video/rsx_commands.h
+@@ -393,7 +393,21 @@
+     int polygon_offset_fill_enable;
+     float polygon_offset_scale;
+     float polygon_offset_bias;
++
++    /* In-band host semantic marker (NV4097_NO_OPERATION 0x0100 with 0xBA prefix).
++     * Carries PPU character identity across FIFO deferral into D3D12DrawRecord. */
++    u32 native_char_tag;
++    u32 native_char_depth;
++    u32 native_char_stack[8];
+ } rsx_state;
++
++#define RSX_NATIVE_CHAR_MARKER_MASK  0xFF000000u
++#define RSX_NATIVE_CHAR_MARKER_MAGIC 0xBA000000u
++#define RSX_NATIVE_CHAR_MARKER_BEGIN 0x00800000u
++#define RSX_NATIVE_CHAR_TAG_MASK     0x007FFFFFu
++
++void rsx_native_char_get_marker_counts(u64* out_begin, u64* out_end);
++void rsx_native_char_reset_state(rsx_state* state);
+ 
+ /* ---------------------------------------------------------------------------
+  * RSX Command Processor API
+diff --git a/libs/video/rsx_commands.c b/libs/video/rsx_commands.c
+--- a/libs/video/rsx_commands.c
++++ b/libs/video/rsx_commands.c
+@@ -104,6 +104,22 @@
+     state->color_mask_dirty = 1;
+     state->alpha_dirty = 1;
+     state->shader_dirty = 1;
++}
++
++static volatile u64 s_rsx_nc_begin_seen = 0;
++static volatile u64 s_rsx_nc_end_seen = 0;
++
++void rsx_native_char_get_marker_counts(u64* out_begin, u64* out_end)
++{
++    if (out_begin) *out_begin = s_rsx_nc_begin_seen;
++    if (out_end)   *out_end   = s_rsx_nc_end_seen;
++}
++
++void rsx_native_char_reset_state(rsx_state* state)
++{
++    if (!state) return;
++    state->native_char_tag = 0u;
++    state->native_char_depth = 0u;
+ }
+ 
+ /* ---------------------------------------------------------------------------
+@@ -518,6 +534,10 @@
+         return 0;
+     }
+     if (method == NV4097_CLEAR_SURFACE) {
++        /* Never happens inside a single pa::CModel draw; clear any orphan tag across passes. */
++        if (state->native_char_depth > 0u) {
++            rsx_native_char_reset_state(state);
++        }
+         { static int _c=0; int _first = PS3_LOG_FIRST(_c, 12); if (_first) fprintf(stderr, "[RSX] CLEAR_SURFACE mask=0x%X color=0x%08X\n", data, state->color_clear_value);
+           /* Each distinct mask once more, however late: a depth-only clear
+            * first shows up long after the boot screens used up the 12. */
+@@ -627,6 +647,24 @@
+     if (method == NV4097_SET_POLYGON_OFFSET_BIAS) {
+         memcpy(&state->polygon_offset_bias, &data, sizeof(data));
+         state->depth_dirty = 1;
++        return 0;
++    }
++
++    /* In-band host semantic marker via NV4097_NO_OPERATION (0x0100).
++     * Flat (non-nested) state: CModelRender*::Render calls never nest, so a missed END
++     * near FIFO wrap is immediately self-healed by the next BEGIN/END pair. */
++    if (method == 0x0100u) {
++        if ((data & RSX_NATIVE_CHAR_MARKER_MASK) == RSX_NATIVE_CHAR_MARKER_MAGIC) {
++            if (data & RSX_NATIVE_CHAR_MARKER_BEGIN) {
++                s_rsx_nc_begin_seen++;
++                state->native_char_tag = data & RSX_NATIVE_CHAR_TAG_MASK;
++                state->native_char_depth = 1u;
++            } else {
++                s_rsx_nc_end_seen++;
++                state->native_char_tag = 0u;
++                state->native_char_depth = 0u;
++            }
++        }
+         return 0;
+     }
+ 
+diff --git a/libs/video/cellGcmSys.h b/libs/video/cellGcmSys.h
+--- a/libs/video/cellGcmSys.h
++++ b/libs/video/cellGcmSys.h
+@@ -458,6 +458,12 @@
+ CellGcmReportData* cellGcmGetReportDataAddressLocation(u32 index, u32 location);
+ u32 cellGcmGetReportDataLocation(u32 index, u32 location);
+ 
++/* Emit an in-band NV4097_NO_OPERATION host marker word into the guest's active
++ * CellGcmContextData if at least `min_headroom` bytes (>= 8) remain before `end`.
++ * Returns 1 if emitted, 0 if skipped (never overflows `end` or triggers a callback). */
++int cellGcm_emit_host_marker(u32 payload);
++int cellGcm_emit_host_marker_ex(u32 payload, u32 min_headroom);
++
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -2234,6 +2234,7 @@
+ 
+         if ((w & 0xFFFF0000u) == 0xFEAD0000u) {
+             if (sync_only) { why = "present-slot"; break; }
++            rsx_native_char_reset_state(&s_state);
+             const ps3_gp_fifo_span flip_span = ps3_gp_fifo_begin();
+             /* lv1 driver flip: statically-linked libgcm cellGcmSetFlip writes
+              * this word into the FIFO instead of calling any import. Fire the
+@@ -2646,6 +2647,7 @@
+                 if (mfull == 0xEB00u || mfull == 0xEB04u) {
+                     cellGcmQueueUserCommand(vm_read32(dea));
+                 } else if (mfull == 0xE920u || mfull == 0xE924u) {
++                    rsx_native_char_reset_state(&s_state);
+                     cellGcmSetFlipCommand(vm_read32(dea) & 7u);
+                 } else if (subch == 0 || (subch == 1 && !s1_2d)) {
+                     rsx_process_method(&s_state, m, vm_read32(dea));
+@@ -4435,3 +4437,30 @@
+     s_fifo_getoff  = get;
+     s_fifo_calloff = 0;
+ }
++
++int cellGcm_emit_host_marker_ex(u32 payload, u32 min_headroom)
++{
++    if (!vm_base) return 0;
++    if (min_headroom < 8u) min_headroom = 8u;
++    u32 ctx_ea = 0;
++    if (s_gcm_ctx_out_ea) ctx_ea = vm_read32(s_gcm_ctx_out_ea);
++    if (!ctx_ea) ctx_ea = s_gcm_context_ea;
++    if (!ctx_ea) return 0;
++
++    u32 begin   = vm_read32(ctx_ea + 0x0);
++    u32 end     = vm_read32(ctx_ea + 0x4);
++    u32 current = vm_read32(ctx_ea + 0x8);
++    if (!begin || !end || !current || end <= begin) return 0;
++    if (current < begin || current > end || end - current < min_headroom) return 0;
++
++    /* 1-word NV4097_NO_OPERATION (method 0x0100, subch 0, count 1). */
++    vm_write32(current + 0x0, 0x00040100u);
++    vm_write32(current + 0x4, payload);
++    vm_write32(ctx_ea + 0x8, current + 8u);
++    return 1;
++}
++
++int cellGcm_emit_host_marker(u32 payload)
++{
++    return cellGcm_emit_host_marker_ex(payload, 8u);
++}
+diff --git a/libs/video/rsx_d3d12_backend.h b/libs/video/rsx_d3d12_backend.h
+--- a/libs/video/rsx_d3d12_backend.h
++++ b/libs/video/rsx_d3d12_backend.h
+@@ -151,6 +151,47 @@
+ } rsx_d3d12_host_overlay;
+ int rsx_d3d12_backend_set_host_overlay(const rsx_d3d12_host_overlay* overlay);
+ 
++/* Optional host-drawn 3D scene pass, invoked inside d3d12_present() during
++ * command-list replay for draws tagged by an in-band FIFO marker. Runs with
++ * the active RTV, DSV, viewport and scissor already bound at the exact draw
++ * position in the 3D scene. All callbacks run on the render thread. */
++#define RSX_SCENE_ACTION_DREW     1
++#define RSX_SCENE_ACTION_SUPPRESS 2
++
++typedef struct rsx_d3d12_scene_draw_ctx {
++    void* command_list;
++    u32 rtv_format;
++    u32 dsv_format;
++    int has_color;
++    int has_depth;
++    float viewport_x, viewport_y, viewport_w, viewport_h;
++    u32 rt_width, rt_height;
++    u32 frame_index;
++    u32 draw_index;
++    u32 native_char_tag;
++    u32 rt_off;
++    u32 zeta_off;
++    u32 fp_addr;
++    int vs_idx;
++    u32 vertex_count;
++    int blend;
++    u32 cull;
++    u32 depth_key;
++    u32 cmask;
++    u32 tex0_raw;
++    const float* vp_cb_cpu;
++    u32 vp_cb_floats;
++} rsx_d3d12_scene_draw_ctx;
++
++typedef struct rsx_d3d12_scene_pass {
++    void* userdata;
++    int  (*initialize)(void* userdata, void* device, void* queue);
++    void (*begin_frame)(void* userdata, u32 frame_index);
++    int  (*record_draw)(void* userdata, const rsx_d3d12_scene_draw_ctx* ctx);
++    void (*shutdown)(void* userdata);
++} rsx_d3d12_scene_pass;
++int rsx_d3d12_backend_set_scene_pass(const rsx_d3d12_scene_pass* pass);
++
+ /* Shut down the D3D12 backend and release all resources. */
+ void rsx_d3d12_backend_shutdown(void);
+ void rsx_d3d12_backend_flush_shader_cache(void);
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -172,6 +172,7 @@
+      * offscreen surface (demosaic chains its effect passes through local-
+      * memory buffers and composites from them). */
+     u32 rt_off;
++    u32 native_char_tag;
+     /* Which per-draw constant slot this record's constants were written to.
+      * vp_record_cb writes them keyed by the RECORD index, so any pass that
+      * reorders or compacts s_d3d.draws (DRAW_KEEP_TEX, DRAW_LAST_TEX,
+@@ -502,6 +503,18 @@
+ static int s_output_pass_ready;
+ static rsx_d3d12_host_overlay s_host_overlay;
+ static int s_host_overlay_ready;
++static rsx_d3d12_scene_pass s_scene_pass;
++static int s_scene_pass_ready;
++
++int rsx_d3d12_backend_set_scene_pass(const rsx_d3d12_scene_pass* pass)
++{
++    if (s_d3d.device) return -1;
++    if (!pass) { memset(&s_scene_pass, 0, sizeof(s_scene_pass)); return 0; }
++    if (!pass->initialize || !pass->record_draw || !pass->shutdown)
++        return -1;
++    s_scene_pass = *pass;
++    return 0;
++}
+ static rsx_d3d12_swapchain_provider s_swapchain_provider;
+ static rsx_d3d12_present_scene s_pending_scene;
+ static u32 s_pending_scene_zeta;
+@@ -1754,6 +1767,14 @@
+         fprintf(stderr, "[OVERLAY] host overlay ready%c", 10);
+     } else if (s_host_overlay.initialize) {
+         fprintf(stderr, "[OVERLAY] host overlay init failed; continuing without it%c", 10);
++    }
++
++    if (s_scene_pass.initialize &&
++        s_scene_pass.initialize(s_scene_pass.userdata, s_d3d.device, s_d3d.cmd_queue) == 0) {
++        s_scene_pass_ready = 1;
++        fprintf(stderr, "[SCENE_PASS] native 3D scene pass ready%c", 10);
++    } else if (s_scene_pass.initialize) {
++        fprintf(stderr, "[SCENE_PASS] native 3D scene pass init failed; continuing without it%c", 10);
+     }
+ 
+     /* ---------------------------------------------------------------
+@@ -7481,6 +7502,7 @@
+     }
+     if (!s_d3d.vp_cb_mapped[s_d3d.vp_parity] || !st || slot >= MAX_DRAWS) return;
+     if (dr) {
++        dr->native_char_tag = st->native_char_tag;
+         dr_record_zeta(dr, st);
+         dr->shader_window = st->shader_window;
+         for (u32 u = 0; u < RSX_MAX_TEXTURES; ++u) {
+@@ -10564,6 +10586,8 @@
+             int cur_m[3] = {-1, -1, -1};           /* MRT B/C/D: -1 = unbound   */
+             double _rec0 = perf_on() ? perf_now() : 0.0;
+             int seen_small_vp = 0, captured = 0;
++            if (s_scene_pass_ready && s_scene_pass.begin_frame)
++                s_scene_pass.begin_frame(s_scene_pass.userdata, fi);
+             for (u32 d = 0; d < s_d3d.draw_count && d < MAX_DRAWS; d++) {
+                 const D3D12DrawRecord* dr = &s_d3d.draws[d];
+                 if (!dr->is_vp) continue;
+@@ -10852,6 +10876,67 @@
+                           s_d3d.cmd_list, dr->cmask ? bn : 0, brh, FALSE,
+                           (dr->depth_key & 1u) ? &dsv_handle : NULL);
+                   } }
++                int suppress_draw = 0;
++                if (s_scene_pass_ready && s_scene_pass.record_draw && dr->native_char_tag) {
++                    rsx_d3d12_scene_draw_ctx sctx;
++                    memset(&sctx, 0, sizeof(sctx));
++                    sctx.command_list = s_d3d.cmd_list;
++                    sctx.rtv_format = (u32)DXGI_FORMAT_R8G8B8A8_UNORM;
++                    sctx.dsv_format = (u32)DXGI_FORMAT_D24_UNORM_S8_UINT;
++                    sctx.has_color = dr->cmask ? 1 : 0;
++                    sctx.has_depth = (dr->depth_key & 1u) ? 1 : 0;
++                    sctx.viewport_x = dvp_x; sctx.viewport_y = dvp_y;
++                    sctx.viewport_w = dvp_w; sctx.viewport_h = dvp_h;
++                    sctx.rt_width = (cur_rt >= 0) ? s_d3d.off_rt[cur_rt].w : s_d3d.width;
++                    sctx.rt_height = (cur_rt >= 0) ? s_d3d.off_rt[cur_rt].h : s_d3d.height;
++                    sctx.frame_index = fi;
++                    sctx.draw_index = d;
++                    sctx.native_char_tag = dr->native_char_tag;
++                    sctx.rt_off = dr->rt_off;
++                    sctx.zeta_off = dr->zeta_off;
++                    sctx.fp_addr = dr->fp_addr;
++                    sctx.vs_idx = dr->vs_idx;
++                    sctx.vertex_count = dr->vertex_count;
++                    sctx.blend = dr->blend;
++                    sctx.cull = dr->cull;
++                    sctx.depth_key = dr->depth_key;
++                    sctx.cmask = dr->cmask;
++                    sctx.tex0_raw = dr->tex[0].raw;
++                    sctx.vp_cb_cpu = s_d3d.vp_cb_mapped[s_d3d.vp_parity]
++                        ? (const float*)((const char*)s_d3d.vp_cb_mapped[s_d3d.vp_parity]
++                            + (u64)dr->vp_cb_slot * VP_CB_STRIDE)
++                        : NULL;
++                    sctx.vp_cb_floats = VP_CB_STRIDE / 4u;
++                    int action = s_scene_pass.record_draw(s_scene_pass.userdata, &sctx);
++                    if (action & RSX_SCENE_ACTION_DREW) {
++                        s_d3d.cmd_list->lpVtbl->SetGraphicsRootSignature(s_d3d.cmd_list, s_d3d.vp_root_sig);
++                        bound_sampler_page = ~0u;
++                        vp_last_topology = ~0u;
++                        if (!(action & RSX_SCENE_ACTION_SUPPRESS)) {
++                            D3D12_VIEWPORT rvp = {dvp_x, dvp_y, dvp_w, dvp_h, 0.0f, 1.0f};
++                            D3D12_RECT rsc = {(LONG)dvp_x, (LONG)dvp_y,
++                                              (LONG)(dvp_x + dvp_w), (LONG)(dvp_y + dvp_h)};
++                            ID3D12DescriptorHeap* heaps[] = {s_d3d.srv_heap,
++                                                             s_sampler_pages[s_d3d.vp_parity][sampler_page].heap};
++                            s_d3d.cmd_list->lpVtbl->SetPipelineState(s_d3d.cmd_list, dpso ? dpso : vpso);
++                            s_d3d.cmd_list->lpVtbl->RSSetViewports(s_d3d.cmd_list, 1, &rvp);
++                            s_d3d.cmd_list->lpVtbl->RSSetScissorRects(s_d3d.cmd_list, 1, &rsc);
++                            s_d3d.cmd_list->lpVtbl->SetDescriptorHeaps(s_d3d.cmd_list, 2, heaps);
++                            bound_sampler_page = sampler_page;
++                            s_d3d.cmd_list->lpVtbl->SetGraphicsRootDescriptorTable(s_d3d.cmd_list, 3, sh);
++                            s_d3d.cmd_list->lpVtbl->SetGraphicsRootDescriptorTable(s_d3d.cmd_list, 1, gh);
++                            s_d3d.cmd_list->lpVtbl->SetGraphicsRootConstantBufferView(s_d3d.cmd_list, 0,
++                                vp_cb_gpu_base + (u64)dr->vp_cb_slot * VP_CB_STRIDE);
++                            if (s_d3d.vp_fpcb[s_d3d.vp_parity])
++                                s_d3d.cmd_list->lpVtbl->SetGraphicsRootConstantBufferView(s_d3d.cmd_list, 2,
++                                    vp_fpcb_gpu_base + (u64)dr->cb_slot * VP_FPCB_STRIDE);
++                        }
++                    }
++                    if (action & RSX_SCENE_ACTION_SUPPRESS)
++                        suppress_draw = 1;
++                }
++                if (suppress_draw)
++                    continue;
+                 if (dr->topology != vp_last_topology) {
+                     s_d3d.cmd_list->lpVtbl->IASetPrimitiveTopology(
+                         s_d3d.cmd_list, topo_to_d3d(dr->topology));
+@@ -14137,6 +14222,9 @@
+     if (s_host_overlay_ready) {
+         s_host_overlay.shutdown(s_host_overlay.userdata); s_host_overlay_ready = 0;
+     }
++    if (s_scene_pass_ready) {
++        s_scene_pass.shutdown(s_scene_pass.userdata); s_scene_pass_ready = 0;
++    }
+     if (s_d3d.rtv_heap) s_d3d.rtv_heap->lpVtbl->Release(s_d3d.rtv_heap);
+     if (s_d3d.swap_chain) s_d3d.swap_chain->lpVtbl->Release(s_d3d.swap_chain);
+     if (s_d3d.cmd_queue) s_d3d.cmd_queue->lpVtbl->Release(s_d3d.cmd_queue);

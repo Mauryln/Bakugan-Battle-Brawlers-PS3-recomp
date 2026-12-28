@@ -58,6 +58,7 @@
 #endif
 
 #ifdef _WIN32
+#include "game_plugins.h"
 /* timeBeginPeriod: <windows.h> arrives with WIN32_LEAN_AND_MEAN set, which
  * excludes the multimedia timer API, so it is asked for by name -- and after
  * windows.h, since timeapi.h uses UINT. No shim exists off Windows because
@@ -144,6 +145,9 @@ unsigned cellGcm_flip_request_count(void);
 #include "fps_cap.h"
 #include "cutscene_pacing.h"
 #include "d00_overlay.h"
+#include "female_mc_mod.h"
+#include "native_char/mc_bridge.h"
+#include "native_char/d3d12_probe_renderer.h"
 #include "store_patch.h"
 #include "challenge_mode.h"
 #if defined(_WIN32)
@@ -151,6 +155,7 @@ unsigned cellGcm_flip_request_count(void);
 #include "frame_generation.h"
 #include "scene_state.h"
 #include "player_config.h"
+#include "autosave_flow.h"
 #include "third_party/FidelityFX/fidelityfx_boot_report.h"
 #  define rsx_backend_init    rsx_d3d12_backend_init
 #  define rsx_backend_present rsx_d3d12_backend_present
@@ -537,6 +542,7 @@ static void shutdown_subsystems(void)
 #ifdef _WIN32
     if (InterlockedCompareExchange(&s_shutdown_started, 1, 0) != 0)
         return;
+    bakugan::flow::mark_clean_shutdown();
     extern void bakugan_shutdown_video();
     extern void bakugan_input_shutdown();
     bakugan_shutdown_video();
@@ -1322,6 +1328,10 @@ int main(int argc, char** argv)
     /* Pack frozen vertex staging while the owner prepares draw materials.
      * Preserve RSX_PACK_WORKERS=0 as the synchronous diagnostic path. */
     if (!getenv("RSX_PACK_WORKERS")) _putenv_s("RSX_PACK_WORKERS", "2");
+    /* The title's dlmalloc grows via sys_memory_allocate and never calls
+     * sys_memory_free; long multi-battle + shop + deck sessions can exceed
+     * 213 MiB. Use the full 254 MiB available inside 0x10000000..0x20000000. */
+    if (!getenv("PS3_USER_MEM_MB")) _putenv_s("PS3_USER_MEM_MB", "254");
     /* The aborted-first-save stub is hidden once the SFO has set the title id
      * (see below); the name must follow BLES00758/BLUS30356, not be fixed. */
     /* This title needs a quiet log even when stderr is a file or a pipe: the
@@ -1413,12 +1423,12 @@ int main(int argc, char** argv)
     if (requested_resolution && _stricmp(requested_resolution, "1440p") == 0) render_height = 1440;
     if (requested_resolution && _stricmp(requested_resolution, "2160p") == 0) render_height = 2160;
     _putenv_s(PS3_ENV_RENDER_RESOLUTION, (std::to_string(render_height) + "p").c_str());
-    /* NTSC-U ships only English and French audio/menu data. Resolve "auto" to
-     * the host language when it is one of the two, and clamp a stale value
-     * (for example "es" copied from a PAL player.ini) to English. */
+    /* NTSC-U ships English and French audio/menu data, plus optional PT-BR mod.
+     * Resolve "auto" to the host language when supported, and clamp stale PAL
+     * values (for example "es" copied from a PAL player.ini) to English. */
     if (BAKUGAN_REGION_IS_NTSCU) {
         const char* lang = getenv("PS3_LANG");
-        if (!lang || (strcmp(lang, "en") && strcmp(lang, "fr"))) {
+        if (!lang || (strcmp(lang, "en") && strcmp(lang, "fr") && _stricmp(lang, "pt-br"))) {
             const bool french = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_FRENCH;
             _putenv_s("PS3_LANG", french ? "fr" : "en");
         }
@@ -1451,6 +1461,18 @@ int main(int argc, char** argv)
 
     printf("=== ps3recomp game runner ===\n");
 
+#ifdef _WIN32
+    if (bakugan::female_mc::is_enabled()) {
+        if (!getenv("NATIVE_CHAR")) _putenv_s("NATIVE_CHAR", "6");
+        if (!getenv("NATIVE_CHAR_MANIFEST")) {
+            const auto manifest = bakugan::female_mc::resolve_manifest(getenv("PS3_VFS_ROOT"));
+            if (!manifest.empty()) _wputenv_s(L"NATIVE_CHAR_MANIFEST", manifest.c_str());
+        }
+    } else {
+        _putenv_s("NATIVE_CHAR", "0");
+    }
+#endif
+
     if (const char* report = getenv("BAKUGAN_BOOT_REPORT")) {
         if (FILE* file = fopen(report, "wb")) {
             const char* keys[] = {"PS3_DEBUG", "PS3_VERBOSE", "PS3_VFS_ROOT", "PS3_GAMEDATA_ROOT", "PS3_SHADERCACHE",
@@ -1458,9 +1480,9 @@ int main(int argc, char** argv)
                 PS3_ENV_FRAME_GEN, "PS3_FPS_CAP", "PS3_TICK_HZ", "PS3_WINDOW_MODE",
                 "PS3_WINDOW_MONITOR", "PS3_LANG", "PS3_ANISO",
                 "PS3_LOD_BIAS", "PS3_GRADE", "PS3_BUTTON_PROMPTS", "PS3_DS_MUSIC", "PS3_ONLINE_MOD",
-                "PS3_MOD_FEMALE_MC", "PS3_MOD_FEMALE_MC_DIR",
+                "PS3_MOD_FEMALE_MC", "PS3_MOD_FEMALE_MC_DIR", "NATIVE_CHAR", "NATIVE_CHAR_MANIFEST",
                 "SPU_INTERP_UNLIFTED", "RSX_ACCUM_FRAME", "GCM_FULL_FRAMES",
-                "RSX_PACK_WORKERS", "RSX_DXC_PATH", "RSX_VS_DUMP_HASH", "PAD_REPLAY", "PAD_CLOCK",
+                "RSX_PACK_WORKERS", "PS3_USER_MEM_MB", "RSX_DXC_PATH", "RSX_VS_DUMP_HASH", "PAD_REPLAY", "PAD_CLOCK",
                 "PS3_SAVEDATA_CHOICE"};
             for (const char* key : keys)
                 fprintf(file, "%s=%s\n", key, getenv(key) ? getenv(key) : "<unset>");
@@ -1555,6 +1577,34 @@ int main(int argc, char** argv)
     prepare_savedata_root();
 #ifdef _WIN32
     bakugan::challenge_init(player::data_root(), vm_base, patch_vm_size);
+    {
+        bakugan::game_plugins::InitOptions gp;
+        gp.data_root = player::data_root();
+        wchar_t exe_buf[MAX_PATH]{};
+        if (GetModuleFileNameW(nullptr, exe_buf, MAX_PATH) > 0)
+            gp.exe_dir = std::filesystem::path(exe_buf).parent_path();
+#ifdef BAKUGAN_VERSION
+        gp.host_version = BAKUGAN_VERSION;
+#else
+        gp.host_version = "1.5.3.3";
+#endif
+        gp.title_id = BAKUGAN_TITLE_ID;
+        gp.is_ntscu = (BAKUGAN_REGION_IS_NTSCU != 0);
+        gp.vm_base = vm_base;
+        gp.vm_size = patch_vm_size;
+        gp.vfs_root = ppu_vfs_root;
+        const auto ini_path = gp.data_root / L"player.ini";
+        wchar_t dis_buf[1024]{};
+        GetPrivateProfileStringW(L"Plugins", L"Disabled", L"", dis_buf, 1024, ini_path.c_str());
+        const int n = WideCharToMultiByte(CP_UTF8, 0, dis_buf, -1, nullptr, 0, nullptr, nullptr);
+        if (n > 1) {
+            gp.disabled_plugins_csv.resize(static_cast<size_t>(n - 1));
+            WideCharToMultiByte(CP_UTF8, 0, dis_buf, -1, gp.disabled_plugins_csv.data(), n - 1, nullptr, nullptr);
+        }
+        gp.arena_continua_opt_in =
+            GetPrivateProfileIntW(L"Mods", L"ArenaContinua", 0, ini_path.c_str()) != 0;
+        bakugan::game_plugins::initialize(gp);
+    }
 #endif
 
     /* Real title id (BLES00758) and title name, from the game's own PARAM.SFO.
@@ -1617,6 +1667,7 @@ int main(int argc, char** argv)
         bakugan_install_portrait_patch(ppu_vfs_root);
         bakugan_install_portrait_d00_bridge(ppu_vfs_root);
     }
+    bakugan::native_char::install_ppu_hooks();
     extern bool bakugan_install_ds_music_bridge(const char* vfs_root);
     bakugan_install_ds_music_bridge(ppu_vfs_root);
     ppu_sysprx_register();   /* boot-critical CRT */
@@ -1631,6 +1682,9 @@ int main(int argc, char** argv)
      * overlay stands in for it while cellSaveData blocks the guest. */
     extern void bakugan_savedata_overlay_install(const char* vfs_root);
     bakugan_savedata_overlay_install(ppu_vfs_root);
+    bakugan::native_char::register_d3d12_scene_pass();
+    bakugan::flow::init_session_marker();
+    bakugan::flow::install_crash_handler();
     extern bool bakugan_input_install();
     if (!bakugan_input_install()) return 1;
 #endif
@@ -1667,6 +1721,7 @@ int main(int argc, char** argv)
     CloseHandle(frame_clock_handle);
 #ifdef _WIN32
     ps3_guest_perf_shutdown();
+    bakugan::game_plugins::shutdown();
 #endif
 
     /* A title that called sys_process_exit never reaches this line: that path

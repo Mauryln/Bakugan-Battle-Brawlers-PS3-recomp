@@ -1,0 +1,12 @@
+{
+    "id": "arena_continua",
+    "version": "1.4",
+    "kind": "plugin",
+    "api_version": 1,
+    "dll": "BakuganArena.dll",
+    "targets": ["game"],
+    "name_es": "Arena Enhancement",
+    "name_en": "Arena Enhancement",
+    "desc_es": "Mantiene visibles a los combatientes y quita el desenfoque de la arena; anima los lanzamientos con bancos privados generados desde tu propio D00. Actívalo desde Mods y pulsa Jugar. Creado por Placionda (https://www.youtube.com/@placionda).",
+    "desc_en": "Keeps combatants visible and removes arena depth of field; animates throws with private banks generated from your own D00. Enable it from Mods and press Play. Created by Placionda (https://www.youtube.com/@placionda)."
+}

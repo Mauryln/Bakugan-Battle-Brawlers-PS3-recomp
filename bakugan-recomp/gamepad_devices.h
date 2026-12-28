@@ -19,14 +19,23 @@ struct Device {
     std::array<SDL_GamepadButton, 4> face_sources = face_buttons;
     std::array<float, 3> last_accel{0.0f, 0.0f, 0.0f};
     std::array<float, 3> last_gyro{0.0f, 0.0f, 0.0f};
+    std::array<float, 3> prev_raw_accel{0.0f, 0.0f, 0.0f};
+    std::array<float, 3> prev_raw_gyro{0.0f, 0.0f, 0.0f};
     uint64_t sensor_stale_since_ms = 0;
+    uint64_t sensor_zero_since_ms = 0;
     uint64_t sensor_rearm_ms = 0;
+    uint32_t sensor_zero_rearm_attempts = 0;
     uint32_t sensor_bad_samples = 0;
     uint32_t sensor_good_samples = 0;
     bool sensor_has_sample = false;
+    bool sensor_has_raw_sample = false;
     bool sensor_verified_healthy = false;
     bool sensor_corrupt = false;
+    bool sensor_zero_warned = false;
 };
+bool evaluate_device_motion_sample(Device &d, bool got_a, bool got_g,
+                                   std::array<float, 3> &a, std::array<float, 3> &g,
+                                   uint64_t now, bool &out_request_rearm);
 class Gamepads {
     bool initialized = false;
     GamepadProfile filter = GamepadProfile::Count;

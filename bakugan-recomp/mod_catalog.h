@@ -24,7 +24,7 @@ struct ModEntry {
     std::string version;
     std::string tag;
     std::string url;
-    std::string b2_url;
+    std::string gamebanana_url;
     std::string sha256;
     std::string page;
     std::string install_dir;
@@ -38,6 +38,7 @@ struct ModEntry {
     bool pal_only = false;
     bool builtin = false;
     bool enabled = true;
+    std::vector<std::string> fallback_urls;
 };
 
 struct InstalledMeta {
@@ -404,7 +405,27 @@ inline bool is_safe_zip_prefix(std::string_view prefix) {
     return true;
 }
 
-inline bool is_safe_host_url(std::string_view url, bool allow_backblaze) {
+inline bool is_safe_gamebanana_host(std::string_view host) {
+    if (detail::iequals(host, "gamebanana.com"))
+        return true;
+    constexpr std::string_view kSuffix = ".gamebanana.com";
+    if (host.size() <= kSuffix.size())
+        return false;
+    const std::string_view tail = host.substr(host.size() - kSuffix.size());
+    if (!detail::iequals(tail, kSuffix))
+        return false;
+    const std::string_view sub = host.substr(0, host.size() - kSuffix.size());
+    if (sub.empty() || sub.front() == '.' || sub.back() == '.')
+        return false;
+    for (char c : sub) {
+        const unsigned char uc = static_cast<unsigned char>(c);
+        if (!(std::isalnum(uc) || c == '-' || c == '.'))
+            return false;
+    }
+    return true;
+}
+
+inline bool is_safe_host_url(std::string_view url, bool allow_gamebanana) {
     if (url.empty())
         return true;
     constexpr std::string_view kScheme = "https://";
@@ -431,16 +452,8 @@ inline bool is_safe_host_url(std::string_view url, bool allow_backblaze) {
         if (detail::iequals(host, allowed))
             return true;
     }
-    if (allow_backblaze) {
-        static constexpr const char *kBackblazeHosts[] = {
-            "f005.backblazeb2.com",
-            "recomp-storage.s3.us-east-005.backblazeb2.com",
-        };
-        for (const char *allowed : kBackblazeHosts) {
-            if (detail::iequals(host, allowed))
-                return true;
-        }
-    }
+    if (allow_gamebanana && is_safe_gamebanana_host(host))
+        return true;
     return false;
 }
 
@@ -452,13 +465,33 @@ inline bool is_safe_download_url(std::string_view url) {
     return is_safe_host_url(url, true);
 }
 
+inline bool is_html_content_type(std::string_view content_type) {
+    while (!content_type.empty() &&
+           (content_type.front() == ' ' || content_type.front() == '\t')) {
+        content_type.remove_prefix(1);
+    }
+    const size_t semi = content_type.find(';');
+    if (semi != std::string_view::npos)
+        content_type = content_type.substr(0, semi);
+    while (!content_type.empty() &&
+           (content_type.back() == ' ' || content_type.back() == '\t')) {
+        content_type.remove_suffix(1);
+    }
+    return detail::iequals(content_type, "text/html") ||
+           detail::iequals(content_type, "application/xhtml+xml");
+}
+
 inline std::vector<std::string> candidate_download_urls(const ModEntry &entry) {
     std::vector<std::string> urls;
-    if (!entry.b2_url.empty() && is_safe_download_url(entry.b2_url))
-        urls.push_back(entry.b2_url);
-    if (!entry.url.empty() && is_safe_download_url(entry.url) &&
-        std::find(urls.begin(), urls.end(), entry.url) == urls.end())
-        urls.push_back(entry.url);
+    auto push_unique = [&](const std::string &u) {
+        if (!u.empty() && is_safe_download_url(u) &&
+            std::find(urls.begin(), urls.end(), u) == urls.end())
+            urls.push_back(u);
+    };
+    push_unique(entry.gamebanana_url);
+    push_unique(entry.url);
+    for (const auto &fb : entry.fallback_urls)
+        push_unique(fb);
     return urls;
 }
 
@@ -492,7 +525,11 @@ inline bool compare_versions_newer(std::string_view candidate, std::string_view 
     return !a_pre && b_pre;
 }
 
+inline constexpr std::string_view female_mc_port = "1.5.3.3";
+
 inline bool is_port_compatible(const ModEntry &entry, std::string_view current_port_version) {
+    if (entry.kind == "female_mc")
+        return current_port_version == female_mc_port && entry.min_port_version == female_mc_port;
     if (entry.min_port_version.empty())
         return true;
     return !compare_versions_newer(entry.min_port_version, current_port_version);
@@ -503,7 +540,7 @@ inline std::vector<ModEntry> builtin_catalog() {
     mods.push_back({
         "hd_textures", "hd_textures", "2.1", "hd-textures-2.1",
         "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/hd-textures-2.1/bakugan-hd-textures-2.1.zip",
-        "https://f005.backblazeb2.com/file/recomp-storage/mods/hd_textures/2.1/bakugan-hd-textures-2.1.zip",
+        "",
         "937e4791a5b0958ef953748a80ba5f8872a90b1dbfc29ba01d5347d64f32e7ed",
         "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/hd-textures-2.1",
         "hd_textures", "hd_textures/", "1.5.2.9",
@@ -515,7 +552,7 @@ inline std::vector<ModEntry> builtin_catalog() {
     mods.push_back({
         "ds_music", "ds_music", "1.0", "ds-music-1.0",
         "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/ds-music-1.0/bakugan-ds-music-1.0.zip",
-        "https://f005.backblazeb2.com/file/recomp-storage/mods/ds_music/1.0/bakugan-ds-music-1.0.zip",
+        "",
         "1d6458e490c1a5602d7493ffd229afb40a21868a20bdb5c16a389ecd494eb126",
         "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/ds-music-1.0",
         "ds_music", "ds_music/", "1.5.2.9",
@@ -527,7 +564,7 @@ inline std::vector<ModEntry> builtin_catalog() {
     mods.push_back({
         "save_editor", "save_editor", "1.1", "save-editor-1.1",
         "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/save-editor-1.1/bakugan-save-editor-1.1.zip",
-        "https://f005.backblazeb2.com/file/recomp-storage/mods/save_editor/1.1/bakugan-save-editor-1.1.zip",
+        "",
         "2f9c502238beb999b5683a2db61b2409541690f94f06de48a6abc674dee50752",
         "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/save-editor-1.1",
         "save_editor", "", "",
@@ -551,26 +588,23 @@ inline std::vector<ModEntry> builtin_catalog() {
     mods.push_back({
         "alice_hal_g", "extra_players", "1.1", "alice-hal-g-1.1",
         "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/alice-hal-g-1.1/bakugan-alice-hal-g-1.1.zip",
-        "https://f005.backblazeb2.com/file/recomp-storage/mods/alice_hal_g/1.1/bakugan-alice-hal-g-1.1.zip",
+        "",
         "34a31ad981700a66ba990d209389cc53eadde7ab9f2c0003477380c08a085856",
         "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/alice-hal-g-1.1",
         "alice_hal_g", "alice_hal_g/", "1.5.3",
         "Alice y Hal-G jugables", "Playable Alice & Hal-G",
         "Añade a Alice y Hal-G como personajes seleccionables en la Arena de batalla con voces (PAL BLES00758 y NTSC-U BLUS30356).",
         "Adds Alice and Hal-G as selectable Battle Arena characters with voices (PAL BLES00758 and NTSC-U BLUS30356).",
-        14, false, true, true
+        21, false, true, true
     });
     mods.push_back({
-        "female_mc", "female_mc", "1.0", "female-mc-1.0",
-        "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/female-mc-1.0/bakugan-female-mc-1.0.zip",
-        "https://f005.backblazeb2.com/file/recomp-storage/mods/female_mc/1.0/bakugan-female-mc-1.0.zip",
-        "3c28b5d74fcf8f557ccafc536467ea5409ea4ecaff8cbebab4b5e914a0939741",
-        "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/female-mc-1.0",
-        "female_mc", "female_mc/", "1.5.3",
+        "female_mc", "female_mc", "1.1", "", "", "", "",
+        "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods",
+        "female_mc", "female_mc/", "1.5.3.3",
         "Protagonista femenina", "Female Protagonist",
         "Sustituye al protagonista editable por una protagonista femenina con 24 selectores, color por atributo, animaciones ajustadas y voces en los 7 idiomas. No modifica partidas ni archivos originales.",
         "Replaces the editable protagonist with a female protagonist with all 24 selectors, attribute colors, adapted animations and voices in the 7 languages. Saves and original files stay untouched.",
-        39, true, true
+        46, true, true
     });
     mods.push_back({
         "online_multiplayer", "online_multiplayer", "", "", "", "", "", "",
@@ -583,7 +617,7 @@ inline std::vector<ModEntry> builtin_catalog() {
     mods.push_back({
         "anime_cards", "anime_cards", "1.1", "anime-cards-1.1",
         "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/anime-cards-1.1/bakugan-anime-cards-1.1.zip",
-        "https://f005.backblazeb2.com/file/recomp-storage/mods/anime_cards/1.1/bakugan-anime-cards-1.1.zip",
+        "",
         "1ba8e64515bf66cc555780fe9a780144fb011b10880ed60781935d4fe3eb628b",
         "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/anime-cards-1.1",
         "anime_cards", "anime_cards/", "1.5.3.2",
@@ -593,17 +627,21 @@ inline std::vector<ModEntry> builtin_catalog() {
         9, false, true
     });
     mods.push_back({
-        "challenge_mode", "challenge_mode", "1.0", "", "", "", "", "",
-        "challenge_mode", "", "",
+        "challenge_mode", "challenge_mode", "1.1", "challenge-mode-1.1",
+        "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/challenge-mode-1.1/bakugan-challenge-mode-1.1.zip",
+        "",
+        "7373d7181f6de9e75953ab0014167031d36e441922c23f8875cc72b137977da2",
+        "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/challenge-mode-1.1",
+        "challenge_mode", "challenge_mode/", "1.5.3",
         "Dificultades", "Difficulty Modes",
-        "Elige Hard, Nuzlocke o Randomlock. Vuelve a Normal para desactivar el mod. Pulsa Guardar o Jugar para aplicar los cambios.",
-        "Choose Hard, Nuzlocke or Randomlock. Select Normal to disable the mod. Press Save or Play to apply your changes.",
+        "Modo Hard con progresión por torneo, precios x1.5, rivales más fuertes e IA difícil. Nuzlocke y Randomlock se activarán en la v1.2.",
+        "Hard mode with per-tournament progression, 1.5x prices, stronger opponents and Hard AI. Nuzlocke and Randomlock unlock in v1.2.",
         0, false, true
     });
     mods.push_back({
         "themes", "plugin", "1.0", "themes-1.0",
         "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/themes-1.0/bakugan-themes-1.0.zip",
-        "https://f005.backblazeb2.com/file/recomp-storage/mods/themes/1.0/bakugan-themes-1.0.zip",
+        "",
         "b60f903b155f52229c942f99af53b61cdda4b7b263fb2e89447ec2863b947472",
         "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/themes-1.0",
         "themes", "themes/", "1.5.3.2",
@@ -638,8 +676,23 @@ inline bool parse_mod_object(detail::JsonCursor &cur, ModEntry &entry) {
             if (!cur.parse_string(entry.tag)) return false;
         } else if (key == "url") {
             if (!cur.parse_string(entry.url)) return false;
+        } else if (key == "gamebanana_url") {
+            if (!cur.parse_string(entry.gamebanana_url)) return false;
+        } else if (key == "fallback_urls") {
+            if (!cur.consume('[')) return false;
+            if (!cur.consume(']')) {
+                for (;;) {
+                    std::string fb;
+                    if (!cur.parse_string(fb)) return false;
+                    if (!fb.empty())
+                        entry.fallback_urls.push_back(std::move(fb));
+                    if (cur.consume(']')) break;
+                    if (!cur.consume(',')) return false;
+                }
+            }
         } else if (key == "b2_url") {
-            if (!cur.parse_string(entry.b2_url)) return false;
+            std::string ignored_b2;
+            if (!cur.parse_string(ignored_b2)) return false;
         } else if (key == "sha256") {
             if (!cur.parse_string(entry.sha256)) return false;
         } else if (key == "page") {
@@ -692,9 +745,13 @@ inline bool is_valid_entry(const ModEntry &e) {
         return false;
     if (!e.url.empty() && !is_safe_download_url(e.url))
         return false;
-    if (!e.b2_url.empty() && !is_safe_download_url(e.b2_url))
+    if (!e.gamebanana_url.empty() && !is_safe_download_url(e.gamebanana_url))
         return false;
-    if (!e.page.empty() && !is_safe_github_url(e.page))
+    for (const auto &fb : e.fallback_urls) {
+        if (!fb.empty() && !is_safe_download_url(fb))
+            return false;
+    }
+    if (!e.page.empty() && !is_safe_download_url(e.page))
         return false;
     return true;
 }
@@ -753,6 +810,14 @@ inline bool parse_catalog_json(std::string_view json, std::vector<ModEntry> &out
 inline std::vector<ModEntry> merge_catalog(const std::vector<ModEntry> &remote) {
     std::vector<ModEntry> merged = builtin_catalog();
     for (const auto &r : remote) {
+        // Older catalogs advertise the legacy D00 pack as coming soon.
+        if (r.id == "female_mc" || r.kind == "female_mc" || detail::iequals(r.install_dir, "female_mc")) {
+            if (r.id != "female_mc" || r.kind != r.id || r.install_dir != r.id ||
+                r.zip_prefix != "female_mc/" || !r.pal_only || r.min_port_version != female_mc_port ||
+                r.version.empty() || compare_versions_newer("1.1", r.version) ||
+                (!candidate_download_urls(r).empty() && r.sha256.empty()))
+                continue;
+        }
         if (!is_valid_entry(r))
             continue;
         auto it = std::find_if(merged.begin(), merged.end(),
@@ -760,7 +825,8 @@ inline std::vector<ModEntry> merge_catalog(const std::vector<ModEntry> &remote) 
         if (it != merged.end()) {
             ModEntry updated = r;
             updated.builtin = true;
-            if (updated.b2_url.empty()) updated.b2_url = it->b2_url;
+            if (updated.gamebanana_url.empty()) updated.gamebanana_url = it->gamebanana_url;
+            if (updated.fallback_urls.empty()) updated.fallback_urls = it->fallback_urls;
             if (updated.kind.empty()) updated.kind = it->kind;
             if (updated.install_dir.empty()) updated.install_dir = it->install_dir;
             if (updated.name_es.empty()) updated.name_es = it->name_es;
@@ -862,7 +928,7 @@ inline bool write_installed_meta(const std::filesystem::path &mod_dir,
 }
 
 inline bool has_update(const ModEntry &entry, const InstalledMeta &local) {
-    if (!local.installed || (entry.url.empty() && entry.b2_url.empty()))
+    if (!local.installed || (entry.url.empty() && entry.gamebanana_url.empty()))
         return false;
     if (!local.version.empty() && !entry.version.empty())
         return compare_versions_newer(entry.version, local.version);

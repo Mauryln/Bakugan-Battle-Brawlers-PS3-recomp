@@ -1,0 +1,89 @@
+diff --git a/runtime/syscalls/sys_memory.c b/runtime/syscalls/sys_memory.c
+index 66eef25..d429bcd 100644
+--- a/runtime/syscalls/sys_memory.c
++++ b/runtime/syscalls/sys_memory.c
+@@ -4,6 +4,7 @@
+ 
+ #include "sys_memory.h"
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ #include "../../include/ps3emu/log_first.h"   /* relative: tools/test_*memory*.py compile this file alone */
+ 
+@@ -18,8 +19,26 @@ sys_mmapper_shared_info  g_sys_mmapper_shared[SYS_MMAPPER_SHARED_MAX];
+  * Starts after a reasonable offset to avoid the low addresses used by ELF. */
+ uint32_t g_sys_mem_bump_ptr = 0;
+ 
+-/* Total user memory size (default 213 MB, after kernel reservation) */
+-#define SYS_MEM_USER_TOTAL  (213 * 1024 * 1024)
++/* Total user memory size (default 213 MB, after kernel reservation).
++ * Ports whose guest dlmalloc never calls sys_memory_free may opt into up to
++ * 254 MB via PS3_USER_MEM_MB, staying strictly inside 0x10000000..0x20000000
++ * minus the 1 MB TLS window. */
++#define SYS_MEM_USER_TOTAL      (213u * 1024u * 1024u)
++#define SYS_MEM_USER_TOTAL_MAX  (254u * 1024u * 1024u)
++
++static uint32_t sys_memory_user_total(void)
++{
++    const char* env = getenv("PS3_USER_MEM_MB");
++    if (!env || !*env)
++        return SYS_MEM_USER_TOTAL;
++    char* end = NULL;
++    unsigned long mb = strtoul(env, &end, 10);
++    if (end == env || mb < 213ul)
++        return SYS_MEM_USER_TOTAL;
++    if (mb > 254ul)
++        mb = 254ul;
++    return (uint32_t)(mb * 1024ul * 1024ul);
++}
+ 
+ /* LV2 user memory and mapper reservations occupy separate address domains.
+  * User allocations start above the executable region. Mapper addresses may
+@@ -111,16 +130,32 @@ int64_t sys_memory_allocate(ppu_context* ctx)
+     if (!requested || requested > UINT32_MAX || !rounded || rounded > UINT32_MAX)
+         return (int64_t)(int32_t)CELL_EINVAL;
+     uint32_t size = (uint32_t)rounded;
++    uint32_t user_total = sys_memory_user_total();
+     bump_lock();
+-    if (size > SYS_MEM_USER_TOTAL - s_total_allocated) {
+-        bump_unlock(); return (int64_t)(int32_t)CELL_ENOMEM;
++    if (s_total_allocated > user_total || size > user_total - s_total_allocated) {
++        uint32_t cur_total = s_total_allocated;
++        bump_unlock();
++        fprintf(stderr, "[sys_memory] allocate FAIL(cap) size=0x%X flags=0x%X used=0x%X limit=0x%X\n",
++                size, flags, cur_total, user_total);
++        return (int64_t)(int32_t)CELL_ENOMEM;
+     }
+     int slot = -1;
+     for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; ++i)
+         if (!g_sys_mem_allocs[i].active) { slot = i; break; }
+     uint32_t addr = slot < 0 ? 0 : user_address(size, alignment);
+-    if (!addr || vm_commit(addr, size) != CELL_OK) {
+-        bump_unlock(); return (int64_t)(int32_t)CELL_ENOMEM;
++    int32_t commit_rc = addr ? vm_commit(addr, size) : CELL_ENOMEM;
++    if (!addr || commit_rc != CELL_OK) {
++        uint32_t cur_total = s_total_allocated;
++        bump_unlock();
++#ifdef _WIN32
++        unsigned long win_err = (addr && commit_rc != CELL_OK) ? (unsigned long)GetLastError() : 0ul;
++        fprintf(stderr, "[sys_memory] allocate FAIL(va/commit) size=0x%X flags=0x%X used=0x%X limit=0x%X slot=%d addr=0x%08X rc=0x%X winerr=%lu\n",
++                size, flags, cur_total, user_total, slot, addr, (unsigned)commit_rc, win_err);
++#else
++        fprintf(stderr, "[sys_memory] allocate FAIL(va/commit) size=0x%X flags=0x%X used=0x%X limit=0x%X slot=%d addr=0x%08X rc=0x%X\n",
++                size, flags, cur_total, user_total, slot, addr, (unsigned)commit_rc);
++#endif
++        return (int64_t)(int32_t)CELL_ENOMEM;
+     }
+     memset(vm_to_host(addr), 0, size);
+     sys_mem_alloc_info* a = &g_sys_mem_allocs[slot];
+@@ -165,8 +200,8 @@ int64_t sys_memory_get_user_memory_size(ppu_context* ctx)
+ 
+     fprintf(stderr, "[sys_memory] get_user_memory_size()\n");
+     if (out_addr != 0) {
+-        uint32_t total = SYS_MEM_USER_TOTAL;
+-        uint32_t avail = total - s_total_allocated;
++        uint32_t total = sys_memory_user_total();
++        uint32_t avail = (s_total_allocated < total) ? (total - s_total_allocated) : 0u;
+         write_be32(out_addr + 0, total);
+         write_be32(out_addr + 4, avail);
+     }

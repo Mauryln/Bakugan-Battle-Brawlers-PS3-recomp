@@ -7,7 +7,9 @@
 #include "input_model.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <string_view>
+#include <unordered_set>
 namespace player {
 std::wstring utf8_wide(const std::string &s) {
     if (s.empty())
@@ -18,19 +20,84 @@ std::wstring utf8_wide(const std::string &s) {
         MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), n);
     return w;
 }
+static void load_optional_controller_db() {
+    char exe[MAX_PATH]{};
+    DWORD n = GetModuleFileNameA(nullptr, exe, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH)
+        return;
+    std::string dir(exe, n);
+    const size_t slash = dir.find_last_of("\\/");
+    if (slash == std::string::npos)
+        return;
+    dir.resize(slash + 1);
+    const std::string db = dir + "gamecontrollerdb.txt";
+    if (GetFileAttributesA(db.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        const int added = SDL_AddGamepadMappingsFromFile(db.c_str());
+        if (added > 0)
+            fprintf(stderr, "[input] loaded %d mappings from gamecontrollerdb.txt\n", added);
+    }
+}
+
+static void ensure_unmapped_joysticks_mapped() {
+    static std::unordered_set<std::string> attempted_guids;
+    int joy_count = 0;
+    SDL_JoystickID *jids = SDL_GetJoysticks(&joy_count);
+    for (int i = 0; jids && i < joy_count; ++i) {
+        const SDL_JoystickID jid = jids[i];
+        if (SDL_IsGamepad(jid))
+            continue;
+        char guid_buf[64]{};
+        SDL_GUIDToString(SDL_GetJoystickGUIDForID(jid), guid_buf, sizeof guid_buf);
+        if (!guid_buf[0] || !attempted_guids.insert(guid_buf).second)
+            continue;
+        const char *raw_name = SDL_GetJoystickNameForID(jid);
+        std::string safe_name = (raw_name && raw_name[0]) ? raw_name : "Generic USB Controller";
+        for (char &ch : safe_name) {
+            if (ch == ',' || ch == '\r' || ch == '\n')
+                ch = ' ';
+        }
+        const std::string mapping =
+            std::string(guid_buf) + "," + safe_name +
+            ",platform:Windows,a:b0,b:b1,x:b2,y:b3,leftshoulder:b4,rightshoulder:b5,"
+            "back:b6,start:b7,leftstick:b8,rightstick:b9,"
+            "dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8,"
+            "leftx:a0,lefty:a1,rightx:a2,righty:a3,lefttrigger:a4,righttrigger:a5,";
+        const int rc = SDL_AddGamepadMapping(mapping.c_str());
+        fprintf(stderr, "[input] fallback mapping for unmapped joystick '%s' guid=%s rc=%d\n",
+                safe_name.c_str(), guid_buf, rc);
+    }
+    SDL_free(jids);
+}
+
 bool Gamepads::init(std::string &error, GamepadProfile only) {
     filter = only;
+    if (initialized) {
+        refresh();
+        return true;
+    }
     SDL_SetMainReady();
     /* There is no SDL video window. The owner separately filters host focus. */
-    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
-    SDL_SetHint(SDL_HINT_JOYSTICK_THREAD, "1");
-    SDL_SetHint(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "1");
-    if (!SDL_Init(SDL_INIT_GAMEPAD)) {
+    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1", SDL_HINT_DEFAULT);
+    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_THREAD, "1", SDL_HINT_DEFAULT);
+    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "1", SDL_HINT_DEFAULT);
+    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_HIDAPI, "1", SDL_HINT_DEFAULT);
+    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_HIDAPI_PS3, "1", SDL_HINT_DEFAULT);
+    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_HIDAPI_PS4, "1", SDL_HINT_DEFAULT);
+    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_HIDAPI_PS5, "1", SDL_HINT_DEFAULT);
+    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_HIDAPI_SWITCH, "1", SDL_HINT_DEFAULT);
+    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_HIDAPI_GAMECUBE, "1", SDL_HINT_DEFAULT);
+    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_RAWINPUT, "1", SDL_HINT_DEFAULT);
+    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_DIRECTINPUT, "1", SDL_HINT_DEFAULT);
+    SDL_SetHintWithPriority(SDL_HINT_XINPUT_ENABLED, "1", SDL_HINT_DEFAULT);
+    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_WGI, "1", SDL_HINT_DEFAULT);
+    if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK)) {
         error = SDL_GetError();
         return false;
     }
     initialized = true;
     SDL_SetGamepadEventsEnabled(false);
+    SDL_SetJoystickEventsEnabled(false);
+    load_optional_controller_db();
     refresh();
     return true;
 }
@@ -118,6 +185,9 @@ bool gamepad_button_down(const Device &d, SDL_GamepadButton position) {
 void Gamepads::refresh() {
     if (!initialized)
         return;
+    static std::unordered_set<SDL_JoystickID> logged_open_failures;
+    SDL_UpdateJoysticks();
+    ensure_unmapped_joysticks_mapped();
     SDL_UpdateGamepads();
     int count = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&count);
@@ -126,6 +196,7 @@ void Gamepads::refresh() {
             return id == it->id;
         });
         if (!present || !SDL_GamepadConnected(it->handle)) {
+            logged_open_failures.erase(it->id);
             SDL_CloseGamepad(it->handle);
             it = items.erase(it);
         } else {
@@ -144,8 +215,14 @@ void Gamepads::refresh() {
             if (gamepad_profile_from_type(type) != filter) continue;
         }
         SDL_Gamepad *handle = SDL_OpenGamepad(ids[i]);
-        if (!handle)
+        if (!handle) {
+            if (logged_open_failures.insert(ids[i]).second) {
+                fprintf(stderr, "[input] SDL_OpenGamepad(id=%u) failed: %s\n",
+                        static_cast<unsigned>(ids[i]), SDL_GetError());
+            }
             continue;
+        }
+        logged_open_failures.erase(ids[i]);
         Device d;
         d.id = ids[i];
         d.handle = handle;
@@ -211,15 +288,10 @@ static void rearm_device_sensors(Device &d) {
     d.sensors_enabled = (!d.accel || SDL_GamepadSensorEnabled(d.handle, SDL_SENSOR_ACCEL)) &&
                         (!d.gyro || SDL_GamepadSensorEnabled(d.handle, SDL_SENSOR_GYRO));
 }
-bool Gamepads::motion(Device *d, std::array<float, 3> &a, std::array<float, 3> &g) {
-    a = {0.0f, 9.80665f, 0.0f};
-    g = {0.0f, 0.0f, 0.0f};
-    if (!d || d->sensor_corrupt || (!d->gyro && !d->accel))
-        return false;
-    if (!d->sensors_enabled && !enable_device_sensors(*d))
-        return false;
-    bool got_a = d->accel && SDL_GetGamepadSensorData(d->handle, SDL_SENSOR_ACCEL, a.data(), 3);
-    bool got_g = d->gyro && SDL_GetGamepadSensorData(d->handle, SDL_SENSOR_GYRO, g.data(), 3);
+bool evaluate_device_motion_sample(Device &d, bool got_a, bool got_g,
+                                   std::array<float, 3> &a, std::array<float, 3> &g,
+                                   uint64_t now, bool &out_request_rearm) {
+    out_request_rearm = false;
     if (!got_a)
         a = {0.0f, 9.80665f, 0.0f};
     if (!got_g)
@@ -227,74 +299,122 @@ bool Gamepads::motion(Device *d, std::array<float, 3> &a, std::array<float, 3> &
     if (!(got_g || got_a) || !finite_motion(a, g))
         return false;
 
-    const uint64_t now = GetTickCount64();
     const bool accel_zero = got_a && a[0] == 0.0f && a[1] == 0.0f && a[2] == 0.0f;
     const bool gyro_zero = !got_g || (g[0] == 0.0f && g[1] == 0.0f && g[2] == 0.0f);
     if (accel_zero && gyro_zero) {
         // Real gravity is ~9.81 m/s^2; exact (0,0,0) means the IMU has not
         // sent its first packet yet or was powered off in hardware.
-        if (d->sensor_stale_since_ms == 0)
-            d->sensor_stale_since_ms = now;
-        else if (now - d->sensor_stale_since_ms >= 250 && now - d->sensor_rearm_ms >= 1000) {
-            rearm_device_sensors(*d);
-            d->sensor_rearm_ms = now;
-            d->sensor_stale_since_ms = now;
+        if (d.sensor_zero_since_ms == 0)
+            d.sensor_zero_since_ms = now;
+        if (now >= d.sensor_zero_since_ms && now - d.sensor_zero_since_ms >= 1000) {
+            if (!d.sensor_zero_warned) {
+                d.sensor_zero_warned = true;
+                std::fprintf(stderr,
+                             "[input] IMU on \"%s\" returned (0,0,0) for >1s; attempting sensor re-enable\n",
+                             d.name.c_str());
+            }
+            constexpr uint32_t kMaxZeroRearmAttempts = 3;
+            if (d.sensor_zero_rearm_attempts < kMaxZeroRearmAttempts &&
+                (d.sensor_rearm_ms == 0 || (now >= d.sensor_rearm_ms && now - d.sensor_rearm_ms >= 1000))) {
+                out_request_rearm = true;
+                d.sensor_rearm_ms = now;
+                ++d.sensor_zero_rearm_attempts;
+            }
         }
         a = {0.0f, 9.80665f, 0.0f};
         g = {0.0f, 0.0f, 0.0f};
         return false;
     }
 
+    d.sensor_zero_since_ms = 0;
+    d.sensor_zero_warned = false;
+    d.sensor_zero_rearm_attempts = 0;
+
+    // Only advance quarantine/health counters on genuinely new sensor packets so
+    // polling at 4 ms cannot amplify a single repeated Bluetooth packet into a trip.
+    const bool is_new_sample = !d.sensor_has_raw_sample ||
+                               a != d.prev_raw_accel || g != d.prev_raw_gyro;
+    const float a_jump = d.sensor_has_raw_sample
+        ? std::hypot(a[0] - d.prev_raw_accel[0], a[1] - d.prev_raw_accel[1], a[2] - d.prev_raw_accel[2])
+        : 0.0f;
+    d.prev_raw_accel = a;
+    d.prev_raw_gyro = g;
+    d.sensor_has_raw_sample = true;
+
     // Some third-party Bluetooth DS4 controllers emit corrupt/saturated IMU
-    // packets (e.g. >2.5G or >800 deg/s while stationary). Quarantine them
-    // during initial bring-up, but once a device proves a healthy 1G baseline
-    // never drop vigorous real shakes (Switch Pro easily reaches 4G / 16+ rad/s).
-    if (!d->sensor_verified_healthy) {
+    // packets (e.g. >2.5G or >800 deg/s while stationary). Temporarily suppress
+    // bad samples during initial bring-up without permanently disabling sensors,
+    // so picking up or moving a genuine controller recovers once a 1G baseline arrives.
+    if (!d.sensor_verified_healthy || d.sensor_corrupt) {
         const float a_mag = std::hypot(a[0], a[1], a[2]);
         const float g_mag = std::hypot(g[0], g[1], g[2]);
-        const float a_jump = d->sensor_has_sample
-            ? std::hypot(a[0] - d->last_accel[0], a[1] - d->last_accel[1], a[2] - d->last_accel[2])
-            : 0.0f;
         const bool bad_sample = (got_a && a_mag > 25.0f) || (got_g && g_mag > 14.0f) ||
                                 (got_a && got_g && a_jump > 18.0f && g_mag > 8.0f);
         if (bad_sample) {
-            d->sensor_good_samples = 0;
-            if (++d->sensor_bad_samples >= 6) {
-                d->sensor_corrupt = true;
-                d->gyro = false;
-                d->accel = false;
-                d->sensors_enabled = false;
-                std::fprintf(stderr,
-                             "[input] disabling corrupt/uncalibrated IMU on \"%s\" (|a|=%.1f m/s^2 |g|=%.1f rad/s)\n",
-                             d->name.c_str(), a_mag, g_mag);
+            if (is_new_sample) {
+                d.sensor_good_samples = 0;
+                if (++d.sensor_bad_samples >= 6 && !d.sensor_corrupt) {
+                    d.sensor_corrupt = true;
+                    std::fprintf(stderr,
+                                 "[input] temporarily quarantining noisy/uncalibrated IMU on \"%s\" "
+                                 "(|a|=%.1f m/s^2 |g|=%.1f rad/s); will recover on valid 1G baseline\n",
+                                 d.name.c_str(), a_mag, g_mag);
+                }
             }
             a = {0.0f, 9.80665f, 0.0f};
             g = {0.0f, 0.0f, 0.0f};
             return false;
         }
-        if ((!got_a || (a_mag >= 6.0f && a_mag <= 14.0f)) && (!got_g || g_mag <= 4.0f)) {
-            if (++d->sensor_good_samples >= 8) {
-                d->sensor_verified_healthy = true;
-                d->sensor_bad_samples = 0;
+        if (is_new_sample &&
+            (!got_a || (a_mag >= 6.0f && a_mag <= 14.0f)) && (!got_g || g_mag <= 4.0f)) {
+            if (++d.sensor_good_samples >= 8) {
+                if (d.sensor_corrupt) {
+                    std::fprintf(stderr, "[input] IMU on \"%s\" recovered with valid 1G baseline\n",
+                                 d.name.c_str());
+                }
+                d.sensor_corrupt = false;
+                d.sensor_verified_healthy = true;
+                d.sensor_bad_samples = 0;
             }
+        }
+        if (d.sensor_corrupt) {
+            a = {0.0f, 9.80665f, 0.0f};
+            g = {0.0f, 0.0f, 0.0f};
+            return false;
         }
     }
 
-    if (d->sensor_has_sample && a == d->last_accel && g == d->last_gyro) {
-        if (d->sensor_stale_since_ms == 0)
-            d->sensor_stale_since_ms = now;
-        else if (now - d->sensor_stale_since_ms >= 500 && now - d->sensor_rearm_ms >= 1000) {
-            rearm_device_sensors(*d);
-            d->sensor_rearm_ms = now;
-            d->sensor_stale_since_ms = now;
+    if (d.sensor_has_sample && a == d.last_accel && g == d.last_gyro) {
+        if (d.sensor_stale_since_ms == 0)
+            d.sensor_stale_since_ms = now;
+        else if (now >= d.sensor_stale_since_ms && now - d.sensor_stale_since_ms >= 500 &&
+                 (d.sensor_rearm_ms == 0 || (now >= d.sensor_rearm_ms && now - d.sensor_rearm_ms >= 1000))) {
+            out_request_rearm = true;
+            d.sensor_rearm_ms = now;
+            d.sensor_stale_since_ms = now;
         }
     } else {
-        d->last_accel = a;
-        d->last_gyro = g;
-        d->sensor_has_sample = true;
-        d->sensor_stale_since_ms = 0;
+        d.last_accel = a;
+        d.last_gyro = g;
+        d.sensor_has_sample = true;
+        d.sensor_stale_since_ms = 0;
     }
     return true;
+}
+bool Gamepads::motion(Device *d, std::array<float, 3> &a, std::array<float, 3> &g) {
+    a = {0.0f, 9.80665f, 0.0f};
+    g = {0.0f, 0.0f, 0.0f};
+    if (!d || (!d->gyro && !d->accel))
+        return false;
+    if (!d->sensors_enabled && !enable_device_sensors(*d))
+        return false;
+    bool got_a = d->accel && SDL_GetGamepadSensorData(d->handle, SDL_SENSOR_ACCEL, a.data(), 3);
+    bool got_g = d->gyro && SDL_GetGamepadSensorData(d->handle, SDL_SENSOR_GYRO, g.data(), 3);
+    bool request_rearm = false;
+    const bool ok = evaluate_device_motion_sample(*d, got_a, got_g, a, g, GetTickCount64(), request_rearm);
+    if (request_rearm)
+        rearm_device_sensors(*d);
+    return ok;
 }
 void Gamepads::close(bool quit_subsystem) {
     for (auto &d : items) {
@@ -304,7 +424,7 @@ void Gamepads::close(bool quit_subsystem) {
     }
     items.clear();
     if (initialized && quit_subsystem)
-        SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+        SDL_QuitSubSystem(SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK);
     initialized = false;
 }
 float binding_strength(Binding b, SDL_Gamepad *pad, bool keyboard, float deadzone) {

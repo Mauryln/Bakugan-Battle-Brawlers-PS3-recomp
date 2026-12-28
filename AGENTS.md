@@ -141,15 +141,14 @@ draw manifest for rendering changes.
 
 Read `docs/MODS_DEV.md` before touching mods. Hard rules:
 
-- New mods and mod updates must work on the **current published port** by
-  downloading, installing and enabling them from the launcher. **Never rebuild
-  1.5.3.2 into a 1.5.3.3 release or modify `BakuganRecomp`/`BakuganLauncher`
-  (main.cpp, stubs, game plugin loaders, player.ini fields, new Ajustes
-  switches, d00 mount hooks) just to make a mod work.**
-- Use only extension points already in the published build: the existing
-  launcher plugin ABI v1 (`plugin_abi.h`, `kind: "plugin"`, `api_version: 1`,
-  `targets: ["launcher"]`) or data-only mod paths. Do not add a generic game
-  plugin loader for a mod.
+- Prefer mods and mod updates that work on the **current published port** by
+  downloading, installing and enabling them from the launcher. For the next
+  release (1.5.3.3), bounded changes to `BakuganRecomp`/`BakuganLauncher`
+  (main.cpp, stubs, game plugin loaders, player.ini fields, Ajustes switches,
+  d00 mount hooks) are allowed.
+- Available extension points: the launcher plugin ABI v1 (`plugin_abi.h`,
+  `kind: "plugin"`, `api_version: 1`, `targets: ["launcher"]`), data-only mod
+  paths, and game plugin loaders when a mod needs them.
 - The only mod switch is the existing **Mods → Activar este mod** checkbox.
   Do not add a second per-mod switch to the launcher. Launcher plugins load at
   launcher startup and are applied on restart; mods that use them require

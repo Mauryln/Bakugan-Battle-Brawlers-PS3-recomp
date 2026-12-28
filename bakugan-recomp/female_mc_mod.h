@@ -3,8 +3,11 @@
 #include "d00_overlay.h"
 #include <algorithm>
 #include <array>
+#include <cctype>
+#include <cstdio>
 #include <filesystem>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -52,7 +55,33 @@ inline std::string resolve_dir(const char *vfs_root) {
     return {};
 }
 
-inline bool mount(D00Overlay &archive, const std::string &bin_path, const std::string &mod_dir) {
+inline std::filesystem::path resolve_manifest(const char *vfs_root) {
+    namespace fs = std::filesystem;
+    const fs::path mod = resolve_dir(vfs_root);
+    const fs::path exe = d00_detail::executable_dir();
+    const fs::path assets = fs::path("assets") / "female_mc";
+    std::vector<fs::path> roots;
+    if (!mod.empty()) roots = {mod, mod / assets, mod / "assets"};
+    if (!exe.empty()) {
+        roots.push_back(exe / assets);
+        roots.push_back(exe / "female_mc");
+        roots.push_back(exe);
+        roots.push_back(exe.parent_path().parent_path() / assets);
+    }
+    if (vfs_root && *vfs_root) roots.push_back(fs::path(vfs_root).parent_path() / assets);
+    roots.push_back(assets);
+    std::error_code ec;
+    for (const auto &root : roots) {
+        const auto file = root / "character.json";
+        if (fs::is_regular_file(file, ec)) return fs::absolute(file, ec);
+    }
+    return {};
+}
+
+enum class MountScope { full, voices_only };
+
+inline bool mount(D00Overlay &archive, const std::string &bin_path, const std::string &mod_dir,
+                  MountScope scope = MountScope::full) {
     using namespace d00_detail;
     if (mod_dir.empty()) return false;
     const std::filesystem::path root(mod_dir);
@@ -62,17 +91,40 @@ inline bool mount(D00Overlay &archive, const std::string &bin_path, const std::s
         std::vector<uint8_t> bytes;
     };
     std::vector<Item> items;
-    const auto d00_dir = root / "d00";
-    if (!std::filesystem::is_directory(d00_dir, ec)) return false;
-    for (const auto &entry : std::filesystem::directory_iterator(d00_dir, ec)) {
-        if (!entry.is_regular_file(ec)) continue;
-        uint32_t index = 0;
-        if (!parse_index_filename(entry.path().filename().string(), index)) continue;
-        std::vector<uint8_t> bytes;
-        if (!read_file_bytes(entry.path(), bytes) || bytes.empty() ||
-            bytes.size() > D00Overlay::kVirtualStride)
-            return false;
-        items.push_back({index, std::move(bytes)});
+    bool patches_2577 = false;
+    if (scope == MountScope::full) {
+        const auto d00_dir = root / "d00";
+        if (!std::filesystem::is_directory(d00_dir, ec)) return false;
+        for (const auto &entry : std::filesystem::directory_iterator(d00_dir, ec)) {
+            if (!entry.is_regular_file(ec)) continue;
+            uint32_t index = 0;
+            if (!parse_index_filename(entry.path().filename().string(), index)) continue;
+            std::vector<uint8_t> bytes;
+            if (!read_file_bytes(entry.path(), bytes) || bytes.empty() ||
+                bytes.size() > D00Overlay::kVirtualStride)
+                return false;
+            if (index == 2577u)
+                patches_2577 = true;
+            items.push_back({index, std::move(bytes)});
+        }
+    }
+    // Optional hero voice replacements (7 languages: voices/<lang>/gv_hero.pas).
+    static constexpr std::array<std::pair<const char *, uint32_t>, 7> kVoiceSlots{{
+        {"english", 2131u}, {"german", 2149u}, {"french", 2167u},
+        {"spanish", 2185u}, {"italian", 2203u}, {"dutch", 2221u}, {"swedish", 2239u},
+    }};
+    const auto voices_dir = root / "voices";
+    if (std::filesystem::is_directory(voices_dir, ec)) {
+        for (const auto &[lang, idx] : kVoiceSlots) {
+            const auto vp = voices_dir / lang / "gv_hero.pas";
+            if (!std::filesystem::is_regular_file(vp, ec))
+                continue;
+            std::vector<uint8_t> bytes;
+            if (!read_file_bytes(vp, bytes) || bytes.empty() ||
+                bytes.size() > D00Overlay::kVirtualStride)
+                return false;
+            items.push_back({idx, std::move(bytes)});
+        }
     }
     if (items.empty()) return false;
     std::sort(items.begin(), items.end(), [](const Item &a, const Item &b) { return a.index < b.index; });
@@ -88,14 +140,13 @@ inline bool mount(D00Overlay &archive, const std::string &bin_path, const std::s
     if (!count || off_table + static_cast<size_t>(count) * 4u > bin.size()) return false;
     for (const auto &item : items) {
         if (item.index >= count) return false;
-        const uint32_t size = read_be32(bin.data() + 0x20u + static_cast<size_t>(item.index) * 16u + 4u);
-        const uint32_t arc = read_be32(bin.data() + off_table + static_cast<size_t>(item.index) * 4u);
-        if (arc + size > static_cast<uint64_t>(D00Overlay::kVirtualBase)) return false;
     }
-    const uint32_t base_2577 = read_be32(bin.data() + 0x20u + 2577u * 16u);
-    if (base_2577 >= bin.size() ||
-        std::strcmp(reinterpret_cast<const char *>(bin.data() + base_2577), "player/edit/base.bin") != 0)
-        return false;
+    if (patches_2577) {
+        const uint32_t base_2577 = read_be32(bin.data() + 0x20u + 2577u * 16u);
+        if (base_2577 >= bin.size() ||
+            std::strcmp(reinterpret_cast<const char *>(bin.data() + base_2577), "player/edit/base.bin") != 0)
+            return false;
+    }
 
     struct Placement {
         size_t blob;
@@ -136,7 +187,62 @@ inline bool mount(D00Overlay &archive, const std::string &bin_path, const std::s
     archive.d00_bin = std::move(bin);
     archive.patched_entries += items.size();
     archive.active = true;
+    if (scope == MountScope::voices_only) {
+        for (const auto &item : items)
+            std::printf("[female-mc] GV_HERO.PAS mounted D00[%u] (%zu bytes)\n",
+                        item.index, item.bytes.size());
+    }
     return true;
 }
+
+// Per-language VCMxxxx.PAST stream overrides (voices/<lang>/VCMxxxx.PAST).
+struct VoiceStreams {
+    bool active = false;
+    std::unordered_map<std::string, std::string> files; // "<UPPER_LANG>/<UPPER_NAME>" -> host path
+
+    void reset() {
+        active = false;
+        files.clear();
+    }
+
+    bool init(const std::string &mod_dir) {
+        reset();
+        if (mod_dir.empty()) return false;
+        std::error_code ec;
+        const auto voices_dir = std::filesystem::path(mod_dir) / "voices";
+        if (!std::filesystem::is_directory(voices_dir, ec)) return false;
+        static constexpr std::array<const char *, 7> kLangs{{
+            "english", "german", "french", "spanish", "italian", "dutch", "swedish"
+        }};
+        for (const char *lang : kLangs) {
+            const auto ldir = voices_dir / lang;
+            if (!std::filesystem::is_directory(ldir, ec)) continue;
+            std::string ulang(lang);
+            for (char &c : ulang) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            for (const auto &entry : std::filesystem::directory_iterator(ldir, ec)) {
+                if (!entry.is_regular_file(ec)) continue;
+                std::string fname = entry.path().filename().string();
+                for (char &c : fname) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                if (fname.size() == 12u && fname.compare(0u, 3u, "VCM") == 0 &&
+                    fname.compare(7u, 5u, ".PAST") == 0) {
+                    files[ulang + "/" + fname] = entry.path().string();
+                }
+            }
+        }
+        active = !files.empty();
+        return active;
+    }
+
+    const std::string *lookup(const char *gpath) const {
+        if (!active || !gpath || !*gpath) return nullptr;
+        std::string p(gpath);
+        for (char &c : p)
+            c = (c == '\\') ? '/' : static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        const size_t pos = p.find("/SOUND/");
+        if (pos == std::string::npos) return nullptr;
+        const auto it = files.find(p.substr(pos + 7u));
+        return it == files.end() ? nullptr : &it->second;
+    }
+};
 
 } // namespace bakugan::female_mc

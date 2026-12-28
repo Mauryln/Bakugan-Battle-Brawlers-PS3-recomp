@@ -374,6 +374,7 @@ struct PortraitArcBridge {
 PortraitArcBridge g_portrait_fs;
 bakugan::DsMusicMod g_ds_music;
 bakugan::extras::BattleAudio g_battle_audio;
+bakugan::female_mc::VoiceStreams g_female_mc_voices;
 bakugan::ptbr::Pack g_ptbr;
 
 void d00_cellFsOpen(ppu_context *ctx) {
@@ -382,11 +383,15 @@ void d00_cellFsOpen(ppu_context *ctx) {
     const uint32_t flags = static_cast<uint32_t>(ctx->gpr[4]);
     const uint32_t fd_ptr = static_cast<uint32_t>(ctx->gpr[5]);
 
-    if ((g_ds_music.active || bakugan::extras::enabled) && (flags & 0x3u) == CELL_FS_O_RDONLY) {
+    if ((g_ds_music.active || bakugan::extras::enabled || g_female_mc_voices.active) &&
+        (flags & 0x3u) == CELL_FS_O_RDONLY) {
         std::atomic<unsigned>* turn = nullptr;
         const auto clip = g_battle_audio.lookup(gpath, &turn);
-        if (const std::string *override_path = !clip.empty() ? &clip :
-                (g_ds_music.active ? g_ds_music.lookup(gpath) : nullptr)) {
+        const std::string *override_path = !clip.empty() ? &clip :
+            (g_female_mc_voices.active ? g_female_mc_voices.lookup(gpath) : nullptr);
+        if (!override_path && g_ds_music.active)
+            override_path = g_ds_music.lookup(gpath);
+        if (override_path) {
             const int hfd = open(override_path->c_str(), O_RDONLY | O_BINARY, 0666);
             if (hfd >= 0) {
                 FILE *f = fdopen(hfd, "rb");
@@ -394,6 +399,11 @@ void d00_cellFsOpen(ppu_context *ctx) {
                     const int fd = fd_alloc_file(f);
                     if (fd >= 0) {
                         if (turn) ++*turn;
+                        if (fd < FS_MAX) {
+                            std::lock_guard<std::mutex> lock(g_d00_fd_mtx);
+                            g_d00_fd_kind[fd] = bakugan::D00PathKind::None;
+                            g_d00_fd_pos[fd] = 0;
+                        }
                         if (fd_ptr)
                             vm_write32(fd_ptr, static_cast<uint32_t>(fd));
                         g_fd_usm[fd] = 0;
@@ -444,10 +454,13 @@ void d00_cellFsStat(ppu_context *ctx) {
     guest_strcpy(gpath, static_cast<uint32_t>(ctx->gpr[3]), sizeof(gpath));
     const uint32_t sb = static_cast<uint32_t>(ctx->gpr[4]);
 
-    if (g_ds_music.active || bakugan::extras::enabled) {
+    if (g_ds_music.active || bakugan::extras::enabled || g_female_mc_voices.active) {
         const auto clip = g_battle_audio.lookup(gpath);
-        if (const std::string *override_path = !clip.empty() ? &clip :
-                (g_ds_music.active ? g_ds_music.lookup(gpath) : nullptr)) {
+        const std::string *override_path = !clip.empty() ? &clip :
+            (g_female_mc_voices.active ? g_female_mc_voices.lookup(gpath) : nullptr);
+        if (!override_path && g_ds_music.active)
+            override_path = g_ds_music.lookup(gpath);
+        if (override_path) {
             fs_stat64_t st{};
             if (FS_STAT64(override_path->c_str(), &st) == 0) {
                 if (sb)
@@ -794,14 +807,34 @@ extern "C" void ppu_fs_register(void) {
         g_ptbr.reset();
         bakugan::ptbr::caption_runtime().reset();
     }
+    std::string mounted_female_dir;
+    g_female_mc_voices.reset();
     if (bakugan::female_mc::is_enabled()) {
         const auto dir = bakugan::female_mc::resolve_dir(ppu_vfs_root);
+        // Streamed dialogue has its own file route, independent of the PAS overlay.
+        if (!dir.empty() && g_female_mc_voices.init(dir)) {
+            printf("[female-mc] VCM voice overrides active (%zu streams from %s)\n",
+                   g_female_mc_voices.files.size(), dir.c_str());
+        }
         if (!dir.empty() && bakugan::female_mc::mount(
-                g_d00_overlay, bakugan::resolve_d00_bin_path(ppu_vfs_root), dir)) {
+                g_d00_overlay, bakugan::resolve_d00_bin_path(ppu_vfs_root), dir,
+                bakugan::female_mc::MountScope::voices_only)) {
+            mounted_female_dir = dir;
             printf("[female-mc] D00 overlay active (%zu entries, %zu blobs from %s)\n",
                    g_d00_overlay.patched_entries, g_d00_overlay.virtual_files.size(), dir.c_str());
         } else {
             fprintf(stderr, "[female-mc] overlay skipped (dir='%s')\n", dir.c_str());
+        }
+    }
+    const auto arena_overlay_dir = bakugan::d00_detail::get_env_string("PS3_MOD_ARENA_DIR");
+    if (!arena_overlay_dir.empty() && arena_overlay_dir != mounted_female_dir) {
+        if (bakugan::female_mc::mount(
+                g_d00_overlay, bakugan::resolve_d00_bin_path(ppu_vfs_root), arena_overlay_dir)) {
+            printf("[arena-overlay] D00 overlay active (%zu total entries, %zu blobs from %s)\n",
+                   g_d00_overlay.patched_entries, g_d00_overlay.virtual_files.size(),
+                   arena_overlay_dir.c_str());
+        } else {
+            fprintf(stderr, "[arena-overlay] overlay skipped (dir='%s')\n", arena_overlay_dir.c_str());
         }
     }
     const auto players = bakugan::d00_detail::get_env_string("PS3_EXTRA_PLAYERS");
@@ -812,7 +845,7 @@ extern "C" void ppu_fs_register(void) {
     }
     g_arena_archive.init(ppu_vfs_root);
     if (g_d00_overlay.active || g_portrait_fs.active || g_ds_music.active ||
-        !g_arena_archive.entries.empty() || g_ptbr.active) {
+        g_female_mc_voices.active || !g_arena_archive.entries.empty() || g_ptbr.active) {
         // First-match-wins in ppu_hle.cpp: register D00 overlay wrappers before upstream cellFs.
         ps3_hle_register_ctx(ps3_compute_nid("cellFsOpen"),  "cellFsOpen",  d00_cellFsOpen);
         ps3_hle_register_ctx(ps3_compute_nid("cellFsClose"), "cellFsClose", d00_cellFsClose);

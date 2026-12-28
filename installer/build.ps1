@@ -21,8 +21,6 @@ $outDir = if ($OutputDir) { $OutputDir } else { Join-Path $root 'diagnostics\ins
 $payload = Join-Path $outDir 'payload'
 New-Item -ItemType Directory -Force -Path $payload, (Join-Path $payload 'shaders'), (Join-Path $payload 'licenses'), (Join-Path $payload 'assets') | Out-Null
 
-& python (Join-Path $root 'tools\package_female_mc.py') --payload $payload
-if ($LASTEXITCODE -ne 0) { throw 'No se pudo preparar el mod de protagonista femenina.' }
 & python (Join-Path $root 'tools\package_bundled_mods.py') --payload $payload
 if ($LASTEXITCODE -ne 0) { throw 'No se pudieron preparar los mods PAL.' }
 
@@ -44,6 +42,14 @@ foreach ($name in $runtimeBins) {
     if (-not (Test-Path $source)) { throw "Falta $source. Compila el port primero." }
     Copy-Item $source $payload -Force
 }
+
+$arenaDll = Join-Path $build 'BakuganArena.dll'
+$arenaManifest = Join-Path $root 'bakugan-recomp\plugins\arena_continua\mod.json'
+if (-not (Test-Path $arenaDll)) { throw "Falta $arenaDll. Compila el port primero." }
+$arenaPayloadDir = Join-Path $payload 'bundled_mods\arena_continua'
+New-Item -ItemType Directory -Force -Path $arenaPayloadDir | Out-Null
+Copy-Item -LiteralPath $arenaDll -Destination (Join-Path $arenaPayloadDir 'BakuganArena.dll') -Force
+Copy-Item -LiteralPath $arenaManifest -Destination (Join-Path $arenaPayloadDir 'mod.json') -Force
 
 # NTSC-U (BLUS30356) build. The installer picks it from PARAM.SFO and renames
 # it to BakuganRecomp.exe on install; keep both exes in the payload.
@@ -148,7 +154,7 @@ if ($ReuseSetupPath) {
         Write-Host 'Incluyendo keys\key_vault.cs local (gitignored) para descifrado SELF nativo.'
         $setupSources += $localKeyVault
     }
-    & $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- /highentropyva+ /baseaddress:0x140000000 /langversion:5 /codepage:65001 `
+    & $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- /highentropyva+ /baseaddress:0x140000000 /filealign:4096 /langversion:5 /codepage:65001 `
         /win32icon:$icon /win32manifest:$manifest /out:$exe /r:System.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll `
         /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll `
         @setupSources

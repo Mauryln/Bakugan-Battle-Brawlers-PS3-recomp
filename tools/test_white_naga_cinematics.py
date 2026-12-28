@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import struct
 from pathlib import Path
 
 from build_naga_assets import compress_segs, decompress_segs
@@ -12,6 +13,7 @@ from white_naga_cinematics import (
     load_story_hover, product, read_rig, read_slots, sample_count, window,
     world_positions,
 )
+from white_naga_vfx import apply_naga_attack_vfx_u1, inject_naga_attack_vfx
 
 
 def clips(data: bytes) -> list[bytes]:
@@ -105,9 +107,66 @@ def test(base: Path, vfs_root: Path) -> None:
     print("PASS: deterministic flying pop-out, battle idle and victory, native slot integrity.")
 
 
+def test_attack_vfx(package_dir: Path) -> None:
+    """Verify mouth-anchored beam origin, zero beam while looking up, and PAR\\x02 alignment."""
+    u1 = decompress_segs((package_dir / "815.bin").read_bytes())
+    u2 = decompress_segs((package_dir / "816.bin").read_bytes())
+    # Verify strict 16-byte PAR\x02 name-table alignment in slot 8
+    par_off, par_sz = struct.unpack_from(">II", u2, 4 + 8 * 8)
+    par = u2[par_off : par_off + par_sz]
+    assert par.startswith(b"PAR\x02")
+    par_count = struct.unpack_from(">I", par, 8)[0]
+    name_base = (16 + 4 * par_count + 15) & ~15
+    assert name_base + 32 * par_count <= struct.unpack_from(">I", par, 16)[0]
+    for i in range(par_count):
+        nm = par[name_base + 32 * i : name_base + 32 * (i + 1)].split(b"\x00", 1)[0]
+        assert nm.endswith(b".gtf"), f"Misaligned PAR entry {i}: {nm!r}"
+
+    nodes = read_rig(u2)
+    indices = {n.name: i for i, n in enumerate(nodes)}
+    slot6 = clips(u1)[6]
+    _, recs = channels(slot6)
+    cur = {name: decode(slot6, rec) for name, rec in recs.items()}
+    start, end = window(slot6)
+    n = sample_count(slot6)
+
+    active_beam_frames = 0
+    active_orb_frames = 0
+    max_mouth_err = 0.0
+    for i in range(n):
+        t = end if i == n - 1 else start + i / FPS
+        values = pose(nodes, cur, t)
+        world = world_positions(nodes, values)
+        snout = world[indices["Bip01_HeadNub"]][1]
+        chin = world[indices["Bip01_Ponytail_1Nub"]][1]
+        mouth_world = tuple(0.5 * (a + b) for a, b in zip(snout, chin))
+        e0_scale = values[indices["effect00"]][2][0]
+        e1_pos = world[indices["effect01"]][1]
+        e1_scale_z = values[indices["effect01"]][2][2]
+
+        if e0_scale > 0.01:
+            active_orb_frames += 1
+        if 2.50 <= t <= 2.80:
+            assert e1_scale_z <= 0.001, f"Beam fired while head looks at sky at t={t:.2f}: sz={e1_scale_z}"
+        if e1_scale_z > 0.01:
+            active_beam_frames += 1
+            err = math.dist(e1_pos, mouth_world)
+            max_mouth_err = max(max_mouth_err, err)
+            assert err < 5.0, f"Beam origin drifted from mouth at t={t:.2f}: dist={err:.2f} >= 5.0"
+
+    assert active_orb_frames >= 45, f"Too few active charge frames: {active_orb_frames}"
+    assert active_beam_frames >= 24, f"Too few active beam frames: {active_beam_frames}"
+    print(f"PASS attack_vfx ({package_dir}): orb_frames={active_orb_frames} "
+          f"beam_frames={active_beam_frames} max_mouth_dist={max_mouth_err:.2f} (< 5.0)")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", type=Path, default=Path("mods/naga-phase2"))
     parser.add_argument("--vfs-root", type=Path, default=Path("game"))
+    parser.add_argument("--package", type=Path, default=None,
+                        help="Optional built White Naga package directory to run strict attack VFX assertions on")
     args = parser.parse_args()
     test(args.base, args.vfs_root)
+    if args.package is not None:
+        test_attack_vfx(args.package)

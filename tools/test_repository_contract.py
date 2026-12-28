@@ -99,9 +99,9 @@ def main():
             failures.append(f"{name}: missing or not valid UTF-8 ({exc})")
     manifest = json.loads((root / "bakugan-recomp/plugins/arena_continua/mod.json")
                           .read_text(encoding="utf-8"))
-    if (manifest.get("kind") != "plugin" or manifest.get("targets") != ["launcher"] or
+    if (manifest.get("kind") != "plugin" or manifest.get("targets") != ["game"] or
             manifest.get("api_version") != 1 or "game_api_version" in manifest):
-        failures.append("Arena Continua must be a launcher plugin on the existing ABI v1")
+        failures.append("Arena Continua must be an in-process game plugin on ABI v1")
     catalog = json.loads((root / "tools/mods_catalog.json").read_text(encoding="utf-8"))
     arena = next((m for m in catalog["mods"] if m.get("id") == "arena_continua"), None)
     if (not arena or arena.get("kind") != "plugin" or not arena.get("url") or

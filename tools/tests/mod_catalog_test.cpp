@@ -47,9 +47,9 @@ int main() {
         };
         const auto *challenge = find_id("challenge_mode");
         CHECK(challenge && challenge->kind == "challenge_mode" && challenge->version == "1.1" &&
-              !challenge->url.empty() && !challenge->b2_url.empty());
+              !challenge->url.empty() && challenge->gamebanana_url.empty());
         CHECK(std::any_of(offline.begin(), offline.end(), [](const ModEntry &e) {
-            return e.id == "challenge_mode" && e.builtin && e.url.empty();
+            return e.id == "challenge_mode" && e.builtin && e.version == "1.1" && !e.url.empty();
         }));
         const auto *local_cards = find_id("anime_cards");
         CHECK(local_cards && local_cards->kind == "anime_cards" &&
@@ -58,10 +58,9 @@ int main() {
         const auto *hd = find_id("hd_textures");
         CHECK(hd && hd->version == "2.1" &&
               hd->sha256 == "937e4791a5b0958ef953748a80ba5f8872a90b1dbfc29ba01d5347d64f32e7ed");
-        CHECK(hd && hd->b2_url == "https://f005.backblazeb2.com/file/recomp-storage/mods/hd_textures/2.1/bakugan-hd-textures-2.1.zip");
         if (hd) {
             const auto urls = candidate_download_urls(*hd);
-            CHECK(urls.size() == 2 && urls[0] == hd->b2_url && urls[1] == hd->url);
+            CHECK(urls.size() == 1 && urls[0] == hd->url);
         }
         const auto *ds = find_id("ds_music");
         CHECK(ds && ds->version == "1.0" &&
@@ -74,15 +73,34 @@ int main() {
         const auto *ah = find_id("alice_hal_g");
         CHECK(ah && ah->kind == "extra_players" && !ah->pal_only);
         const auto *fm = find_id("female_mc");
-        CHECK(fm && fm->kind == "female_mc" && fm->version == "1.0" && fm->pal_only);
+        CHECK(fm && fm->kind == "female_mc" && fm->version == "1.1" && fm->pal_only);
+        if (fm) {
+            CHECK(is_port_compatible(*fm, "1.5.3.3"));
+            CHECK(!is_port_compatible(*fm, "1.5.3.2"));
+            CHECK(!is_port_compatible(*fm, "1.5.3.4"));
+            auto remote_fm = *fm;
+            remote_fm.version = "1.0";
+            remote_fm.enabled = false;
+            auto merged_fm = merge_catalog({remote_fm});
+            CHECK(std::any_of(merged_fm.begin(), merged_fm.end(), [](const ModEntry &m) {
+                return m.id == "female_mc" && m.enabled && m.version == "1.1";
+            }));
+            remote_fm = *fm;
+            remote_fm.url = "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/test/femc.zip";
+            remote_fm.sha256 = std::string(64, 'a');
+            merged_fm = merge_catalog({remote_fm});
+            CHECK(std::any_of(merged_fm.begin(), merged_fm.end(), [&](const ModEntry &m) {
+                return m.id == "female_mc" && m.url == remote_fm.url;
+            }));
+        }
         const auto *online_local = find_id("online_multiplayer");
         CHECK(online_local && online_local->kind == "online_multiplayer" && !online_local->enabled);
         const auto *themes = find_id("themes");
         CHECK(themes && themes->kind == "plugin" && themes->install_dir == "themes" &&
               themes->zip_prefix == "themes/");
         const auto *arena = find_id("arena_continua");
-        CHECK(arena && arena->kind == "plugin" && arena->version == "1.3" &&
-              !arena->url.empty() && !arena->page.empty() && arena->b2_url.empty() &&
+        CHECK(arena && arena->kind == "plugin" && arena->version == "1.4" &&
+              !arena->url.empty() && !arena->page.empty() && arena->gamebanana_url.empty() &&
               arena->install_dir == "arena_continua" && arena->zip_prefix == "arena_continua/");
         if (arena) {
             const auto urls = candidate_download_urls(*arena);
@@ -100,7 +118,7 @@ int main() {
                     "kind": "hd_textures",
                     "version": "2.2",
                     "url": "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/hd-textures-2.2/pack.zip",
-                    "b2_url": "https://f005.backblazeb2.com/file/recomp-storage/mods/hd_textures/2.2/bakugan-hd-textures-2.2.zip",
+                    "gamebanana_url": "https://gamebanana.com/dl/123456",
                     "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                     "install_dir": "hd_textures",
                     "zip_prefix": "hd_textures/",
@@ -136,7 +154,11 @@ int main() {
             if (e.id == "other_cards") anime = &e;
         }
         CHECK(hd && hd->builtin && hd->version == "2.2" &&
-              hd->b2_url == "https://f005.backblazeb2.com/file/recomp-storage/mods/hd_textures/2.2/bakugan-hd-textures-2.2.zip");
+              hd->gamebanana_url == "https://gamebanana.com/dl/123456");
+        if (hd) {
+            const auto urls = candidate_download_urls(*hd);
+            CHECK(urls.size() == 2 && urls[0] == hd->gamebanana_url && urls[1] == hd->url);
+        }
         CHECK(online && online->builtin && !online->enabled);
         CHECK(anime && !anime->builtin && anime->kind == "custom_textures");
 
@@ -216,25 +238,28 @@ int main() {
         CHECK(!is_safe_github_url("https://github.com/a'b.zip"));
         CHECK(is_safe_github_url("https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/t/a.zip"));
         CHECK(is_safe_github_url("https://raw.githubusercontent.com/Mauryln/repo/main/catalog.json"));
-        CHECK(is_safe_download_url("https://f005.backblazeb2.com/file/recomp-storage/mods/anime_cards/1.1/bakugan-anime-cards-1.1.zip"));
-        CHECK(is_safe_download_url("https://recomp-storage.s3.us-east-005.backblazeb2.com/mods/x.zip"));
-        CHECK(!is_safe_github_url("https://f005.backblazeb2.com/file/recomp-storage/mods/x.zip"));
-        CHECK(!is_safe_download_url("https://f005.backblazeb2.com.evil.example/x.zip"));
-        CHECK(!is_safe_download_url("http://f005.backblazeb2.com/file/recomp-storage/x.zip"));
+        CHECK(is_safe_download_url("https://gamebanana.com/dl/123456"));
+        CHECK(is_safe_download_url("https://files.gamebanana.com/mods/bakugan_hd.zip"));
+        CHECK(!is_safe_download_url("https://f005.backblazeb2.com/file/recomp-storage/mods/anime_cards/1.1/bakugan-anime-cards-1.1.zip"));
+        CHECK(!is_safe_download_url("https://recomp-storage.s3.us-east-005.backblazeb2.com/mods/x.zip"));
+        CHECK(!is_safe_github_url("https://gamebanana.com/dl/123456"));
+        CHECK(!is_safe_download_url("https://gamebanana.com.evil.example/x.zip"));
+        CHECK(!is_safe_download_url("http://gamebanana.com/dl/123456"));
         {
-            ModEntry pruned;
-            pruned.id = "hd_textures";
-            pruned.kind = "hd_textures";
-            pruned.version = "2.2";
-            pruned.b2_url = "https://f005.backblazeb2.com/file/recomp-storage/mods/hd_textures/2.2/bakugan-hd-textures-2.2.zip";
-            pruned.sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-            pruned.install_dir = "hd_textures";
-            pruned.zip_prefix = "hd_textures/";
-            CHECK(is_valid_entry(pruned));
-            CHECK(has_update(pruned, InstalledMeta{true, "2.1", ""}));
-            CHECK(!has_update(pruned, InstalledMeta{true, "2.2", ""}));
-            const auto only_b2 = candidate_download_urls(pruned);
-            CHECK(only_b2.size() == 1 && only_b2[0] == pruned.b2_url);
+            ModEntry gb_only;
+            gb_only.id = "hd_textures";
+            gb_only.kind = "hd_textures";
+            gb_only.version = "2.2";
+            gb_only.gamebanana_url = "https://gamebanana.com/dl/123456";
+            gb_only.page = "https://gamebanana.com/mods/999999";
+            gb_only.sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+            gb_only.install_dir = "hd_textures";
+            gb_only.zip_prefix = "hd_textures/";
+            CHECK(is_valid_entry(gb_only));
+            CHECK(has_update(gb_only, InstalledMeta{true, "2.1", ""}));
+            CHECK(!has_update(gb_only, InstalledMeta{true, "2.2", ""}));
+            const auto only_gb = candidate_download_urls(gb_only);
+            CHECK(only_gb.size() == 1 && only_gb[0] == gb_only.gamebanana_url);
         }
 
         CHECK(!is_valid_sha256("1234"));
@@ -342,6 +367,105 @@ int main() {
         CHECK(resolve_pack(profile, dir, anime_kind) == base);
         write_installed_meta(local, "1.2", sha);
         CHECK(resolve_pack(profile, dir, anime_kind) == local);
+        std::filesystem::remove_all(dir, ec);
+    }
+
+    // 7. Remote override, dynamic new mod, fallback_urls, HTML rejection, and female_mc voice preservation.
+    {
+        const std::string remote_json = R"json({
+            "format": 1,
+            "mods": [
+                {
+                    "id": "hd_textures",
+                    "version": "2.2",
+                    "gamebanana_url": "https://gamebanana.com/dl/777777",
+                    "url": "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/hd-textures-2.2/bakugan-hd-textures-2.2.zip",
+                    "fallback_urls": [
+                        "https://files.gamebanana.com/mods/hd_22.zip",
+                        "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/hd-textures-2.2/bakugan-hd-textures-2.2.zip"
+                    ],
+                    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                },
+                {
+                    "id": "dynamic_new_mod",
+                    "kind": "data",
+                    "version": "1.0",
+                    "url": "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/dyn-1.0/dyn.zip",
+                    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                    "name_es": "Mod Dinamico",
+                    "name_en": "Dynamic Mod"
+                },
+                {
+                    "id": "bad_fallback_http",
+                    "version": "1.0",
+                    "url": "https://github.com/a/b.zip",
+                    "fallback_urls": ["http://gamebanana.com/dl/1"]
+                },
+                {
+                    "id": "bad_fallback_host",
+                    "version": "1.0",
+                    "url": "https://github.com/a/b.zip",
+                    "fallback_urls": ["https://evil.example.com/x.zip"]
+                }
+            ]
+        })json";
+        std::vector<ModEntry> remote;
+        CHECK(parse_catalog_json(remote_json, remote));
+        CHECK(remote.size() == 2); // bad_fallback_http and bad_fallback_host rejected
+        const auto merged = merge_catalog(remote);
+        const auto hd_it = std::find_if(merged.begin(), merged.end(),
+                                        [](const ModEntry &m) { return m.id == "hd_textures"; });
+        CHECK(hd_it != merged.end() && hd_it->builtin && hd_it->version == "2.2" &&
+              hd_it->sha256 == std::string(64, 'b'));
+        if (hd_it != merged.end()) {
+            const auto urls = candidate_download_urls(*hd_it);
+            CHECK(urls.size() == 3 &&
+                  urls[0] == "https://gamebanana.com/dl/777777" &&
+                  urls[1] == hd_it->url &&
+                  urls[2] == "https://files.gamebanana.com/mods/hd_22.zip");
+        }
+        const auto dyn_it = std::find_if(merged.begin(), merged.end(),
+                                         [](const ModEntry &m) { return m.id == "dynamic_new_mod"; });
+        CHECK(dyn_it != merged.end() && !dyn_it->builtin && dyn_it->version == "1.0");
+
+        // Content-Type HTML guard
+        CHECK(is_html_content_type("text/html"));
+        CHECK(is_html_content_type("TEXT/HTML; charset=UTF-8"));
+        CHECK(is_html_content_type("  application/xhtml+xml ; charset=utf-8"));
+        CHECK(!is_html_content_type("application/zip"));
+        CHECK(!is_html_content_type("application/octet-stream"));
+        CHECK(!is_html_content_type(""));
+
+        // female_mc native pack (no legacy manifest.json) + voice preservation on update
+        const auto dir = std::filesystem::temp_directory_path() / "bakugan-femc-preserve-test";
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+        const auto dst = dir / "female_mc";
+        const auto stage = dir / "stage";
+        auto make_femc = [&](const std::filesystem::path &root, const char *ver) {
+            std::filesystem::create_directories(root / "body", ec);
+            std::filesystem::create_directories(root / "textures", ec);
+            std::filesystem::create_directories(root / "voices/english", ec);
+            std::filesystem::create_directories(root / "voices/spanish", ec);
+            std::ofstream(root / "mod.json")
+                << "{\"id\":\"female_mc\",\"region\":\"BLES00758\",\"kind\":\"data\","
+                   "\"min_port_version\":\"1.5.3.3\",\"version\":\"" << ver << "\"}\n";
+            std::ofstream(root / "character.json") << "{}";
+            std::ofstream(root / "body/base.glb") << "glb";
+            std::ofstream(root / "textures/eye_00.png") << "png";
+            std::ofstream(root / "voices/english/gv_hero.pas") << "en";
+            std::ofstream(root / "voices/spanish/gv_hero.pas") << "es";
+            CHECK(write_installed_meta(root, ver, std::string(64, 'a')));
+        };
+        make_femc(dst, "1.1");
+        std::ofstream(dst / "voices/spanish/VCM0043.PAST") << "keep_me";
+        CHECK(pack_present(dst, "female_mc"));
+        make_femc(stage, "1.2");
+        ModEntry femc_update;
+        femc_update.kind = "female_mc";
+        femc_update.version = "1.2";
+        CHECK(install_pack(stage, dst, femc_update, std::string(64, 'b')));
+        CHECK(std::filesystem::is_regular_file(dst / "voices/spanish/VCM0043.PAST", ec));
         std::filesystem::remove_all(dir, ec);
     }
 

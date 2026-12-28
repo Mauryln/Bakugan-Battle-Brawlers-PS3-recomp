@@ -1,5 +1,6 @@
 #pragma once
 #include "mod_catalog.h"
+#include <set>
 
 namespace bakugan::mods {
 inline bool bundled_kind(std::string_view kind) {
@@ -40,9 +41,16 @@ inline bool pack_present(const std::filesystem::path &dir, std::string_view kind
     if (kind == "extra_players")
         return file("battle_slots.bin") && file("alice/949.bin") &&
                file("hal_g/928.bin") && file("selector/2321.bin");
-    if (kind == "female_mc")
-        return file("mod.json") && file("manifest.json") && file("d00/2577.bin") &&
-               file("d00/3339.bin");
+    if (kind == "female_mc") {
+        const auto json = detail::read_small_file(dir / "mod.json", 8192);
+        const auto field = [&](const char *key) { return detail::extract_json_string_simple(json, key); };
+        return field("id") == "female_mc" && field("region") == "BLES00758" &&
+               field("kind") == "data" && field("min_port_version") == female_mc_port &&
+               !field("version").empty() && !compare_versions_newer("1.1", field("version")) &&
+               file("character.json") && file("body/base.glb") &&
+               file("textures/eye_00.png") && file("voices/english/gv_hero.pas") &&
+               file("voices/spanish/gv_hero.pas");
+    }
     if (kind == "anime_cards")
         return anime_cards_present(dir);
     return false;
@@ -54,12 +62,15 @@ inline std::filesystem::path resolve_pack(const std::filesystem::path &profile,
                                           std::string_view kind) {
     const char *name = pack_name(kind);
     if (!*name) return {};
+    if (kind == "female_mc") {
+        const auto local = profile / "mods" / name;
+        return pack_present(local, kind) ? local : std::filesystem::path{};
+    }
     const auto base = app / "bundled_mods" / name;
     const auto has_base = pack_present(base, kind);
     std::vector<std::string> folders{name};
     if (kind == "white_naga") folders.push_back("white-naga");
     else if (kind == "extra_players") folders.push_back("extra_players");
-    else if (kind == "female_mc") folders.push_back("female-mc");
     for (const auto &folder : folders) {
         const auto local = profile / "mods" / folder;
         if (!pack_present(local, kind)) continue;
@@ -77,6 +88,41 @@ inline std::filesystem::path resolve_pack(const std::filesystem::path &profile,
                                           const std::filesystem::path &app, bool naga) {
     return resolve_pack(profile, app, naga ? std::string_view("white_naga")
                                           : std::string_view("extra_players"));
+}
+
+template<class Hash>
+inline bool verify_female_mc(const std::filesystem::path &stage, const std::string &version, Hash hash) {
+    if (!pack_present(stage, "female_mc") ||
+        detail::extract_json_string_simple(detail::read_small_file(stage / "mod.json"), "version") != version)
+        return false;
+    std::ifstream sums(stage / "checksums.sha256");
+    std::string line;
+    std::error_code ec;
+    std::set<std::string> files;
+    std::filesystem::recursive_directory_iterator it(stage, ec), end;
+    for (; !ec && it != end; it.increment(ec)) {
+        if (it->is_directory(ec)) continue;
+        if (!it->is_regular_file(ec) || !it->file_size(ec) || ec) return false;
+        const auto rel = it->path().lexically_relative(stage).generic_string();
+        if (rel != "checksums.sha256") files.insert(rel);
+    }
+    if (ec || files.empty()) return false;
+    for (const char *lang : {"english", "spanish", "dutch", "swedish", "italian", "german", "french"})
+        if (!files.contains(std::string("voices/") + lang + "/gv_hero.pas")) return false;
+    for (int i = 0; i < 8; ++i) {
+        const auto suffix = std::to_string(i) + ".glb";
+        if (!files.contains(i == 7 ? "hair/hair_07_bob.glb" : "hair/hair_0" + suffix)) return false;
+        if (i < 5 && !files.contains("caps/cap_0" + suffix)) return false;
+        if (i < 6 && (!files.contains("tops/top_0" + suffix) || !files.contains("shoes/shoes_0" + suffix) ||
+                      !files.contains(i == 1 ? "bottoms/bottom_01_qun.glb" : "bottoms/bottom_0" + suffix)))
+            return false;
+    }
+    while (std::getline(sums, line)) {
+        if (line.size() < 67 || line.substr(64, 2) != "  ") return false;
+        const auto rel = line.substr(66);
+        if (!files.erase(rel) || hash(stage / rel) != line.substr(0, 64)) return false;
+    }
+    return sums.eof() && files.empty();
 }
 
 inline bool install_pack(const std::filesystem::path &stage, const std::filesystem::path &dst,
@@ -99,6 +145,23 @@ inline bool install_pack(const std::filesystem::path &stage, const std::filesyst
     if (ec) {
         if (previous) fs::rename(backup, dst, ec);
         return false;
+    }
+    // Preserve previously installed female_mc voice streams/banks not shipped in an update pack.
+    if (previous && entry.kind == "female_mc") {
+        std::error_code vec;
+        const auto old_voices = backup / "voices";
+        if (fs::is_directory(old_voices, vec)) {
+            fs::recursive_directory_iterator it(old_voices, vec), end;
+            for (; !vec && it != end; it.increment(vec)) {
+                if (!it->is_regular_file(vec)) continue;
+                const auto rel = it->path().lexically_relative(old_voices);
+                const auto target = dst / "voices" / rel;
+                if (!fs::exists(target, vec)) {
+                    fs::create_directories(target.parent_path(), vec);
+                    fs::copy_file(it->path(), target, fs::copy_options::skip_existing, vec);
+                }
+            }
+        }
     }
     if (previous) fs::remove_all(backup, ec);
     return true;
