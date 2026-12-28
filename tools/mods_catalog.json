@@ -18,8 +18,7 @@
             "name_en": "HD Texture Pack",
             "desc_es": "Interfaz 2D, fuentes, retratos y fondos escalados a 4K. Opcional; puedes activarlo o desactivarlo desde Ajustes o Mods.",
             "desc_en": "4K upscaled 2D UI, fonts, portraits and backgrounds. Optional; toggle it from Settings or Mods.",
-            "filename": "bakugan-hd-textures-2.1.zip",
-            "b2_url": "https://f005.backblazeb2.com/file/recomp-storage/mods/hd_textures/2.1/bakugan-hd-textures-2.1.zip"
+            "filename": "bakugan-hd-textures-2.1.zip"
         },
         {
             "id": "ds_music",
@@ -38,8 +37,7 @@
             "name_en": "Nintendo DS Soundtrack",
             "desc_es": "Sustituye la música de menús, mapa, tienda, parque, Mi habitación y arenas por la versión de Nintendo DS. Voces y efectos intactos.",
             "desc_en": "Replaces music in menus, map, shop, park, My Room and battle arenas with the Nintendo DS soundtrack. Voices and SFX stay intact.",
-            "filename": "bakugan-ds-music-1.0.zip",
-            "b2_url": "https://f005.backblazeb2.com/file/recomp-storage/mods/ds_music/1.0/bakugan-ds-music-1.0.zip"
+            "filename": "bakugan-ds-music-1.0.zip"
         },
         {
             "id": "save_editor",
@@ -58,8 +56,7 @@
             "name_en": "Save Editor",
             "desc_es": "Edita BP, Bakugan, estadísticas, cartas y desbloqueos con copia de seguridad automática. Cierra el juego antes de guardar.",
             "desc_en": "Edit BP, Bakugan, stats, cards and unlocks with automatic backup. Close the game before saving.",
-            "filename": "bakugan-save-editor-1.1.zip",
-            "b2_url": "https://f005.backblazeb2.com/file/recomp-storage/mods/save_editor/1.1/bakugan-save-editor-1.1.zip"
+            "filename": "bakugan-save-editor-1.1.zip"
         },
         {
             "id": "white_naga",
@@ -97,8 +94,7 @@
             "name_en": "Playable Alice & Hal-G",
             "desc_es": "Añade a Alice y Hal-G como personajes seleccionables en la Arena de batalla con voces (PAL BLES00758 y NTSC-U BLUS30356).",
             "desc_en": "Adds Alice and Hal-G as selectable Battle Arena characters with voices (PAL BLES00758 and NTSC-U BLUS30356).",
-            "filename": "bakugan-alice-hal-g-1.1.zip",
-            "b2_url": "https://f005.backblazeb2.com/file/recomp-storage/mods/alice_hal_g/1.1/bakugan-alice-hal-g-1.1.zip"
+            "filename": "bakugan-alice-hal-g-1.1.zip"
         },
         {
             "id": "female_mc",
@@ -117,8 +113,7 @@
             "name_en": "Female Protagonist",
             "desc_es": "Sustituye al protagonista editable por una protagonista femenina con 24 selectores, color por atributo, animaciones ajustadas y voces en los 7 idiomas. No modifica partidas ni archivos originales.",
             "desc_en": "Replaces the editable protagonist with a female protagonist with all 24 selectors, attribute colors, adapted animations and voices in the 7 languages. Saves and original files stay untouched.",
-            "filename": "bakugan-female-mc-1.0.zip",
-            "b2_url": "https://f005.backblazeb2.com/file/recomp-storage/mods/female_mc/1.0/bakugan-female-mc-1.0.zip"
+            "filename": "bakugan-female-mc-1.0.zip"
         },
         {
             "id": "online_multiplayer",
@@ -156,8 +151,7 @@
             "name_en": "Anime Cards",
             "desc_es": "Elige un diseño y pulsa Guardar o Jugar. Anime y Anime HD incluyen el frente de la carta Gate. Actualizable desde Mods.",
             "desc_en": "Choose a design and press Save or Play. Anime and Anime HD include the Gate Card front. Updatable from Mods.",
-            "filename": "bakugan-anime-cards-1.1.zip",
-            "b2_url": "https://f005.backblazeb2.com/file/recomp-storage/mods/anime_cards/1.1/bakugan-anime-cards-1.1.zip"
+            "filename": "bakugan-anime-cards-1.1.zip"
         },
         {
             "id": "challenge_mode",
@@ -174,8 +168,7 @@
             "page": "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/challenge-mode-1.1",
             "sha256": "7373d7181f6de9e75953ab0014167031d36e441922c23f8875cc72b137977da2",
             "zip_prefix": "challenge_mode/",
-            "filename": "bakugan-challenge-mode-1.1.zip",
-            "b2_url": "https://f005.backblazeb2.com/file/recomp-storage/mods/challenge_mode/1.1/bakugan-challenge-mode-1.1.zip"
+            "filename": "bakugan-challenge-mode-1.1.zip"
         },
         {
             "id": "themes",
@@ -194,28 +187,27 @@
             "name_en": "Launcher themes",
             "desc_es": "Añade temas visuales al launcher. Incluye Tokyo Night y Tokyo Night Storm; se actualiza sin recompilar el launcher.",
             "desc_en": "Adds visual themes to the launcher. Includes Tokyo Night and Tokyo Night Storm; updates without rebuilding the launcher.",
-            "filename": "bakugan-themes-1.0.zip",
-            "b2_url": "https://f005.backblazeb2.com/file/recomp-storage/mods/themes/1.0/bakugan-themes-1.0.zip"
+            "filename": "bakugan-themes-1.0.zip"
         },
         {
             "id": "pt_br",
             "kind": "pt_br",
-            "version": "1.2",
-            "tag": "ptbr-1.2",
-            "url": "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/ptbr-1.2/bakugan-ptbr-1.2.zip",
-            "sha256": "150ed662ebfe8d9df1403220ce7a17913cab901a26c86641fbdbbaf3e7eda16e",
-            "page": "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/ptbr-1.2",
+            "version": "1.3",
+            "tag": "ptbr-1.3",
+            "url": "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/ptbr-1.3/bakugan-ptbr-1.3.zip",
+            "sha256": "a65c3ff6f1cf25cf5ff7a6e4b3c0b01a8a31f86231eea8d50056fe64e14aa979",
+            "page": "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/ptbr-1.3",
             "install_dir": "pt_br",
             "zip_prefix": "pt_br/",
-            "size_mb": 16,
-            "size_bytes": 16826587,
-            "filename": "bakugan-ptbr-1.2.zip",
-            "pal_only": true,
-            "min_port_version": "1.5.3.2",
+            "size_mb": 32,
+            "size_bytes": 33590324,
+            "filename": "bakugan-ptbr-1.3.zip",
+            "pal_only": false,
+            "min_port_version": "1.5.3.3",
             "name_es": "Português (BR) — Traducción",
             "name_en": "Brazilian Portuguese Translation",
-            "desc_es": "Traducción al portugués de Brasil por placionda (https://www.youtube.com/@placionda): textos, 19 bancos de UI, 191 cartas, subtítulos de 26 escenas con 355 cues y subtítulos dinámicos de voces con 908 cues. Incluye el pack completo del mod; requiere tu propio dump PAL BLES00758.",
-            "desc_en": "Brazilian Portuguese translation by placionda (https://www.youtube.com/@placionda): text, 19 UI banks, 191 cards, subtitles for 26 scenes / 355 cues and dynamic voice subtitles with 908 cues. Includes the complete mod pack; requires your own PAL BLES00758 dump."
+            "desc_es": "Traducción al portugués de Brasil por placionda (https://www.youtube.com/@placionda): textos, 19 bancos de UI, 191 cartas, subtítulos de 26 escenas con 355 cues y subtítulos dinámicos de voces con 908 cues. Compatible con PAL (BLES00758) y NTSC-U (BLUS30356).",
+            "desc_en": "Brazilian Portuguese translation by placionda (https://www.youtube.com/@placionda): text, 19 UI banks, 191 cards, subtitles for 26 scenes / 355 cues and dynamic voice subtitles with 908 cues. Supports PAL (BLES00758) and NTSC-U (BLUS30356)."
         },
         {
             "id": "arena_continua",

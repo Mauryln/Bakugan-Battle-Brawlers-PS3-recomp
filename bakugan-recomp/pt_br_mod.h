@@ -1,6 +1,7 @@
 #pragma once
 
 #include "d00_overlay.h"
+#include "port_region.h"
 #include "pt_br_captions.h"
 
 #include <algorithm>
@@ -39,7 +40,9 @@ inline std::string resolve_dir(const char *vfs_root) {
     auto has_pack = [&](const std::filesystem::path &dir) {
         return !dir.empty() &&
                (std::filesystem::is_regular_file(dir / "pt_br_resources.bin", ec) ||
-                std::filesystem::is_regular_file(dir / "pt_br_mod.bin", ec));
+                std::filesystem::is_regular_file(dir / "pt_br_mod.bin", ec) ||
+                std::filesystem::is_regular_file(dir / "pt_br_resources_us.bin", ec) ||
+                std::filesystem::is_regular_file(dir / "pt_br_mod_us.bin", ec));
     };
     if (const std::string env_dir = get_env_string("BAKUGAN_PT_BR_DIR");
         !env_dir.empty() && has_pack(std::filesystem::path(env_dir)))
@@ -119,6 +122,35 @@ struct Pack {
         ranges.clear();
     }
 
+    static bool validate_ranges_against_d00_bin(const std::string &bin_path,
+                                                const std::vector<Range> &pack_ranges) {
+        if (bin_path.empty() || pack_ranges.empty())
+            return false;
+        std::vector<uint8_t> bin;
+        if (!d00_detail::read_file_bytes(bin_path, bin))
+            return false;
+        if (bin.size() < 0x24u || std::memcmp(bin.data(), "PAA\0", 4) != 0)
+            return false;
+        const uint32_t count = u32be(bin.data() + 0x08u);
+        const size_t off_table = 0x20u + static_cast<size_t>(count) * 16u;
+        if (!count || off_table + static_cast<size_t>(count) * 4u > bin.size())
+            return false;
+        std::vector<uint64_t> keys;
+        keys.reserve(count);
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint32_t sz = u32be(bin.data() + 0x20u + static_cast<size_t>(i) * 16u + 4u);
+            const uint32_t off = u32be(bin.data() + off_table + static_cast<size_t>(i) * 4u);
+            keys.push_back((uint64_t(off) << 32) | uint64_t(sz));
+        }
+        std::sort(keys.begin(), keys.end());
+        for (const auto &r : pack_ranges) {
+            const uint64_t key = (uint64_t(r.arc_off) << 32) | uint64_t(r.size);
+            if (!std::binary_search(keys.begin(), keys.end(), key))
+                return false;
+        }
+        return true;
+    }
+
     bool init(const char *vfs_root) {
         reset();
         const std::string directory = resolve_dir(vfs_root);
@@ -128,12 +160,23 @@ struct Pack {
             return false;
         }
         dir = directory;
-        const std::filesystem::path legacy = std::filesystem::path(directory) /
-                                             "pt_br_resources.bin";
-        const std::filesystem::path packaged = std::filesystem::path(directory) /
-                                               "pt_br_mod.bin";
+        const std::filesystem::path base(directory);
         std::error_code ec;
-        file_path = std::filesystem::is_regular_file(legacy, ec) ? legacy : packaged;
+        std::vector<std::filesystem::path> pack_candidates;
+        if (BAKUGAN_REGION_IS_NTSCU) {
+            pack_candidates.push_back(base / "pt_br_resources_us.bin");
+            pack_candidates.push_back(base / "pt_br_mod_us.bin");
+        }
+        pack_candidates.push_back(base / "pt_br_resources.bin");
+        pack_candidates.push_back(base / "pt_br_mod.bin");
+        for (const auto &cand : pack_candidates) {
+            if (std::filesystem::is_regular_file(cand, ec)) {
+                file_path = cand;
+                break;
+            }
+        }
+        if (file_path.empty())
+            return false;
         std::ifstream in(file_path, std::ios::binary | std::ios::ate);
         if (!in) {
             fprintf(stderr, "[pt-br] cannot open '%s'\n", file_path.string().c_str());
@@ -217,6 +260,15 @@ struct Pack {
                 reset();
                 return false;
             }
+        }
+        const std::string bin_path = resolve_d00_bin_path(vfs_root);
+        if (!bin_path.empty() && !validate_ranges_against_d00_bin(bin_path, ranges)) {
+            fprintf(stderr,
+                    "[pt-br] pack '%s' does not match D00.BIN region (EU vs US); "
+                    "skipping to prevent D00.ARC overlap\n",
+                    file_path.string().c_str());
+            reset();
+            return false;
         }
         if (delta_format) {
             arc_path = resolve_arc_path(vfs_root);

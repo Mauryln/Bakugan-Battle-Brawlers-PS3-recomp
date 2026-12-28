@@ -197,14 +197,42 @@ def compatible(blob: bytes, record: dict) -> bool:
         return False
 
 
-def build_resource(original: bytes, record: dict) -> bytes:
+def adapt_txb_ops_for_us(ops: list[dict]) -> list[dict]:
+    """Adapt EU common_English.txb text ops for NTSC-U (BLUS30356):
+    - Discard PAL-only common IDs 1068 and 1069.
+    - Remap staffcredits IDs by -1 (skipping any ID < 1).
+    """
+    adapted: list[dict] = []
+    for op in ops:
+        table = op.get("table", "")
+        idx = op.get("id", -1)
+        if table == "common" and idx in (1068, 1069):
+            continue
+        if table == "staffcredits":
+            if idx <= 0:
+                continue
+            new_op = dict(op)
+            new_op["id"] = idx - 1
+            adapted.append(new_op)
+            continue
+        adapted.append(op)
+    return adapted
+
+
+def build_resource(original: bytes, record: dict, region: str = "eu") -> bytes:
+    if "ops" in record:
+        ops = adapt_txb_ops_for_us(record["ops"]) if region == "us" else record["ops"]
+        if region == "eu":
+            if not compatible(original, record):
+                raise ValueError("original incompatible: " + record["name"])
+        result = rebuild_text(original, ops)
+        if region == "eu" and (len(result) != record["size"] or sha256(result) != record["after"]):
+            raise ValueError("error al validar los textos")
+        if len(result) != len(original):
+            raise ValueError("el banco de textos cambió de tamaño")
+        return result
     if not compatible(original, record):
         raise ValueError("original incompatible: " + record["name"])
-    if "ops" in record:
-        result = rebuild_text(original, record["ops"])
-        if len(result) != record["size"] or sha256(result) != record["after"]:
-            raise ValueError("error al validar los textos")
-        return result
     data = bytearray(decoded_resource(original, record))
     if sha256(data) != record["before"]:
         raise ValueError("error al decodificar " + record["name"])
@@ -614,7 +642,7 @@ def parse_voices_blob(blob: bytes) -> dict:
     return {"entries": entries, "cues": cues, "aliases": aliases, "strings": blob[cursor:]}
 
 
-def build(source: Path, game_dir: Path, out_path: Path) -> None:
+def build(source: Path, game_dir: Path, out_path: Path, region: str = "auto") -> None:
     manifest_path = source / "data" / "dados.json"
     manifest_bytes = manifest_path.read_bytes()
     if sha256(manifest_bytes) != MANIFEST_DIGEST:
@@ -627,15 +655,18 @@ def build(source: Path, game_dir: Path, out_path: Path) -> None:
         if not path.is_file():
             raise SystemExit(f"falta el dump del juego: {path}")
     bin_bytes = bin_path.read_bytes()
-    if sha256(bin_bytes) != manifest["index_sha256"]:
+    is_eu_bin = sha256(bin_bytes) == manifest["index_sha256"]
+    if region == "auto":
+        region = "eu" if is_eu_bin else "us"
+    elif region == "eu" and not is_eu_bin:
         raise SystemExit("D00.BIN no es la edición PAL BLES00758 esperada")
     entries = read_paa(bin_path)
 
     by_key = defaultdict(list)
-    by_name_size = defaultdict(list)
+    by_name = defaultdict(list)
     for entry in entries:
         by_key[(entry.arc_off, entry.arc_size)].append(entry)
-        by_name_size[(entry.name, entry.arc_size)].append(entry)
+        by_name[entry.name].append(entry)
 
     banks = manifest["banks"]
     bank_blobs: list[bytes] = []
@@ -646,34 +677,52 @@ def build(source: Path, game_dir: Path, out_path: Path) -> None:
 
     with arc_path.open("rb") as arc:
         for bank in banks:
-            own = by_key.get((bank["offset"], bank["size"]), [])
-            if not own:
-                raise SystemExit(f"no hay entrada PAA para el banco {bank['id']} ({bank['name']})")
-            names = {entry.name for entry in own}
-            candidates = [entry for entry in entries
-                          if entry.name in names and entry.arc_size == bank["size"]]
+            is_txb = "ops" in bank
+            if region == "eu":
+                own = by_key.get((bank["offset"], bank["size"]), [])
+                if not own:
+                    raise SystemExit(f"no hay entrada PAA para el banco {bank['id']} ({bank['name']})")
+                names = {entry.name for entry in own}
+                candidates = [entry for entry in entries
+                              if entry.name in names and entry.arc_size == bank["size"]]
+            else:
+                # NTSC-U (BLUS30356): resolve real PAA path from entry index (dados.json
+                # stores human labels for some banks such as id 35 / 2530).
+                bank_id = bank["id"]
+                target_name = (entries[bank_id].name
+                               if 0 <= bank_id < len(entries) else bank["name"])
+                candidates = [entry for entry in by_name.get(target_name, [])
+                              if is_txb or entry.arc_size == bank["size"]]
+                if not candidates:
+                    raise SystemExit(f"no hay entrada PAA US para el banco {bank['id']} ({target_name})")
+                own = [candidates[0]]
+
             matched = []
             for entry in candidates:
                 arc.seek(entry.arc_off)
                 original = arc.read(entry.arc_size)
                 if len(original) != entry.arc_size:
                     raise SystemExit(f"D00.ARC truncado en {entry.name}")
-                if compatible(original, bank):
+                if (region == "us" and is_txb) or compatible(original, bank):
                     matched.append(entry)
-            own_indices = {entry.index for entry in own}
-            matched_indices = {entry.index for entry in matched}
-            if not own_indices.issubset(matched_indices):
-                raise SystemExit(f"el banco {bank['id']} ({bank['name']}) no coincide con su original")
+            if not matched:
+                raise SystemExit(f"el banco {bank['id']} ({bank['name']}) no coincide con su original ({region})")
+            if region == "eu":
+                own_indices = {entry.index for entry in own}
+                matched_indices = {entry.index for entry in matched}
+                if not own_indices.issubset(matched_indices):
+                    raise SystemExit(f"el banco {bank['id']} ({bank['name']}) no coincide con su original")
             if len(matched) > len(own):
                 duplicate_groups += 1
                 duplicate_extra += len(matched) - len(own)
 
-            arc.seek(bank["offset"])
-            original = arc.read(bank["size"])
-            if len(original) != bank["size"]:
+            primary = own[0] if region == "eu" else matched[0]
+            arc.seek(primary.arc_off)
+            original = arc.read(primary.arc_size)
+            if len(original) != primary.arc_size:
                 raise SystemExit(f"D00.ARC truncado en el banco {bank['id']}")
-            patched = build_resource(original, bank)
-            if len(patched) != bank["size"]:
+            patched = build_resource(original, bank, region=region)
+            if len(patched) != primary.arc_size:
                 raise SystemExit(f"el banco {bank['id']} cambió de tamaño")
             bank_index = len(bank_blobs)
             bank_blobs.append(patched)
@@ -738,7 +787,8 @@ def build(source: Path, game_dir: Path, out_path: Path) -> None:
         raise SystemExit("voice blob revalidation failed")
 
     pack_dir = out_path.parent
-    scenes_out = pack_dir / "pt_br_scenes.bin"
+    scenes_name = "pt_br_scenes_us.bin" if region == "us" else "pt_br_scenes.bin"
+    scenes_out = pack_dir / scenes_name
     font_out = pack_dir / "pt_br_font.bin"
     voices_out = pack_dir / "pt_br_voices.bin"
     for path, data in ((scenes_out, scenes_blob), (font_out, font_blob),
@@ -763,12 +813,19 @@ def main() -> int:
     parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE,
                         help="carpeta Bakugan_PTBR_RC2_Dev del paquete RC2")
     parser.add_argument("--game-dir", type=Path, default=DEFAULT_GAME,
-                        help="carpeta USRDIR con D00.BIN y D00.ARC (PAL BLES00758)")
+                        help="carpeta USRDIR con D00.BIN y D00.ARC (PAL BLES00758 o NTSC-U BLUS30356)")
+    parser.add_argument("--region", choices=("auto", "eu", "us"), default="auto",
+                        help="región objetivo (auto detecta PAL vs NTSC-U por hash de D00.BIN)")
     parser.add_argument("--out", type=Path, default=None,
-                        help="archivo de salida (por defecto %%LOCALAPPDATA%%\\BakuganRecomp\\mods\\pt_br\\pt_br_resources.bin)")
+                        help="archivo de salida (por defecto pt_br_resources.bin o pt_br_resources_us.bin)")
     args = parser.parse_args()
-    out_path = args.out if args.out else default_out()
-    build(args.source, args.game_dir, out_path)
+    if args.out:
+        out_path = args.out
+    else:
+        out_path = default_out()
+        if args.region == "us":
+            out_path = out_path.with_name("pt_br_resources_us.bin")
+    build(args.source, args.game_dir, out_path, region=args.region)
     return 0
 
 

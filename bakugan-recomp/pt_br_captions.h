@@ -805,9 +805,14 @@ struct CaptionData {
     bool load(const std::filesystem::path &dir, std::string &error,
               const std::filesystem::path &vfs_root = {}) {
         clear();
-        if (!load_scenes(dir / "pt_br_scenes.bin", error))
-            return false;
         std::error_code ec;
+#if defined(BAKUGAN_NTSCU) && BAKUGAN_NTSCU
+        const std::filesystem::path scenes_path = dir / "pt_br_scenes_us.bin";
+#else
+        const std::filesystem::path scenes_path = dir / "pt_br_scenes.bin";
+#endif
+        if (!load_scenes(scenes_path, error))
+            return false;
         if (std::filesystem::is_regular_file(dir / "pt_br_voices.bin", ec)) {
             std::string voice_error;
             if (!load_voices(dir / "pt_br_voices.bin", voice_error)) {

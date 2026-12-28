@@ -145,6 +145,10 @@ bool mod_catalog_checking = false;
 bool mod_catalog_loaded_remote = false;
 bool mod_busy = false;
 std::string busy_mod_id;
+std::vector<std::string> auto_update_queue;
+std::vector<std::string> auto_update_failed_ids;
+bool auto_update_active = false;
+bool auto_update_launch_pending = false;
 int selected_mod_index = 0;
 bool update_busy = false;
 std::wstring update_detail;
@@ -258,9 +262,9 @@ std::vector<std::wstring> active_language_codes() {
         codes.insert(codes.end(), {L"en", L"fr"});
     } else {
         codes.insert(codes.end(), {L"es", L"en", L"fr", L"de", L"it", L"nl", L"sv"});
-        if (pt_br_mod_installed())
-            codes.push_back(L"pt-br");
     }
+    if (pt_br_mod_installed())
+        codes.push_back(L"pt-br");
     for (const auto &language : launcher_plugins::game_languages()) {
         const auto code = launcher_plugins::utf8_to_wide(language.code);
         if (std::find(codes.begin(), codes.end(), code) == codes.end())
@@ -835,7 +839,15 @@ bool dir_has_any_file(const std::filesystem::path &dir) {
 }
 
 bool pt_br_mod_installed() {
-    return dir_has_any_file(find_mod_dir(L"pt_br"));
+    const auto dir = find_mod_dir(L"pt_br");
+    if (dir.empty())
+        return false;
+    if (region_is_ntscu()) {
+        std::error_code ec;
+        return std::filesystem::is_regular_file(dir / L"pt_br_resources_us.bin", ec) ||
+               std::filesystem::is_regular_file(dir / L"pt_br_mod_us.bin", ec);
+    }
+    return dir_has_any_file(dir);
 }
 
 bakugan::mods::InstalledMeta inspect_mod_state(const bakugan::mods::ModEntry &entry) {
@@ -1210,6 +1222,43 @@ void refresh_selected_mod_ui() {
         for (HWND control : {enable_w, action_w, remove_w, extra_w})
             ShowWindow(control, SW_HIDE);
     }
+    const auto position_mod_action_controls = [&](bool challenge_update_visible) {
+        const int action_y = challenge_update_visible ? 434 : 402;
+        const int hint_y = challenge_update_visible ? 478 : 452;
+        const int hint_h = challenge_update_visible ? 72 : 92;
+        RECT client{};
+        GetClientRect(window, &client);
+        const auto [scale, ox, oy] = launcher_theme::measure_layout(client);
+        bool moved = false;
+        for (auto &c : controls) {
+            if (c.hwnd == action_w && c.y != action_y) {
+                c.y = action_y;
+                if (scale > 0) {
+                    SetWindowPos(c.hwnd, nullptr,
+                                 ox + static_cast<int>(std::lround(c.x * scale)),
+                                 oy + static_cast<int>(std::lround(c.y * scale)),
+                                 static_cast<int>(std::lround(c.w * scale)),
+                                 static_cast<int>(std::lround(c.h * scale)),
+                                 SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                moved = true;
+            } else if (c.hwnd == hint_w && (c.y != hint_y || c.h != hint_h)) {
+                c.y = hint_y;
+                c.h = hint_h;
+                if (scale > 0) {
+                    SetWindowPos(c.hwnd, nullptr,
+                                 ox + static_cast<int>(std::lround(c.x * scale)),
+                                 oy + static_cast<int>(std::lround(c.y * scale)),
+                                 static_cast<int>(std::lround(c.w * scale)),
+                                 static_cast<int>(std::lround(c.h * scale)),
+                                 SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                moved = true;
+            }
+        }
+        if (moved && window)
+            InvalidateRect(window, nullptr, FALSE);
+    };
     if (challenge) {
         sync_challenge_mode_combo();
         SetWindowTextW(desc_w, mod_display_desc(entry).c_str());
@@ -1217,6 +1266,7 @@ void refresh_selected_mod_ui() {
         const bool random = extra_modes && mode == L"randomlock";
         const bool active = mode != L"normal";
         const bool can_update = mod_has_download(entry) && port_ok && has_upd;
+        position_mod_action_controls(is_this_busy || can_update);
         if (can_update) {
             const std::wstring upd_st =
                 S(L"Actualización disponible: v", L"Update available: v") +
@@ -1257,6 +1307,7 @@ void refresh_selected_mod_ui() {
         SetWindowTextW(hint_w, hint);
         return;
     }
+    position_mod_action_controls(false);
     if (cards) {
         bool complete = true;
         for (int style = 0; style <= 2; ++style) {
@@ -1439,59 +1490,118 @@ std::string sha256_bytes_hex(const uint8_t digest[32]) {
 bool winhttp_download_file(const std::wstring &url, const std::filesystem::path &dest,
                            std::string &out_sha256, std::wstring &out_error,
                            const std::function<void(int)> &on_progress) {
-    URL_COMPONENTS uc{};
-    uc.dwStructSize = sizeof(uc);
-    wchar_t host[256]{};
-    wchar_t path_buf[2048]{};
-    uc.lpszHostName = host;
-    uc.dwHostNameLength = static_cast<DWORD>(std::size(host));
-    uc.lpszUrlPath = path_buf;
-    uc.dwUrlPathLength = static_cast<DWORD>(std::size(path_buf));
-    if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc) ||
-        uc.nScheme != INTERNET_SCHEME_HTTPS || uc.dwHostNameLength == 0) {
-        out_error = L"URL inválida";
-        return false;
-    }
-
     struct WinHttpHandle {
         HINTERNET h = nullptr;
         ~WinHttpHandle() { if (h) WinHttpCloseHandle(h); }
     };
-    WinHttpHandle session{WinHttpOpen(L"BakuganLauncher", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    WinHttpHandle session{WinHttpOpen(L"BakuganLauncher/1.5.3.3", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                       WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
     if (!session.h) {
         out_error = L"WinHTTP init error";
         return false;
     }
     WinHttpSetTimeouts(session.h, 10000, 15000, 30000, 120000);
-    DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+    // Handle redirects manually so 301/302/307/308 (including GameBanana /dl/ -> CDN)
+    // all follow cleanly while enforcing HTTPS-only hops.
+    DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
     WinHttpSetOption(session.h, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy));
 
-    WinHttpHandle connect{WinHttpConnect(session.h, host, uc.nPort ? uc.nPort : INTERNET_DEFAULT_HTTPS_PORT, 0)};
-    if (!connect.h) {
-        out_error = L"No se pudo conectar al servidor";
-        return false;
+    std::wstring current_url = url;
+    WinHttpHandle connect;
+    WinHttpHandle request;
+    DWORD status_code = 0;
+    constexpr int kMaxRedirects = 8;
+    for (int hop = 0; hop <= kMaxRedirects; ++hop) {
+        URL_COMPONENTS uc{};
+        uc.dwStructSize = sizeof(uc);
+        wchar_t host[256]{};
+        wchar_t path_buf[2048]{};
+        wchar_t extra_buf[2048]{};
+        uc.lpszHostName = host;
+        uc.dwHostNameLength = static_cast<DWORD>(std::size(host));
+        uc.lpszUrlPath = path_buf;
+        uc.dwUrlPathLength = static_cast<DWORD>(std::size(path_buf));
+        uc.lpszExtraInfo = extra_buf;
+        uc.dwExtraInfoLength = static_cast<DWORD>(std::size(extra_buf));
+        if (!WinHttpCrackUrl(current_url.c_str(), static_cast<DWORD>(current_url.size()), 0, &uc) ||
+            uc.nScheme != INTERNET_SCHEME_HTTPS || uc.dwHostNameLength == 0) {
+            out_error = L"URL inválida";
+            return false;
+        }
+        std::wstring req_path(path_buf, uc.dwUrlPathLength);
+        if (uc.dwExtraInfoLength > 0)
+            req_path.append(extra_buf, uc.dwExtraInfoLength);
+        if (req_path.empty())
+            req_path = L"/";
+
+        if (request.h) { WinHttpCloseHandle(request.h); request.h = nullptr; }
+        if (connect.h) { WinHttpCloseHandle(connect.h); connect.h = nullptr; }
+
+        connect.h = WinHttpConnect(session.h, host, uc.nPort ? uc.nPort : INTERNET_DEFAULT_HTTPS_PORT, 0);
+        if (!connect.h) {
+            out_error = L"No se pudo conectar al servidor";
+            return false;
+        }
+        request.h = WinHttpOpenRequest(connect.h, L"GET", req_path.c_str(), nullptr,
+                                       WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                       WINHTTP_FLAG_SECURE);
+        if (!request.h) {
+            out_error = L"No se pudo abrir la petición HTTP";
+            return false;
+        }
+        if (!WinHttpSendRequest(request.h, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                                WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+            !WinHttpReceiveResponse(request.h, nullptr)) {
+            out_error = L"Error de red al descargar (¿release no publicada aún?)";
+            return false;
+        }
+        status_code = 0;
+        DWORD status_size = sizeof(status_code);
+        if (!WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                 WINHTTP_HEADER_NAME_BY_INDEX, &status_code, &status_size,
+                                 WINHTTP_NO_HEADER_INDEX)) {
+            out_error = L"HTTP status error";
+            return false;
+        }
+        if (status_code == 301 || status_code == 302 || status_code == 303 ||
+            status_code == 307 || status_code == 308) {
+            if (hop == kMaxRedirects) {
+                out_error = L"Demasiadas redirecciones HTTP";
+                return false;
+            }
+            wchar_t loc[4096]{};
+            DWORD loc_size = sizeof(loc);
+            if (!WinHttpQueryHeaders(request.h, WINHTTP_QUERY_LOCATION,
+                                     WINHTTP_HEADER_NAME_BY_INDEX, loc, &loc_size,
+                                     WINHTTP_NO_HEADER_INDEX) || !loc[0]) {
+                out_error = L"Redirección HTTP sin Location";
+                return false;
+            }
+            std::wstring next(loc);
+            if (next.rfind(L"https://", 0) == 0) {
+                current_url = next;
+            } else if (next.rfind(L"//", 0) == 0) {
+                current_url = L"https:" + next;
+            } else if (!next.empty() && next[0] == L'/') {
+                current_url = std::wstring(L"https://") + std::wstring(host, uc.dwHostNameLength) + next;
+            } else {
+                out_error = L"Redirección insegura o relativa no soportada";
+                return false;
+            }
+            continue;
+        }
+        break;
     }
-    WinHttpHandle request{WinHttpOpenRequest(connect.h, L"GET", path_buf, nullptr,
-                                             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                             WINHTTP_FLAG_SECURE)};
-    if (!request.h) {
-        out_error = L"No se pudo abrir la petición HTTP";
-        return false;
-    }
-    if (!WinHttpSendRequest(request.h, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
-                            WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-        !WinHttpReceiveResponse(request.h, nullptr)) {
-        out_error = L"Error de red al descargar (¿release no publicada aún?)";
-        return false;
-    }
-    DWORD status_code = 0, status_size = sizeof(status_code);
-    if (!WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                             WINHTTP_HEADER_NAME_BY_INDEX, &status_code, &status_size,
-                             WINHTTP_NO_HEADER_INDEX) || status_code != 200) {
+    if (status_code != 200) {
         out_error = L"HTTP " + std::to_wstring(status_code);
         return false;
     }
+    // Inspect optional Content-Disposition (GameBanana /dl/ endpoints) without
+    // trusting remote filenames for local path construction.
+    wchar_t cd_buf[512]{};
+    DWORD cd_size = sizeof(cd_buf);
+    (void)WinHttpQueryHeaders(request.h, WINHTTP_QUERY_CUSTOM, L"Content-Disposition",
+                              cd_buf, &cd_size, WINHTTP_NO_HEADER_INDEX);
     uint64_t total = 0;
     wchar_t cl_buf[64]{};
     DWORD cl_size = sizeof(cl_buf);
@@ -1666,6 +1776,7 @@ struct ModDonePayload {
     std::string id;
     bool ok = false;
     std::wstring error;
+    bool auto_update = false;
 };
 
 struct CatalogReadyPayload {
@@ -1738,20 +1849,22 @@ void mark_new_mods_as_seen() {
     }
 }
 
-void start_mod_download(const bakugan::mods::ModEntry &entry) {
+void start_mod_download(const bakugan::mods::ModEntry &entry, bool is_auto_update = false) {
     if (mod_busy)
         return;
     if (bakugan::mods::bundled_kind(entry.kind) &&
         ((entry.kind != "anime_cards" && region_is_ntscu()) || entry.sha256.empty() ||
          entry.version.empty() || entry.install_dir != bakugan::mods::pack_name(entry.kind))) {
-        message(S(L"Paquete PAL incompatible o incompleto.", L"Incompatible or incomplete PAL package."));
+        if (!is_auto_update)
+            message(S(L"Paquete PAL incompatible o incompleto.", L"Incompatible or incomplete PAL package."));
         return;
     }
     const auto download_urls = bakugan::mods::candidate_download_urls(entry);
     if (!bakugan::mods::is_safe_id(entry.id) || !bakugan::mods::is_safe_id(entry.install_dir) ||
         !bakugan::mods::is_safe_zip_prefix(entry.zip_prefix) ||
         download_urls.empty() || !bakugan::mods::is_valid_sha256(entry.sha256)) {
-        message(S(L"Entrada de mod inválida en el catálogo.", L"Invalid mod entry in catalog."));
+        if (!is_auto_update)
+            message(S(L"Entrada de mod inválida en el catálogo.", L"Invalid mod entry in catalog."));
         return;
     }
     mod_busy = true;
@@ -1759,12 +1872,13 @@ void start_mod_download(const bakugan::mods::ModEntry &entry) {
     update_hd_button();
     refresh_selected_mod_ui();
     const std::wstring mod_name = mod_display_name(entry);
-    message(S(L"Descargando ", L"Downloading ") + mod_name + L"…");
+    message((is_auto_update ? S(L"Actualizando automáticamente ", L"Auto-updating ")
+                            : S(L"Descargando ", L"Downloading ")) + mod_name + L"…");
 
     HWND target = window;
     const auto root = mods_root_dir();
-    std::thread([entry, download_urls, mod_name, root, target] {
-        auto *res = new ModDonePayload{entry.id, false, {}};
+    std::thread([entry, download_urls, mod_name, root, target, is_auto_update] {
+        auto *res = new ModDonePayload{entry.id, false, {}, is_auto_update};
         const auto tmp_zip = root / (L"_tmp_" + player::utf8_wide(entry.id) + L".zip.part");
         const auto tmp_dir = root / (L"_tmp_extract_" + player::utf8_wide(entry.id));
         std::error_code ec;
@@ -2626,7 +2740,58 @@ bool save_settings() {
     return true;
 }
 
+void launch();
+
+std::vector<std::string> collect_installed_mod_updates() {
+    std::vector<std::string> ids;
+    for (const auto &entry : mod_catalog) {
+        if (is_mod_remotely_disabled(entry))
+            continue;
+        if (entry.pal_only && region_is_ntscu())
+            continue;
+        if (!bakugan::mods::is_port_compatible(entry, BAKUGAN_VERSION))
+            continue;
+        if (std::find(auto_update_failed_ids.begin(), auto_update_failed_ids.end(), entry.id) !=
+            auto_update_failed_ids.end())
+            continue;
+        const auto local = inspect_mod_state(entry);
+        if (local.installed && bakugan::mods::has_update(entry, local))
+            ids.push_back(entry.id);
+    }
+    return ids;
+}
+
+void pump_mandatory_mod_updates() {
+    if (mod_busy)
+        return;
+    while (!auto_update_queue.empty()) {
+        const std::string id = auto_update_queue.front();
+        auto_update_queue.erase(auto_update_queue.begin());
+        const auto *entry = find_catalog_entry(id);
+        if (!entry)
+            continue;
+        const auto local = inspect_mod_state(*entry);
+        if (!local.installed || !bakugan::mods::has_update(*entry, local))
+            continue;
+        auto_update_active = true;
+        start_mod_download(*entry, true);
+        if (mod_busy)
+            return;
+    }
+    auto_update_active = false;
+    if (auto_update_launch_pending) {
+        auto_update_launch_pending = false;
+        launch();
+    }
+}
+
 void launch() {
+    if (auto_update_active || mod_busy) {
+        auto_update_launch_pending = true;
+        message(S(L"Finalizando actualización de mods instalados antes de iniciar…",
+                  L"Finishing installed mod updates before launch…"));
+        return;
+    }
     if (!save_settings())
         return;
     std::filesystem::path elf;
@@ -2706,12 +2871,14 @@ void launch() {
         startup.hStdError = log;
         startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
     }
-    // Release SDL HID handles before starting the game: closing a Nintendo
-    // Switch Pro Controller in SDL3 sends a hardware IMU-off / simple-mode
-    // teardown, which would kill the game's gyroscope 1.5 s after startup if
-    // the launcher still held the device open until WM_DESTROY.
+    // Release SDL HID handles before starting the game: closing a Switch Pro
+    // or DualShock 4 in SDL3 sends a hardware IMU-off / HID teardown that can
+    // overlap with BakuganRecomp.exe's enumeration if we spawn immediately.
     KillTimer(window, 1);
+    const bool had_open_gamepads = !pads.devices().empty();
     pads.close(true);
+    if (had_open_gamepads)
+        Sleep(180);
     auto restore_pads = [&]() {
         std::string ignored;
         pads.init(ignored);
@@ -3750,6 +3917,10 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             update_mods_tab_badge();
             if (active_tab == LauncherTab::Mods)
                 mark_new_mods_as_seen();
+            if (payload->fetched_remote) {
+                auto_update_queue = collect_installed_mod_updates();
+                pump_mandatory_mod_updates();
+            }
             if (payload->user_initiated) {
                 int upd = 0, nw = 0;
                 count_mod_alerts(upd, nw);
@@ -3783,16 +3954,25 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     if (!dir_has_extension(legacy_hd_texture_directory(), L".hdp"))
                         std::filesystem::remove_all(legacy_hd_texture_directory(), legacy_ec);
                 }
-                if (is_mod_toggleable(*entry) && !bakugan::mods::bundled_kind(entry->kind))
+                // Mandatory auto-updates preserve the user's existing enabled/disabled state in player.ini.
+                if (!res->auto_update && is_mod_toggleable(*entry) &&
+                    !bakugan::mods::bundled_kind(entry->kind)) {
                     set_mod_enabled(*entry, true);
+                    std::wstring save_err;
+                    player::save(config, path, &save_err);
+                }
                 if (entry->kind == "plugin") {
                     message(mod_display_name(*entry) +
-                            S(L" instalado. Reinicia el launcher para cargar el plugin.",
-                              L" installed. Restart the launcher to load the plugin."));
+                            S(L" actualizado. Reinicia el launcher para cargar el plugin.",
+                              L" updated. Restart the launcher to load the plugin."));
                 } else if (entry->kind == "anime_cards") {
                     message(mod_display_name(*entry) +
                             S(L" actualizado. Pulsa Guardar o Jugar para aplicarlo.",
                               L" updated. Press Save or Play to apply it."));
+                } else if (res->auto_update) {
+                    message(mod_display_name(*entry) +
+                            S(L" actualizado automáticamente.",
+                              L" updated automatically."));
                 } else {
                     message(mod_display_name(*entry) +
                             S(L" instalado correctamente. Pulsa Guardar o Jugar.",
@@ -3805,7 +3985,13 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             const std::wstring err = (res && !res->error.empty())
                 ? res->error
                 : std::wstring(S(L"error desconocido", L"unknown error"));
-            message(S(L"No se pudo instalar el mod: ", L"Could not install the mod: ") + err);
+            if (res && res->auto_update) {
+                auto_update_failed_ids.push_back(res->id);
+                message(S(L"No se pudo auto-actualizar el mod (puedes jugar igual): ",
+                          L"Could not auto-update mod (you can still play): ") + err);
+            } else {
+                message(S(L"No se pudo instalar el mod: ", L"Could not install the mod: ") + err);
+            }
         }
         update_hd_button();
         refresh_mods_list();
@@ -3813,6 +3999,12 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         update_mods_tab_badge();
         if (res && res->ok && res->id == "pt_br")
             refresh_language_combo();
+        if (res && res->auto_update)
+            pump_mandatory_mod_updates();
+        else if (auto_update_launch_pending && !mod_busy && !auto_update_active) {
+            auto_update_launch_pending = false;
+            launch();
+        }
         return 0;
     }
     case WM_APP_UPDATE_AVAILABLE: {
