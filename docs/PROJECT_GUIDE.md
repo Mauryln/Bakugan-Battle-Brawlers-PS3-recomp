@@ -186,6 +186,9 @@ los botones por fase y las variables de ajuste están en
 | Nuevos reportes síncronos en `frame_clock` | Pueden perturbar scheduling y tiempos del guest |
 | Concluir que más FPS equivale a optimización | Pueden faltar cientos de draws y geometría |
 | Ejecutar pruebas o el juego en `WinSta0` o escritorios ocultos | PROHIBIDO: el usuario necesita ver e interactuar con la ventana real en su pantalla física |
+| Omitir copiar `dr->tex[_u]` / `sampler_*` cuando `!s_d3d.cur_texs[_u].set` en `d3d12_draw_indexed_impl` o `vp_record_cb_impl` | `s_d3d.draws[]` se reutiliza entre frames sin limpiar; saltar unidades inactivas deja `raw`/`off`/samplers residuales del frame anterior, rompe el enlace de texturas/sombras y deja los personajes en silueta completamente negra y partes de la arena ausentes |
+| Modificar o desactivar los efectos de distorsión de las arenas (p. ej. arena Haos) | Son mecánicas intencionales del juego, no bugs gráficos; no tocar esos shaders |
+| Activar caché persistente de vértices entre frames (`vp_static_vb` / `RSX_VP_STATIC_CACHE=1`) | Aunque `g_guest_page_gen` marque `stale=0`, la cascada de la arena Aquos (y mallas animadas de arena) sufre escrituras no rastreadas por generación de página; reutilizar vértices entre frames rompe la cascada (sale oscura/sin agua) y puede causar parpadeos. Mantener `s_vpcache` estrictamente intra-frame (`s_vpcache_clear_id++` al final de cada frame) |
 
 Otras señales de regresión: atributos half/s16 con `be16lo`/`be16hi` invertidos alteran componentes, a veces solo en cinemáticas; un triángulo transitorio puede deberse a datos del cuadro anterior. No cambiar texturas, SPU o shaders para compensar un fallo de I/O sin evidencia.
 

@@ -9,7 +9,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
+#include <thread>
+#include <vector>
 #include "rsx_d3d12_backend.h"
 #include "output_upscale.h"
 #include "arena_effects.h"
@@ -68,10 +71,89 @@ void transition(ID3D12GraphicsCommandList* list, ID3D12Resource* resource,
     barrier.Transition.StateAfter = after;
     list->ResourceBarrier(1, &barrier);
 }
+uint64_t fnv1a64(uint64_t hash, const void* data, size_t size) {
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < size; ++i) {
+        hash ^= bytes[i];
+        hash *= 1099511628211ull;
+    }
+    return hash;
+}
+std::wstring present_cache_path(const std::wstring& hlsl_path, const char* entry, const char* target) {
+    wchar_t dir[MAX_PATH] = {};
+    DWORD n = GetEnvironmentVariableW(L"PS3_SHADERCACHE", dir, MAX_PATH);
+    if (!n || n >= MAX_PATH) {
+        wchar_t local[MAX_PATH] = {};
+        n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+        if (!n || n >= MAX_PATH) return {};
+        swprintf_s(dir, L"%ls\\BakuganRecomp\\shadercache", local);
+    }
+    CreateDirectoryW(dir, nullptr);
+    std::ifstream f(hlsl_path, std::ios::binary);
+    if (!f) return {};
+    std::vector<char> src((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    uint64_t h = 14695981039346656037ull;
+    h = fnv1a64(h, src.data(), src.size());
+    h = fnv1a64(h, entry, std::strlen(entry) + 1);
+    h = fnv1a64(h, target, std::strlen(target) + 1);
+    wchar_t out[MAX_PATH] = {};
+    swprintf_s(out, L"%ls\\present_v1_%016llX.dxbc", dir, static_cast<unsigned long long>(h));
+    return out;
+}
 bool compile(const std::wstring& path, const char* entry, const char* target, ComPtr<ID3DBlob>& blob) {
     ComPtr<ID3DBlob> errors;
+    static int cold_audit = -1;
+    if (cold_audit < 0) {
+        const char* e = std::getenv("RSX_COLD_AUDIT");
+        cold_audit = e && std::atoi(e) != 0;
+    }
+    LARGE_INTEGER freq{}, t0{}, t1{};
+    if (cold_audit) {
+        QueryPerformanceFrequency(&freq);
+        QueryPerformanceCounter(&t0);
+    }
+    const std::wstring cache_file = present_cache_path(path, entry, target);
+    if (!cache_file.empty()) {
+        std::ifstream in(cache_file, std::ios::binary | std::ios::ate);
+        if (in) {
+            const auto sz = in.tellg();
+            if (sz >= 4 && sz <= (1 << 20)) {
+                in.seekg(0);
+                std::vector<char> buf(static_cast<size_t>(sz));
+                if (in.read(buf.data(), sz) && std::memcmp(buf.data(), "DXBC", 4) == 0 &&
+                    SUCCEEDED(D3DCreateBlob(buf.size(), &blob)) && blob) {
+                    std::memcpy(blob->GetBufferPointer(), buf.data(), buf.size());
+                    if (cold_audit && freq.QuadPart) {
+                        QueryPerformanceCounter(&t1);
+                        const double ms = double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(freq.QuadPart);
+                        std::fprintf(stderr, "[COLD_AUDIT output_upscale] entry=%s target=%s cache=HIT blob=%p out=%zuB ms=%.3f\n",
+                                     entry, target, static_cast<void*>(blob.Get()), buf.size(), ms);
+                    }
+                    return true;
+                }
+            }
+        }
+    }
     HRESULT hr = D3DCompileFromFile(path.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE,
         entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_STRICTNESS, 0, &blob, &errors);
+    if (SUCCEEDED(hr) && blob && !cache_file.empty()) {
+        const std::wstring tmp = cache_file + L".tmp";
+        std::ofstream out(tmp, std::ios::binary);
+        if (out) {
+            out.write(static_cast<const char*>(blob->GetBufferPointer()),
+                      static_cast<std::streamsize>(blob->GetBufferSize()));
+            out.close();
+            if (!MoveFileExW(tmp.c_str(), cache_file.c_str(), MOVEFILE_REPLACE_EXISTING))
+                DeleteFileW(tmp.c_str());
+        }
+    }
+    if (cold_audit && freq.QuadPart) {
+        QueryPerformanceCounter(&t1);
+        const double ms = double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(freq.QuadPart);
+        std::fprintf(stderr, "[COLD_AUDIT output_upscale] entry=%s target=%s cache=MISS blob=%p out=%zuB ms=%.3f hr=0x%08lX\n",
+                     entry, target, static_cast<void*>(blob.Get()),
+                     blob ? size_t(blob->GetBufferSize()) : 0u, ms, hr);
+    }
     if (FAILED(hr) && errors)
         std::fprintf(stderr, "[OUTPUT] %s: %.*s\n", entry, int(errors->GetBufferSize()),
                      static_cast<const char*>(errors->GetBufferPointer()));
@@ -156,8 +238,25 @@ int initialize(void*, void* device, void*, u32 input_width, u32 input_height,
     auto slash = path.find_last_of(L"\\/");
     if (slash == std::wstring::npos) return -1;
     path.resize(slash + 1); path += L"shaders\\present.hlsl";
-    ComPtr<ID3DBlob> vs;
-    if (!compile(path, "vs_main", "vs_5_0", vs)) return -1;
+    ComPtr<ID3DBlob> vs, edge_ps, weight_ps, blend_ps, copy, effects;
+    bool ok_vs = false, ok_edge = true, ok_weight = true, ok_blend = true, ok_copy = false, ok_arena = false;
+    const bool need_aa = output.aa_enabled;
+    const bool need_arena = bakugan::arena::enabled();
+    std::vector<std::thread> jobs;
+    jobs.emplace_back([&]() { ok_vs = compile(path, "vs_main", "vs_5_0", vs); });
+    jobs.emplace_back([&]() { ok_copy = compile(path, "copy_main", "ps_5_0", copy); });
+    if (need_aa) {
+        jobs.emplace_back([&]() { ok_edge = compile(path, "smaa_edge_main", "ps_5_0", edge_ps); });
+        jobs.emplace_back([&]() { ok_weight = compile(path, "smaa_weight_main", "ps_5_0", weight_ps); });
+        jobs.emplace_back([&]() { ok_blend = compile(path, "smaa_scene_blend_main", "ps_5_0", blend_ps); });
+    }
+    if (need_arena) {
+        const char* arena_entry = need_aa ? "arena_smaa_main" : "arena_main";
+        jobs.emplace_back([&, arena_entry]() { ok_arena = compile(path, arena_entry, "ps_5_0", effects); });
+    }
+    for (auto& t : jobs) t.join();
+    if (!ok_vs || !ok_copy || (need_aa && (!ok_edge || !ok_weight || !ok_blend))) return -1;
+
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pipeline{};
     pipeline.pRootSignature = output.root.Get();
     pipeline.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
@@ -170,12 +269,7 @@ int initialize(void*, void* device, void*, u32 input_width, u32 input_height,
     pipeline.NumRenderTargets = 1;
     pipeline.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
     pipeline.SampleDesc.Count = 1;
-    if (output.aa_enabled) {
-        ComPtr<ID3DBlob> edge_ps, weight_ps, blend_ps;
-        if (!compile(path, "smaa_edge_main", "ps_5_0", edge_ps) ||
-            !compile(path, "smaa_weight_main", "ps_5_0", weight_ps) ||
-            !compile(path, "smaa_scene_blend_main", "ps_5_0", blend_ps))
-            return -1;
+    if (need_aa) {
         pipeline.RTVFormats[0] = DXGI_FORMAT_R8G8_UNORM;
         pipeline.PS = {edge_ps->GetBufferPointer(), edge_ps->GetBufferSize()};
         if (failed(output.device->CreateGraphicsPipelineState(&pipeline, IID_PPV_ARGS(&output.smaa_edge)), "SMAA edge"))
@@ -189,20 +283,15 @@ int initialize(void*, void* device, void*, u32 input_width, u32 input_height,
             return -1;
     }
     {
-        ComPtr<ID3DBlob> copy;
-        if (!compile(path, "copy_main", "ps_5_0", copy)) return -1;
         pipeline.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
         pipeline.PS = {copy->GetBufferPointer(), copy->GetBufferSize()};
         if (failed(output.device->CreateGraphicsPipelineState(&pipeline, IID_PPV_ARGS(&output.copy)), "copy pipeline"))
             return -1;
     }
-    if (bakugan::arena::enabled()) {
-        ComPtr<ID3DBlob> effects;
-        if (compile(path, output.aa_enabled ? "arena_smaa_main" : "arena_main", "ps_5_0", effects)) {
-            pipeline.PS = {effects->GetBufferPointer(), effects->GetBufferSize()};
-            failed(output.device->CreateGraphicsPipelineState(&pipeline, IID_PPV_ARGS(&output.arena)),
-                   "arena effects");
-        }
+    if (need_arena && ok_arena && effects) {
+        pipeline.PS = {effects->GetBufferPointer(), effects->GetBufferSize()};
+        failed(output.device->CreateGraphicsPipelineState(&pipeline, IID_PPV_ARGS(&output.arena)),
+               "arena effects");
     }
     D3D12_DESCRIPTOR_HEAP_DESC heap{};
     heap.NumDescriptors = SCENE_AA_DESCRIPTOR_BASE + OUTPUT_FRAMES;
@@ -286,6 +375,8 @@ int record_scene_aa(void*, void* command_list, void* input, void* destination, u
         if (arena) std::fprintf(stderr, "[arena] scene effect=%02u flip=%u\n", arena, flip);
     }
     output.last_flip = flip;
+    bakugan::arena::ventus_frame.store(arena == bakugan::arena::VENTUS ?
+        flip - output.arena_start + 1u : 0u, std::memory_order_relaxed);
     if (!output.aa_enabled && !arena) return 0;
     output.constants[13] = arena;
     output.constants[14] = flip - output.arena_start;
