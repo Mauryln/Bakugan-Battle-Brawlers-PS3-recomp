@@ -17,9 +17,6 @@ Usa una copia de tu propio disco de PS3. La v1.5.3.3 admite **PAL (`BLES00758`)*
 > [!TIP]
 > **¡Ya disponible en iOS!** Bakugan: Battle Brawlers se ejecuta de forma nativa en iOS y iPadOS 17+ con ARM64 y Metal. Descarga el [IPA de iOS v1.0.18](https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/releases/tag/v1.0.18) y crea tu propio `romfs.img` con el [ROMFS Builder](https://mauryln.github.io/Bakugan-Battle-Brawlers-iOS-recomp/). Consulta [iOS](#ios-17-metal).
 
-> [!WARNING]
-> Si descargaste la v1.5.3.2 hace un momento y ves caracteres raros (como EspaÃ±ol), fue un error de empaquetado inicial. Ya lo corregimos y actualizamos el mismo enlace de descarga: solo vuelve a descargar y reinstalar la v1.5.3.2 desde GitHub Releases (tus partidas no se pierden). ¡Disculpa las molestias!
-
 [![Desarrollador verificado en RecompStore](https://recompstore.com/assets/press/verified-dark.svg)](https://recompstore.com/dev/mauryln)
 
 [![Disponible en RecompLauncher](https://recomplauncher.com/assets/press/launcher/badge-dark.svg)](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp?lang=es)
@@ -59,13 +56,18 @@ La misma recompilación de PS3 se ejecuta ahora de forma nativa en **iOS** (ARM6
 >
 > Por las fiestas no estaré tan atento a GitHub; si necesitas contactarme más rápido puedes escribirme por **[Discord (`@maurylm`)](https://discord.com/users/291732408657510400)** o **[X (Twitter) @Maurylmn](https://x.com/Maurylmn)**.
 
-### Novedades de v1.5.3.2
+### Novedades de v1.5.3.3
 
-- **Correcciones de modelos y texturas:** corregidos Manion (Aquos/Darkus), los acentos de Fortress Darkus y los nombres residuales de texturas de Dragonoid en Naga.
-- **Launcher modular y ABI de plugins v1:** los plugins dinámicos pueden registrar temas, idiomas del launcher e idiomas del juego (`PS3_LANG`); incluye el nuevo mod `BakuganThemes.dll` con **Tokyo Night** y **Tokyo Night Storm**.
-- **Anime Cards v1.1:** mod actualizable unificado con el frente HD de la carta Gate y sin el legado `assets/launcher/cards` en el payload del instalador.
-- **Portugués brasileño (`pt-br`):** descargable desde la pestaña **Mods** del launcher; gracias a **Placionda** ([YouTube](https://www.youtube.com/@placionda)).
-- **Mods alojados en Backblaze B2:** descargas directas rápidas para los 10 mods actuales, con respaldo automático en GitHub y verificación SHA-256.
+- **Autoguardado silencioso y recuperación tras cierres:** guardado automático en segundo plano por eventos (cinemáticas, victorias en combate, compras en tienda y cambios de mazo) con escritura atómica, copias de seguridad y avisos de recuperación localizados.
+- **ABI nativo de plugins en proceso v1 (`BakuganArena.dll`):** se carga directamente dentro del juego sin inyección remota, incluido de forma opcional y con total coexistencia junto a `female_mc`.
+- **White Naga v1.3 y Female MC v1.1:** White Naga actualizado con VFX y SFX del rayo de Fase 2 corregidos, y Female MC independiente actualizable (trajes, peinados y accesorios GLB nativos más 137 voces); agradecimiento especial a **`@nsyds0096`** (Discord) por el modelo de White Naga y los diseños de trajes de Female MC.
+- **Portugués brasileño (`pt-br` v1.3) para PAL y NTSC-U:** pack completo de traducción compatible con `BLES00758` y `BLUS30356`, con corrección UTF-8 en subtítulos; gracias a **Placionda** ([YouTube](https://www.youtube.com/@placionda)).
+- **Catálogo remoto de mods preparado para GameBanana:** catálogo gestionado desde Git retirando Backblaze B2, con comprobación automática de actualizaciones al iniciar y verificación SHA-256.
+- **Correcciones de estabilidad, Linux y 21:9:** mayor margen de memoria (254 MB) para sesiones largas, corrección temporal de centrado 16:9 en monitores ultrawide 21:9, ajuste automático de `vkd3d` e instalador completo del pack HD en Linux, y soporte de mandos con `gamecontrollerdb.txt`.
+
+| White Naga v1.3 | Female MC v1.1 | Autoguardado silencioso |
+| --- | --- | --- |
+| ![White Naga v1.3](docs/images/v1.5.3.3/white_naga_showcase.webp) | ![Female MC v1.1](docs/images/v1.5.3.3/female_mc_showcase.webp) | ![Autoguardado silencioso](docs/images/v1.5.3.3/autosave_showcase.webp) |
 
 ### Compatibilidad Total con Mods y Gestor Modular
 

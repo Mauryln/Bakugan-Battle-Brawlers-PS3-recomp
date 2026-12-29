@@ -17,9 +17,6 @@ Use your own PS3 disc dump. v1.5.3.3 supports **PAL (`BLES00758`)** and **NTSC-U
 > [!TIP]
 > **Now on iOS!** Bakugan: Battle Brawlers runs natively on iOS and iPadOS 17+ with ARM64 and Metal. Download the [iOS v1.0.18 IPA](https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/releases/tag/v1.0.18) and build your own `romfs.img` with the [ROMFS Builder](https://mauryln.github.io/Bakugan-Battle-Brawlers-iOS-recomp/). See [iOS](#ios-17-metal).
 
-> [!WARNING]
-> If you downloaded v1.5.3.2 earlier and see broken characters (like EspaÃ±ol), that was an issue in the initial upload. The download link has already been updated with the fixed build—just re-download and reinstall v1.5.3.2 from GitHub Releases (your saves are safe). Sorry for the inconvenience!
-
 [![Verified developer on RecompStore](https://recompstore.com/assets/press/verified-dark.svg)](https://recompstore.com/dev/mauryln)
 
 [![Get it on RecompLauncher](https://recomplauncher.com/assets/press/launcher/badge-dark.svg)](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp)
@@ -59,13 +56,18 @@ The same PS3 recompilation now runs natively on **iOS** (ARM64 + Metal) through 
 >
 > Because I won't be checking GitHub closely during the holidays, feel free to reach out faster on **[Discord (`@maurylm`)](https://discord.com/users/291732408657510400)** or **[X (Twitter) @Maurylmn](https://x.com/Maurylmn)**.
 
-### v1.5.3.2 Highlights
+### v1.5.3.3 Highlights
 
-- **Model & texture fixes:** corrected Manion (Aquos/Darkus), Fortress Darkus accents, and leftover Dragonoid texture names on Naga.
-- **Modular launcher & Plugin ABI v1:** dynamic plugins can register launcher themes, locales, and game languages (`PS3_LANG`); includes the new `BakuganThemes.dll` mod with **Tokyo Night** and **Tokyo Night Storm**.
-- **Anime Cards v1.1:** unified updatable mod with the HD Gate Card front and no legacy `assets/launcher/cards` in the installer payload.
-- **Brazilian Portuguese (`pt-br`):** downloadable from the launcher **Mods** tab; thanks to **Placionda** ([YouTube](https://www.youtube.com/@placionda)).
-- **Backblaze B2 mod hosting:** fast direct downloads for all 10 current mods, with automatic GitHub fallback and SHA-256 verification.
+- **Silent Autosave & Crash Recovery:** event-driven background saving (cutscenes, battle wins, shop purchases, and deck edits) with atomic writes, backups, and localized crash-recovery notices.
+- **Native In-Process Game Plugin ABI v1 (`BakuganArena.dll`):** loads natively inside the game with zero remote injection, bundled opt-in, and full coexistence with `female_mc`.
+- **White Naga v1.3 & Female MC v1.1:** updated White Naga with fixed Phase 2 beam VFX and SFX, plus standalone updatable Female MC (native GLB outfits, hair, accessories, and 137 voices) — special thanks to **`@nsyds0096`** (Discord) for the White Naga model and Female MC outfit designs.
+- **Brazilian Portuguese (`pt-br` v1.3) for PAL & NTSC-U:** full translation pack now supporting both `BLES00758` and `BLUS30356`, with subtitle UTF-8 fixes; thanks to **Placionda** ([YouTube](https://www.youtube.com/@placionda)).
+- **GameBanana-Ready Remote Mod Catalog:** live Git-managed catalog retiring Backblaze B2, with automatic startup update checks and SHA-256 verification.
+- **Stability, Linux & 21:9 Fixes:** increased memory headroom (254 MB) for long sessions, temporary 21:9 ultrawide letterboxing fix, automatic Linux `vkd3d` workaround and complete HD pack installer, plus `gamecontrollerdb.txt` controller support.
+
+| White Naga v1.3 | Female MC v1.1 | Silent Autosave |
+| --- | --- | --- |
+| ![White Naga v1.3](docs/images/v1.5.3.3/white_naga_showcase.webp) | ![Female MC v1.1](docs/images/v1.5.3.3/female_mc_showcase.webp) | ![Silent Autosave](docs/images/v1.5.3.3/autosave_showcase.webp) |
 
 ### Full Mod Support & Modular Mods Manager
 
