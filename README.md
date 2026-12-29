@@ -12,7 +12,7 @@ A static recompilation of the PlayStation 3 game. It runs natively on **Windows 
 
 Use your own PS3 disc dump. v1.5.3.3 supports **PAL (`BLES00758`)** and **NTSC-U (`BLUS30356`)** as an ISO or an extracted `PS3_GAME` folder.
 
-[Download v1.5.3.3](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.3.3) · [iOS](README.md#ios-17-metal) · [RecompLauncher](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp) · [Versión en español](README.es.md)
+[Download v1.5.3.3](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.3.3) · [iOS](README.md#ios-17-metal) · [RecompLauncher](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp) · [Español](README.es.md) · [Português (BR)](README.pt-BR.md)
 
 > [!TIP]
 > **Now on iOS!** Bakugan: Battle Brawlers runs natively on iOS and iPadOS 17+ with ARM64 and Metal. Download the [iOS v1.0.18 IPA](https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/releases/tag/v1.0.18) and build your own `romfs.img` with the [ROMFS Builder](https://mauryln.github.io/Bakugan-Battle-Brawlers-iOS-recomp/). See [iOS](#ios-17-metal).
@@ -52,9 +52,9 @@ The same PS3 recompilation now runs natively on **iOS** (ARM64 + Metal) through 
 [v1.5.3.3 notes](docs/RELEASE_1.5.3.3.md) · [v1.5.3.2](docs/RELEASE_1.5.3.2.md) · [v1.5.3.1](docs/RELEASE_1.5.3.1.md) · [v1.5.3](docs/RELEASE_1.5.3.md) · [v1.5.2.9](docs/RELEASE_1.5.2.9.md) · [v1.5.2.7](docs/RELEASE_1.5.2.7.md) · [v1.5.2.5](docs/RELEASE_1.5.2.5.md) · [v1.5.2](docs/RELEASE_1.5.2.md) · [v1.5.1](docs/RELEASE_1.5.1.md) · [v1.5.1.1 hotfix](docs/RELEASE_1.5.1.1.md) · [v1.4.0](docs/RELEASE_1.4.0.md) · [v1.3.6](docs/RELEASE_1.3.6.md) · [v1.3.5](docs/RELEASE_1.3.5.md) · [v1.3.0](docs/RELEASE_1.3.0.md)
 
 > [!NOTE]
-> **Roadmap & Holiday Notice:** **v1.5.3 is the final release until next year** (critical bug fixes will still be addressed if needed). Going forward, development will focus on **finishing Online Multiplayer** and **bringing all of these improvements to the iOS version**.
+> **Roadmap & Contact:** For now, upcoming improvements will be guided by what the community wants most.
 >
-> Because I won't be checking GitHub closely during the holidays, feel free to reach out faster on **[Discord (`@maurylm`)](https://discord.com/users/291732408657510400)** or **[X (Twitter) @Maurylmn](https://x.com/Maurylmn)**.
+> If you want to integrate your own mod or suggest an improvement for the game, feel free to contact me on **[Discord (`@maurylm`)](https://discord.com/users/291732408657510400)** or **[X (Twitter) @Maurylmn](https://x.com/Maurylmn)**.
 
 ### v1.5.3.3 Highlights
 

@@ -12,7 +12,7 @@ Recompilación estática del juego de PlayStation 3. Se ejecuta de forma nativa 
 
 Usa una copia de tu propio disco de PS3. La v1.5.3.3 admite **PAL (`BLES00758`)** y **NTSC-U (`BLUS30356`)** en formato ISO o como carpeta `PS3_GAME` extraída.
 
-[Descargar v1.5.3.3](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.3.3) · [iOS](README.es.md#ios-17-metal) · [RecompLauncher](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp?lang=es) · [English version](README.md)
+[Descargar v1.5.3.3](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.3.3) · [iOS](README.es.md#ios-17-metal) · [RecompLauncher](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp?lang=es) · [English](README.md) · [Português (BR)](README.pt-BR.md)
 
 > [!TIP]
 > **¡Ya disponible en iOS!** Bakugan: Battle Brawlers se ejecuta de forma nativa en iOS y iPadOS 17+ con ARM64 y Metal. Descarga el [IPA de iOS v1.0.18](https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/releases/tag/v1.0.18) y crea tu propio `romfs.img` con el [ROMFS Builder](https://mauryln.github.io/Bakugan-Battle-Brawlers-iOS-recomp/). Consulta [iOS](#ios-17-metal).
@@ -52,9 +52,9 @@ La misma recompilación de PS3 se ejecuta ahora de forma nativa en **iOS** (ARM6
 [Notas de la v1.5.3.3](docs/RELEASE_1.5.3.3.md) · [v1.5.3.2](docs/RELEASE_1.5.3.2.md) · [v1.5.3.1](docs/RELEASE_1.5.3.1.md) · [v1.5.3](docs/RELEASE_1.5.3.md) · [v1.5.2.9](docs/RELEASE_1.5.2.9.md) · [v1.5.2.7](docs/RELEASE_1.5.2.7.md) · [v1.5.2.5](docs/RELEASE_1.5.2.5.md) · [v1.5.2](docs/RELEASE_1.5.2.md) · [v1.5.1](docs/RELEASE_1.5.1.md) · [hotfix v1.5.1.1](docs/RELEASE_1.5.1.1.md) · [v1.4.0](docs/RELEASE_1.4.0.md) · [v1.3.6](docs/RELEASE_1.3.6.md) · [v1.3.5](docs/RELEASE_1.3.5.md) · [v1.3.0](docs/RELEASE_1.3.0.md)
 
 > [!NOTE]
-> **Hoja de ruta y aviso por las fiestas:** **La v1.5.3 será la versión final hasta el próximo año** (salvo errores graves que sí se solucionarán). A partir de ahora el enfoque principal será **terminar el Multijugador Online** y **llevar todas estas mejoras a la versión de iOS**.
+> **Hoja de ruta y contacto:** Por ahora, las próximas mejoras estarán pensadas según lo que quiera la comunidad.
 >
-> Por las fiestas no estaré tan atento a GitHub; si necesitas contactarme más rápido puedes escribirme por **[Discord (`@maurylm`)](https://discord.com/users/291732408657510400)** o **[X (Twitter) @Maurylmn](https://x.com/Maurylmn)**.
+> Si quieres integrar un mod o proponer alguna mejora para el juego, puedes escribirme por **[Discord (`@maurylm`)](https://discord.com/users/291732408657510400)** o **[X (Twitter) @Maurylmn](https://x.com/Maurylmn)**.
 
 ### Novedades de v1.5.3.3
 
