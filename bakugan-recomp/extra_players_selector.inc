@@ -5,9 +5,12 @@ static bool selector_online;
 static void local_extra_menu_update(ppu_context* ctx)
 {
     const auto self = uint32_t(ctx->gpr[3]);
-    if (bakugan::extras::enabled && ctx->gpr[2] == kModuleToc && valid_guest_ptr(self) &&
-        vm_read32(self) == bakugan::port_va(0x00688DC0u))
-        bakugan::extras::reset();
+    if (ctx->gpr[2] == kModuleToc && valid_guest_ptr(self) &&
+        vm_read32(self) == bakugan::port_va(0x00688DC0u)) {
+        note_frontend_menu_active(false);
+        if (bakugan::extras::enabled)
+            bakugan::extras::reset();
+    }
     func_00194D6C(ctx);
 }
 

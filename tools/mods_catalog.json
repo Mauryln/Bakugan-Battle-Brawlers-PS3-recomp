@@ -77,10 +77,11 @@
             "min_port_version": "1.5.3",
             "name_es": "White Naga jugable",
             "name_en": "Playable White Naga",
-            "desc_es": "Añade a White Naga (Darkus, especie 66, ranura 38 de la tienda, 500 BP, 470 G) con esfera, apertura y retrato propios (PAL BLES00758 y NTSC-U BLUS30356).",
-            "desc_en": "Adds playable White Naga (Darkus, species 66, shop slot 38, 500 BP, 470 G) with custom sphere, opening and portrait (PAL BLES00758 and NTSC-U BLUS30356).",
+            "desc_es": "Añade a White Naga (Darkus, especie 66, ranura 38 de la tienda, 500 BP, 470 G) con esfera, apertura y retrato propios (PAL BLES00758 y NTSC-U BLUS30356). Modelo aportado por @nsyds0096 (Discord).",
+            "desc_en": "Adds playable White Naga (Darkus, species 66, shop slot 38, 500 BP, 470 G) with custom sphere, opening and portrait (PAL BLES00758 and NTSC-U BLUS30356). Model provided by @nsyds0096 (Discord).",
             "filename": "bakugan-white-naga-1.3.zip",
-            "fallback_urls": []
+            "fallback_urls": [],
+            "author": "@nsyds0096 (Discord)"
         },
         {
             "id": "alice_hal_g",
@@ -119,11 +120,11 @@
             "min_port_version": "1.5.3.3",
             "name_es": "Protagonista femenina",
             "name_en": "Female Protagonist",
-            "desc_es": "Sustituye al protagonista editable por una protagonista femenina con 24 selectores, color por atributo, animaciones ajustadas y voces en los 7 idiomas. No modifica partidas ni archivos originales.",
-            "desc_en": "Replaces the editable protagonist with a female protagonist with all 24 selectors, attribute colors, adapted animations and voices in the 7 languages. Saves and original files stay untouched.",
+            "desc_es": "Sustituye al protagonista editable por una protagonista femenina con 24 selectores, color por atributo, animaciones ajustadas y voces en los 7 idiomas. Diseños de ropa aportados por @nsyds0096 (Discord). No modifica partidas ni archivos originales.",
+            "desc_en": "Replaces the editable protagonist with a female protagonist with all 24 selectors, attribute colors, adapted animations and voices in the 7 languages. Outfit designs provided by @nsyds0096 (Discord). Saves and original files stay untouched.",
             "filename": "bakugan-female-mc-1.1.zip",
             "fallback_urls": [],
-            "author": "Varelis"
+            "author": "@nsyds0096 (Discord)"
         },
         {
             "id": "online_multiplayer",
