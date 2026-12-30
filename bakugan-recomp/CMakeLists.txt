@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.23)
 project(BakuganRecomp
-    VERSION 1.5.3.3
+    VERSION 1.5.3.4
     LANGUAGES C CXX
     DESCRIPTION "Bakugan: Battle Brawlers (BLES00758) native port - ps3recomp"
 )
@@ -260,6 +260,20 @@ add_executable(${PROJECT_NAME}
 )
 if(WIN32)
     include(native_char/scene_backend.cmake)
+    # Build independently of the host. All GLB, skinning and rendering state
+    # stays on the DLL side of the versioned FemC interface.
+    add_library(BakuganFemC MODULE EXCLUDE_FROM_ALL
+        plugins/female_mc/runtime.cpp plugins/female_mc/femc.rc
+        native_char/modular_character.cpp native_char/gltf_loader.cpp
+        native_char/skeleton_retarget.cpp native_char/d3d12_char_renderer.cpp)
+    set_target_properties(BakuganFemC PROPERTIES PREFIX "")
+    target_include_directories(BakuganFemC PRIVATE plugins/female_mc native_char)
+    target_compile_definitions(BakuganFemC PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_compile_options(BakuganFemC PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/guard:cf>")
+    target_link_libraries(BakuganFemC PRIVATE d3d12 dxgi d3dcompiler)
+    set_source_files_properties(plugins/female_mc/femc.rc PROPERTIES
+        OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/plugins/female_mc/character.hlsl")
+    target_link_options(BakuganFemC PRIVATE /RELEASE /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF)
     add_executable(CharacterPreview EXCLUDE_FROM_ALL
         native_char/character_preview_main.cpp native_char/modular_character.cpp
         native_char/gltf_loader.cpp native_char/d3d12_char_renderer.cpp)
@@ -516,7 +530,7 @@ if(WIN32)
         PROPERTIES INCLUDE_DIRECTORIES "${BAKUGAN_SDL3_ROOT}/include")
     target_link_libraries(${PROJECT_NAME} PRIVATE "${BAKUGAN_SDL3_LIBRARY}")
     target_link_options(${PROJECT_NAME} PRIVATE
-        /RELEASE /OPT:REF /OPT:NOICF /FILEALIGN:4096 /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /MANIFEST:NO
+        /DEBUG:NONE /RELEASE /OPT:REF /OPT:ICF /FILEALIGN:4096 /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /MANIFEST:NO
         /VERSION:${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
     bakugan_copy_sdl3(${PROJECT_NAME})
     add_executable(BakuganLauncher WIN32 launcher.cpp launcher_theme.cpp launcher_plugins.cpp player_config.cpp gamepad_devices.cpp)
@@ -551,15 +565,15 @@ if(WIN32)
     target_include_directories(BakuganArena PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_options(BakuganArena PRIVATE /utf-8)
     set_target_properties(BakuganArena PROPERTIES PREFIX "" OUTPUT_NAME "BakuganArena"
-        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-    target_link_options(BakuganArena PRIVATE /RELEASE /OPT:REF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF)
-    add_library(BakuganThemes SHARED plugins/themes/themes_plugin.cpp)
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+    target_link_options(BakuganArena PRIVATE /RELEASE /OPT:REF /OPT:ICF /FILEALIGN:4096 /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /VERSION:${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
+    add_library(BakuganThemes SHARED plugins/themes/themes_plugin.cpp plugins/themes/themes.rc)
     target_include_directories(BakuganThemes PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_definitions(BakuganThemes PRIVATE "BAKUGAN_VERSION=\"${PROJECT_VERSION}\"")
     target_compile_options(BakuganThemes PRIVATE /utf-8)
     set_target_properties(BakuganThemes PROPERTIES PREFIX "" OUTPUT_NAME "BakuganThemes"
-        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-    target_link_options(BakuganThemes PRIVATE /RELEASE /OPT:REF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF)
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+    target_link_options(BakuganThemes PRIVATE /RELEASE /OPT:REF /OPT:NOICF /FILEALIGN:4096 /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF)
     add_executable(ArenaMotionTest EXCLUDE_FROM_ALL
         ../tools/tests/arena_motion_test.cpp plugins/arena_continua/arena_motion.cpp
         plugins/arena_continua/arena_overlay.cpp)
@@ -587,7 +601,7 @@ if(WIN32)
         "BAKUGAN_TEST_LOCALE_DLL=\"${CMAKE_CURRENT_BINARY_DIR}/BakuganTestLocale.dll\"")
     add_dependencies(LauncherPluginsTest BakuganThemes BakuganTestLocale)
     target_link_options(BakuganLauncher PRIVATE
-        /RELEASE /OPT:REF /OPT:NOICF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /MANIFEST:NO
+        /RELEASE /OPT:REF /OPT:ICF /FILEALIGN:4096 /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /MANIFEST:NO
         /VERSION:${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
     bakugan_copy_sdl3(BakuganLauncher)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
@@ -613,7 +627,7 @@ if(WIN32)
     target_compile_options(BakuganTestLocale PRIVATE /utf-8)
     target_compile_options(LauncherPluginsTest PRIVATE /utf-8)
     set_property(TARGET BakuganLauncher PROPERTY MSVC_RUNTIME_LIBRARY
-        "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
     add_custom_target(bakugan_launcher_assets
         COMMAND "${CMAKE_COMMAND}" -E copy_directory
                 "${CMAKE_CURRENT_SOURCE_DIR}/assets/launcher"
@@ -735,6 +749,9 @@ foreach(_recomp_src IN LISTS RECOMP_SOURCES)
     elseif(_recomp_src MATCHES "ppu_recomp_001\\.cpp$")
         set_property(SOURCE "${_recomp_src}" APPEND PROPERTY
             COMPILE_DEFINITIONS "func_0009575C=func_0009575C_orig" "func_000AFC88=func_000AFC88_orig")
+    elseif(_recomp_src MATCHES "ppu_recomp_007\\.cpp$")
+        set_property(SOURCE "${_recomp_src}" APPEND PROPERTY
+            COMPILE_DEFINITIONS "func_0026D1B0=func_0026D1B0_orig" "func_0026D3B4=func_0026D3B4_orig")
     elseif(_recomp_src MATCHES "ppu_recomp_008\\.cpp$")
         if(BAKUGAN_REGION STREQUAL "EU")
             set_property(SOURCE "${_recomp_src}" APPEND PROPERTY

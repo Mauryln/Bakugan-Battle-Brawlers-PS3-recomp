@@ -4,7 +4,9 @@
 
 #include "char_upload_batch.h"
 #include "editor_icons.h"
+#include "../femc_shader.h"
 #include <algorithm>
+#include <cmath>
 #include <cctype>
 #include <cstdio>
 #include <cmath>
@@ -242,6 +244,7 @@ std::string fitted_cap(const ModularPartDef &hair, const ModularPartDef &cap) {
 
 void ModularCharacter::preload(const std::string &manifest_path) {
     if (gpu_.valid() || ready_ || cpu_.valid()) return;
+    shader_path_ = std::filesystem::path(manifest_path).parent_path() / "BakuganFemC.dll";
     cpu_ = std::async(std::launch::async, [this, manifest_path, profile = LoadProfile::enabled] {
         LoaderScope scope(profile);
         std::string err;
@@ -359,8 +362,23 @@ bool ModularCharacter::upload(ID3D12Device *device, ID3D12CommandQueue *queue) {
     struct Pipeline : D3D12CharRenderer {
         ~Pipeline() { shutdown(); }
     } pipeline;
-    const bool compiled = pipeline.init(device, queue);
-    if (!cpu_.get() || !compiled) return false;
+    std::error_code ec;
+    external_shader_ = false;
+    if (std::filesystem::is_regular_file(shader_path_, ec)) {
+        if (!cpu_.get()) return false;
+        if (manifest_.name == "female_mc_v2") {
+            const auto source = bakugan::mods::femc_shader_source(shader_path_);
+            if (!source.empty())
+                external_shader_ = pipeline.init(device, queue, nullptr, source.c_str());
+            std::fprintf(stderr, "[FemC] shader ABI 1: %s\n",
+                         external_shader_ ? "BakuganFemC.dll" : "invalid, using built-in shader");
+            if (!external_shader_) pipeline.shutdown();
+        }
+        if (!external_shader_ && !pipeline.init(device, queue)) return false;
+    } else {
+        const bool compiled = pipeline.init(device, queue);
+        if (!cpu_.get() || !compiled) return false;
+    }
     CharUploadBatch batch;
     if (!batch.begin(device)) return false;
     for (auto &[path, part] : cache_) {
@@ -419,6 +437,7 @@ bool ModularCharacter::draw_part(ID3D12GraphicsCommandList *cmd,
                                  const McBoneTable *mc_bones) {
     if (!part || !part->loaded) return false;
     CharRenderParams p = params;
+    p.femc_finish = manifest_.name == "female_mc_v2";
 #ifndef NATIVE_CHAR_PREVIEW_ONLY
     if (snap && snap->world_valid && snap->bones_valid && mc_bones && mc_bones->generation != 0u) {
         if (part->skin_owner != snap->cplayermodel_ea ||
@@ -462,6 +481,21 @@ bool ModularCharacter::draw_part(ID3D12GraphicsCommandList *cmd,
     (void)mc_bones;
 #endif
     return part->renderer.draw(cmd, p);
+}
+
+// Match the centre of the Ventus streaks in output_upscale.hlsl. Sample a
+// short, decaying impulse response in guest time, independent of draw count.
+static float ventus_bend(uint32_t frame, bool hair) {
+    const float t = float(frame - 1u) / 30.0f;
+    const float lag = hair ? 0.085f : 0.15f;
+    auto gust = [](float time) {
+        if (time <= 0.0f) return 0.0f;
+        const float fade = (std::min)(time / 0.45f, 1.0f);
+        const float g = 0.5f + 0.5f * std::sin(1.62f * time);
+        return g * g * g * fade * fade * (3.0f - 2.0f * fade);
+    };
+    const float pressure = 0.32f * gust(t) + 0.46f * gust(t - lag) + 0.22f * gust(t - 2 * lag);
+    return pressure * (0.94f + 0.06f * std::sin(9.0f * t - lag * 10.0f)) * (hair ? -1.0f : 1.0f);
 }
 
 bool ModularCharacter::draw(ID3D12GraphicsCommandList *cmd,
@@ -592,6 +626,14 @@ bool ModularCharacter::draw(ID3D12GraphicsCommandList *cmd,
         CharRenderParams p = base_params;
         p.body_mask = BODY_MASK_NONE;
         p.jenny_fabric = jenny && def == top_def;
+        p.femc_skirt = def == bottom_def && manifest_.name == "female_mc_v2" &&
+            (def->glb == "bottoms/bottom_00.glb" || def->glb == "bottoms/bottom_01_qun.glb" ||
+             def->glb == "bottoms/bottom_02.glb" || def->glb == "bottoms/bottom_03.glb" ||
+             def->glb == "bottoms/bottom_05.glb");
+        if (p.ventus_frame && manifest_.name == "female_mc_v2" && (p.femc_skirt || def == hair_def))
+            p.wind_bend = external_shader_
+                ? static_cast<float>(p.ventus_frame) * (def == hair_def ? -1.0f : 1.0f)
+                : ventus_bend(p.ventus_frame, def == hair_def);
         p.panel_height = def->panel_height;
         p.panel_style = def->panel_style;
         if (p.panel_height > 0) p.outline_width *= 0.48f;

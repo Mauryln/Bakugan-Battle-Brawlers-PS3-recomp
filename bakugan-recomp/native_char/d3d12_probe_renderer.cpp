@@ -1,7 +1,8 @@
 #include "d3d12_probe_renderer.h"
+#include "../arena_effects.h"
+#include "../port_region.h"
 #include "d3d12_char_renderer.h"
 #include "mc_bridge.h"
-#include "modular_character.h"
 #include "skeleton_retarget.h"
 
 #ifdef _WIN32
@@ -15,6 +16,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include "femc_player.h"
 #include <d3d12.h>
 #include <d3dcompiler.h>
 
@@ -29,6 +31,8 @@
 #include <map>
 #include <vector>
 #include "editor_icons.h"
+
+extern "C" unsigned cellGcm_flip_request_count();
 
 namespace bakugan::native_char {
 
@@ -176,7 +180,7 @@ struct ProbeRenderer {
     UINT vertex_count = 0;
     bool ready = false;
     D3D12CharRenderer char_renderer;
-    ModularCharacter modular_char;
+    FemcPlayer modular_char;
     SkeletonRetargeter retargeter;
     McBoneTable cached_mc_bones{};
     float skin_palette[kMaxMcBones][16]{};
@@ -434,7 +438,9 @@ struct ProbeRenderer {
 
     void preload_modular() {
         const char *path = std::getenv("NATIVE_CHAR_MANIFEST");
-        modular_char.preload(path && *path ? path : "assets/female_mc/character.json");
+        modular_char.preload(path && *path ? path : "assets/female_mc/character.json",
+                             path && *path && (!BAKUGAN_REGION_IS_NTSCU ||
+                                 mods::femc_supports_us(std::filesystem::path(path).parent_path())));
     }
 
     int init(ID3D12Device *dev, ID3D12CommandQueue *queue) {
@@ -893,6 +899,10 @@ struct ProbeRenderer {
                     cp.lighting_mode = 0;
                     cp.enable_outline = true;
                     cp.outline_width = 1.0f;
+                    const uint32_t flip = cellGcm_flip_request_count();
+                    const uint32_t field = want_world ? bakugan::arena::active_field(flip) : 0;
+                    if (field == bakugan::arena::VENTUS)
+                        cp.ventus_frame = bakugan::arena::ventus_frame.load(std::memory_order_relaxed);
                     auto mat = held ? last_material : materials[dedup_key];
                     const bool same_owner = last_rt == ctx->rt_off && last_valid_snapshot.cplayermodel_ea == owner_id;
                     if (!held && mat.cell >= 0) mouth_frame = total_frames;
@@ -943,7 +953,7 @@ struct ProbeRenderer {
                     }
                     if (!matching_table) pending.reason = "empty_skin";
                     const McSelectors sel = decode_mc_selectors(snap.selectors);
-                    if (!modular_char.draw(cmd, cp, sel, &snap, matching_table ? &cached_mc_bones : nullptr)) {
+                    if (!modular_char.draw(cmd, cp, sel, &snap, matching_table ? &cached_mc_bones : nullptr, flip, field)) {
                         frame_drawn_keys.erase(dedup_key);
                         pending.reason = "draw_skipped";
                         return 0;
@@ -1093,7 +1103,9 @@ void register_d3d12_scene_pass() {
     pass.record_draw = cb_record_draw;
     if (mode() == 6) {
         g_probe.preload_modular();
-        pass.editor_icons = editor_icons;
+        pass.editor_icons = [](uint64_t hash, uint32_t side, const uint8_t *src, const void *layout, DecodeEditor decode) {
+            return g_probe.modular_char.icons(hash, side, src, layout, decode);
+        };
         pass.inspect_clear = [](void *ud, uint32_t rt) {
             auto &p = *static_cast<ProbeRenderer *>(ud);
             if (rt == p.last_rt) p.visual_tag = false;

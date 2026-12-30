@@ -192,8 +192,16 @@ inline void log_event(const char* event_name, const char* details = nullptr) {
         std::snprintf(buf, sizeof(buf), "[flow] t=%llu event=%s", ts, event_name);
     }
     state().ring.push(buf);
-    std::fprintf(stderr, "%s\n", buf);
-    std::fflush(stderr);
+    static int flow_stderr = -1;
+    if (flow_stderr < 0) {
+        const char* fl = std::getenv("PS3_FLOW_LOG");
+        const char* vb = std::getenv("PS3_VERBOSE");
+        flow_stderr = ((fl && std::atoi(fl) != 0) || (vb && std::atoi(vb) != 0)) ? 1 : 0;
+    }
+    if (flow_stderr) {
+        std::fprintf(stderr, "%s\n", buf);
+        std::fflush(stderr);
+    }
 }
 
 enum class FlowLang : uint8_t {

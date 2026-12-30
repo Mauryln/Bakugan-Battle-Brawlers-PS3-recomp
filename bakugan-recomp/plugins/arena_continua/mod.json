@@ -1,6 +1,6 @@
 {
     "id": "arena_continua",
-    "version": "1.4",
+    "version": "1.5",
     "kind": "plugin",
     "api_version": 1,
     "dll": "BakuganArena.dll",

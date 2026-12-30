@@ -30,6 +30,7 @@
 #include "launcher_plugins.h"
 #include "online_mod.h"
 #include "bundled_mods.h"
+#include "femc_shader.h"
 
 namespace {
 using namespace player;
@@ -891,13 +892,17 @@ bakugan::mods::InstalledMeta inspect_mod_state(const bakugan::mods::ModEntry &en
         meta.installed = dir_has_extension(dir.wstring(), L".past");
     } else if (entry.kind == "save_editor") {
         meta.installed = !find_save_editor_exe(dir).empty();
-    } else if (entry.kind == "white_naga") {
-        meta.installed = std::filesystem::is_regular_file(dir / L"811.bin", ec) &&
-                         std::filesystem::is_regular_file(dir / L"4016.bin", ec);
-    } else if (entry.kind == "extra_players") {
-        meta.installed = std::filesystem::is_regular_file(dir / L"battle_slots.bin", ec);
+    } else if (entry.kind == "white_naga" || entry.kind == "extra_players") {
+        const auto resolved = player::pal_pack(mods_root_dir().parent_path().wstring(), entry.kind);
+        if (!resolved.empty()) {
+            meta = bakugan::mods::read_installed_meta(resolved);
+            meta.installed = bakugan::mods::pack_present(resolved, entry.kind);
+        } else {
+            meta.installed = false;
+        }
     } else if (entry.kind == "female_mc") {
-        meta.installed = bakugan::mods::pack_present(dir, entry.kind);
+        meta.installed = bakugan::mods::pack_present(dir, entry.kind) &&
+                         (!region_is_ntscu() || bakugan::mods::femc_supports_us(dir));
     } else if (entry.kind == "online_multiplayer") {
         const auto oi = bakugan::online_mod::inspect_mod(dir.wstring());
         meta.installed = oi.installed;
@@ -1026,6 +1031,7 @@ bool can_direct_install_kind(std::string_view kind) {
 }
 
 bool mod_has_download(const bakugan::mods::ModEntry &entry) {
+    if (entry.kind == "female_mc" && entry.pal_only && region_is_ntscu()) return false;
     return !bakugan::mods::candidate_download_urls(entry).empty();
 }
 
@@ -1197,7 +1203,7 @@ void refresh_selected_mod_ui() {
     const auto st = inspect_mod_state(entry);
     const bool has_upd = bakugan::mods::has_update(entry, st);
     const bool port_ok = bakugan::mods::is_port_compatible(entry, BAKUGAN_VERSION);
-    const bool region_blocked = entry.pal_only && region_is_ntscu();
+    const bool region_blocked = entry.pal_only && region_is_ntscu() && entry.kind != "female_mc";
     const bool is_this_busy = mod_busy && busy_mod_id == entry.id;
     std::error_code pack_ec;
     const bool legacy_female = entry.kind == "female_mc" && !st.installed &&
@@ -1355,7 +1361,7 @@ void refresh_selected_mod_ui() {
         st_text = S(L"No disponible en NTSC-U (BLUS30356). Requiere copia PAL BLES00758.",
                     L"Unavailable on NTSC-U (BLUS30356). Requires PAL BLES00758.");
     } else if (!port_ok && entry.kind == "female_mc") {
-        st_text = S(L"Requiere exactamente v1.5.3.3.", L"Requires exactly v1.5.3.3.");
+        st_text = S(L"Esta actualización requiere v1.5.3.4.", L"This update requires v1.5.3.4.");
     } else if (!port_ok) {
         st_text = S(L"Requiere una versión más nueva del juego (≥ v",
                     L"Requires a newer port version (≥ v") +
@@ -1487,8 +1493,8 @@ void refresh_selected_mod_ui() {
         hint = S(L"También puedes activar o quitar este pack desde la pestaña Ajustes.",
                  L"You can also toggle or remove this pack from the Settings tab.");
     } else if (entry.kind == "female_mc") {
-        hint = S(L"Solo v1.5.3.3 · PAL BLES00758. Tras activar o desactivar, pulsa Guardar o Jugar.",
-                 L"v1.5.3.3 only · PAL BLES00758. Press Save or Play after toggling.");
+        hint = S(L"FemC 1.3 · BLES00758 / BLUS30356. Tras activar o desactivar, pulsa Guardar o Jugar.",
+                 L"FemC 1.3 · BLES00758 / BLUS30356. Press Save or Play after toggling.");
     } else if (entry.kind == "white_naga" || entry.kind == "extra_players") {
         hint = S(L"Compatible con la edición PAL BLES00758. Pulsa Guardar o Jugar tras activarlo.",
                  L"Compatible with PAL BLES00758. Press Save or Play after enabling it.");
@@ -1514,7 +1520,7 @@ bool winhttp_download_file(const std::wstring &url, const std::filesystem::path 
         HINTERNET h = nullptr;
         ~WinHttpHandle() { if (h) WinHttpCloseHandle(h); }
     };
-    WinHttpHandle session{WinHttpOpen(L"BakuganLauncher/1.5.3.3", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    WinHttpHandle session{WinHttpOpen(L"BakuganLauncher/1.5.3.4", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                       WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
     if (!session.h) {
         out_error = L"WinHTTP init error";
@@ -1891,7 +1897,8 @@ void start_mod_download(bakugan::mods::ModEntry entry, bool is_auto_update = fal
         !bakugan::mods::is_port_compatible(entry, BAKUGAN_VERSION) || is_mod_remotely_disabled(entry))
         return;
     if (bakugan::mods::bundled_kind(entry.kind) &&
-        ((entry.kind != "anime_cards" && region_is_ntscu()) || (!local && entry.sha256.empty()) ||
+        ((entry.pal_only && region_is_ntscu() && !(local && entry.kind == "female_mc")) ||
+         (!local && entry.sha256.empty()) ||
          entry.version.empty() || entry.install_dir != bakugan::mods::pack_name(entry.kind))) {
         if (!is_auto_update)
             message(S(L"Paquete PAL incompatible o incompleto.", L"Incompatible or incomplete PAL package."));
@@ -1916,7 +1923,7 @@ void start_mod_download(bakugan::mods::ModEntry entry, bool is_auto_update = fal
 
     HWND target = window;
     const auto root = mods_root_dir();
-    std::thread([entry, download_urls, mod_name, root, target, is_auto_update, local_zip, local]() mutable {
+    std::thread([entry, download_urls, mod_name, root, target, is_auto_update, local_zip, local, us = region_is_ntscu()]() mutable {
         auto *res = new ModDonePayload{entry.id, false, {}, is_auto_update};
         const auto tmp_zip = root / (L"_tmp_" + player::utf8_wide(entry.id) + L".zip.part");
         const auto tmp_dir = root / (L"_tmp_extract_" + player::utf8_wide(entry.id));
@@ -2007,13 +2014,21 @@ void start_mod_download(bakugan::mods::ModEntry entry, bool is_auto_update = fal
             if (local)
                 entry.version = bakugan::mods::detail::extract_json_string_simple(
                     bakugan::mods::detail::read_small_file(tmp_dir / "mod.json", 8192), "version");
-            const bool valid = entry.kind != "female_mc" ||
-                bakugan::mods::verify_female_mc(tmp_dir, entry.version, sha256_file_hex);
+            bool valid = true;
+            if (entry.kind == "female_mc") {
+                const auto json = bakugan::mods::detail::read_small_file(tmp_dir / "mod.json", 8192);
+                const bool native = bakugan::mods::detail::extract_json_string_simple(json, "kind") == "femc_native";
+                const auto dll = tmp_dir / L"BakuganFemC.dll";
+                valid = (!us || bakugan::mods::femc_supports_us(tmp_dir)) &&
+                        bakugan::mods::verify_female_mc(tmp_dir, entry.version, sha256_file_hex, dst) &&
+                        (native ? bakugan::mods::femc_native_abi(dll)
+                                : (!std::filesystem::exists(dll) || !bakugan::mods::femc_shader_source(dll).empty()));
+            }
             res->ok = valid && bakugan::mods::install_pack(tmp_dir, dst, entry, actual_sha);
             if (!res->ok) {
                 if (!valid)
-                    res->error = en ? L"FemC ZIP incompatible, incomplete or damaged."
-                                    : L"ZIP de FemC incompatible, incompleto o dañado.";
+                    res->error = en ? L"Invalid FemC ZIP or missing base installation for update."
+                                    : L"ZIP de FemC inválido o falta la instalación base para actualizar.";
                 else
                     res->error = en ? L"Could not install PAL package" : L"No se pudo instalar el paquete PAL";
                 std::filesystem::remove_all(tmp_dir, ec);
@@ -2061,6 +2076,9 @@ void install_mod_from_zip(bakugan::mods::ModEntry entry) {
     if (!GetOpenFileNameW(&ofn))
         return;
     if (entry.kind == "female_mc") {
+        if (MessageBoxW(window, S(L"Un ZIP de FemC puede incluir código nativo que se ejecutará al jugar. ¿Confías en el origen del archivo?",
+                                  L"A FemC ZIP may contain native code that runs when playing. Do you trust the source of this file?"),
+                        L"FemC", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) return;
         start_mod_download(entry, false, zip_buf);
         return;
     }
@@ -3905,7 +3923,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (is_mod_toggleable(entry)) {
                     const bool on = checked(ID_MOD_ENABLE);
                     if (on && entry.kind == "female_mc" &&
-                        (mod_busy || region_is_ntscu() || is_mod_remotely_disabled(entry) ||
+                        (mod_busy || is_mod_remotely_disabled(entry) ||
                          !bakugan::mods::is_port_compatible(entry, BAKUGAN_VERSION) ||
                          !inspect_mod_state(entry).installed))
                         return 0;

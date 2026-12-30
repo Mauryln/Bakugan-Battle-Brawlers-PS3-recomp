@@ -37,15 +37,18 @@ struct CharRenderParams {
     bool  wireframe;
     bool  depth_greater;    /* true if active RSX pass uses GREATER/GEQUAL depth */
     int   lighting_mode;    /* 0 = toon, 1 = unlit texture, 2 = normals */
-#ifdef NATIVE_CHAR_PREVIEW_ONLY
+    // ABI 1 reserves this slot in both the viewer and game.
     enum class Icon { None, Hair, Cap, Top, Bottom, Shoes, Mouth, Head };
     Icon icon = Icon::None;
-#endif
     bool  enable_outline = true;   /* Hito 6A: Bakugan inverted-hull black ink outline */
     float outline_width  = 1.0f;   /* Relative screen-space thickness multiplier */
     enum class Collar { None, Jewls, Alice };
     Collar collar = Collar::None;
     bool jenny_fabric = false;
+    bool femc_finish = false;
+    bool femc_skirt = false;
+    uint32_t ventus_frame = 0;
+    float wind_bend = 0.0f; // Negative for hair, positive for cloth.
     float panel_height = 0.0f;
     int panel_style = 0;
     bool  skip_skin_primitives = false; /* Skip duplicate donor mat_skin* meshes on garments */
@@ -75,7 +78,7 @@ bool apply_scene_light(CharRenderParams &params, const float world[16], const fl
 class D3D12CharRenderer {
 public:
     bool init(ID3D12Device *device, ID3D12CommandQueue *queue,
-              const D3D12CharRenderer *shared = nullptr);
+              const D3D12CharRenderer *shared = nullptr, const char *shader = nullptr);
     void shutdown();
 
     bool load_glb(const std::string &path, std::string &err);
@@ -100,7 +103,7 @@ private:
 
     void release_model_resources();
     friend class ModularCharacter;
-    bool create_pipeline();
+    bool create_pipeline(const char *shader);
     bool upload_model_to_gpu(struct CharUploadBatch &batch, std::string &err);
 
     ID3D12Device *device_ = nullptr;

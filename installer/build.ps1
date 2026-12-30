@@ -168,7 +168,7 @@ if ($ReuseUninstallerPath) {
     }
     Copy-Item -LiteralPath $ReuseUninstallerPath -Destination $uninstaller -Force
 } else {
-    & $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- /highentropyva+ /warn:4 /langversion:5 /codepage:65001 `
+    & $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- /highentropyva+ /baseaddress:0x140000000 /filealign:4096 /warn:4 /langversion:5 /codepage:65001 `
         /win32icon:$icon /win32manifest:$manifest /out:$uninstaller /r:System.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll `
         (Join-Path $PSScriptRoot 'Uninstaller.cs') $metadata
     if ($LASTEXITCODE -ne 0) { throw "csc (Uninstall.exe) falló con $LASTEXITCODE" }

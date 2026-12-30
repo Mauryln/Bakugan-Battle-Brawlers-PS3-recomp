@@ -1,6 +1,6 @@
 1 VERSIONINFO
- FILEVERSION 1,5,3,3
- PRODUCTVERSION 1,5,3,3
+ FILEVERSION 1,5,3,4
+ PRODUCTVERSION 1,5,3,4
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -13,12 +13,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Bakugan Recomp"
             VALUE "FileDescription", "Bakugan Arena Enhancement Plugin"
-            VALUE "FileVersion", "1.5.3.3"
+            VALUE "FileVersion", "1.5.3.4"
             VALUE "InternalName", "BakuganArena"
             VALUE "LegalCopyright", "Copyright (c) Bakugan Recomp Contributors (MIT)"
             VALUE "OriginalFilename", "BakuganArena.dll"
             VALUE "ProductName", "Bakugan: Battle Brawlers"
-            VALUE "ProductVersion", "1.5.3.3"
+            VALUE "ProductVersion", "1.5.3.4"
         END
     END
     BLOCK "VarFileInfo"

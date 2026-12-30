@@ -99,6 +99,8 @@ private:
     std::unordered_map<std::string, std::unique_ptr<CachedPart>> cache_;
     std::vector<int> eye_tex_slots_;
     std::vector<int> mouth_tex_slots_;
+    std::filesystem::path shader_path_;
+    bool external_shader_ = false;
     bool ready_ = false;
     int16_t last_logged_hair_ = -1;
     int16_t last_logged_cap_ = -1;

@@ -120,11 +120,11 @@
             "min_port_version": "1.5.3.3",
             "name_es": "Protagonista femenina",
             "name_en": "Female Protagonist",
-            "desc_es": "Sustituye al protagonista editable por una protagonista femenina con 24 selectores, color por atributo, animaciones ajustadas y voces en los 7 idiomas. Diseños de ropa aportados por @nsyds0096 (Discord). No modifica partidas ni archivos originales.",
-            "desc_en": "Replaces the editable protagonist with a female protagonist with all 24 selectors, attribute colors, adapted animations and voices in the 7 languages. Outfit designs provided by @nsyds0096 (Discord). Saves and original files stay untouched.",
+            "desc_es": "Sustituye al protagonista editable por una protagonista femenina con 24 selectores, color por atributo, animaciones ajustadas y voces en los 7 idiomas. Diseños de ropa aportados por @nsyds0096 (Discord) y lunaway024 (gracias a lunaway024 por hacer notar que los diseños anteriores no encajaban y aportar sus propios diseños). No modifica partidas ni archivos originales.",
+            "desc_en": "Replaces the editable protagonist with a female protagonist with all 24 selectors, attribute colors, adapted animations and voices in the 7 languages. Outfit designs contributed by @nsyds0096 (Discord) and lunaway024 (thanks to lunaway024 for noticing the previous designs did not fit and contributing her own designs). Saves and original files stay untouched.",
             "filename": "bakugan-female-mc-1.1.zip",
             "fallback_urls": [],
-            "author": "@nsyds0096 (Discord)"
+            "author": "@nsyds0096 (Discord), lunaway024"
         },
         {
             "id": "online_multiplayer",
@@ -230,22 +230,22 @@
         {
             "id": "arena_continua",
             "kind": "plugin",
-            "version": "1.4",
-            "sha256": "35e313d0e4c90f4ecade40306f961481efceca6dd8903dc3d27d0681780773dd",
+            "version": "1.5",
+            "sha256": "db7b3f1c3d41f6f8505c3c68e1faacd81cbd0fa6a26536d8e36963841b787127",
             "install_dir": "arena_continua",
             "zip_prefix": "arena_continua/",
             "size_mb": 1,
             "pal_only": false,
             "min_port_version": "1.5.3.3",
-            "filename": "bakugan-arena-continua-1.4.zip",
+            "filename": "bakugan-arena-continua-1.5.zip",
             "name_es": "Arena Enhancement",
             "name_en": "Arena Enhancement",
-            "desc_es": "Mantiene visibles a los combatientes y quita el desenfoque de la arena; anima los lanzamientos con bancos privados generados desde tu propio D00. Activalo desde Mods y pulsa Jugar. Creado por Placionda (https://www.youtube.com/@placionda).",
-            "desc_en": "Keeps combatants visible and removes arena depth of field; animates throws with private banks generated from your own D00. Enable it from Mods and press Play. Created by Placionda (https://www.youtube.com/@placionda).",
-            "tag": "arena-enhancement-1.4",
-            "url": "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/arena-enhancement-1.4/bakugan-arena-continua-1.4.zip",
+            "desc_es": "Mantiene visibles a los combatientes y quita el desenfoque de la arena; anima los lanzamientos con bancos privados generados desde tu propio D00. Activalo desde Mods y reinicia el launcher. Creado por Placionda (https://www.youtube.com/@placionda).",
+            "desc_en": "Keeps combatants visible and removes arena depth of field; animates throws with private banks generated from your own D00. Enable it from Mods and restart the launcher. Created by Placionda (https://www.youtube.com/@placionda).",
+            "tag": "arena-enhancement-1.5",
+            "url": "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/download/arena-enhancement-1.5/bakugan-arena-continua-1.5.zip",
             "gamebanana_url": "",
-            "page": "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/arena-enhancement-1.4",
+            "page": "https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-Mods/releases/tag/arena-enhancement-1.5",
             "fallback_urls": []
         }
     ]

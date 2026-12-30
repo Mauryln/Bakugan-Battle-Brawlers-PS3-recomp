@@ -525,11 +525,23 @@ inline bool compare_versions_newer(std::string_view candidate, std::string_view 
     return !a_pre && b_pre;
 }
 
-inline constexpr std::string_view female_mc_port = "1.5.3.3";
+inline constexpr std::string_view female_mc_port = "1.5.3.4";
+inline constexpr std::string_view female_mc_legacy_port = "1.5.3.3";
+
+// Keep region for PAL 1.5.3.4 readers. Only explicitly dual native packs opt into US.
+inline bool femc_supports_us(const std::filesystem::path &dir) {
+    const auto json = detail::read_small_file(dir / "mod.json", 8192);
+    auto field = [&](const char *key) { return detail::extract_json_string_simple(json, key); };
+    return field("id") == "female_mc" && field("kind") == "femc_native" &&
+           field("region") == "BLES00758" && field("region_us") == "BLUS30356" &&
+           field("min_port_version") == female_mc_port;
+}
 
 inline bool is_port_compatible(const ModEntry &entry, std::string_view current_port_version) {
     if (entry.kind == "female_mc")
-        return current_port_version == female_mc_port && entry.min_port_version == female_mc_port;
+        return (current_port_version == female_mc_port &&
+                (entry.min_port_version == female_mc_port || entry.min_port_version == female_mc_legacy_port)) ||
+               (current_port_version == female_mc_legacy_port && entry.min_port_version == female_mc_legacy_port);
     if (entry.min_port_version.empty())
         return true;
     return !compare_versions_newer(entry.min_port_version, current_port_version);
@@ -813,7 +825,9 @@ inline std::vector<ModEntry> merge_catalog(const std::vector<ModEntry> &remote) 
         // Older catalogs advertise the legacy D00 pack as coming soon.
         if (r.id == "female_mc" || r.kind == "female_mc" || detail::iequals(r.install_dir, "female_mc")) {
             if (r.id != "female_mc" || r.kind != r.id || r.install_dir != r.id ||
-                r.zip_prefix != "female_mc/" || !r.pal_only || r.min_port_version != female_mc_port ||
+                r.zip_prefix != "female_mc/" ||
+                (!r.pal_only && (r.min_port_version != female_mc_port || compare_versions_newer("1.3", r.version))) ||
+                !is_port_compatible(r, female_mc_port) ||
                 r.version.empty() || compare_versions_newer("1.1", r.version) ||
                 (!candidate_download_urls(r).empty() && r.sha256.empty()))
                 continue;

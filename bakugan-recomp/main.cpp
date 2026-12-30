@@ -533,6 +533,18 @@ static void present_timed(rsx_d3d12_present_flip flip)
 }
 
 static double s_pump_s = 0.0;
+
+static bool frame_log_enabled(void)
+{
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char* f = getenv("PS3_FRAME_LOG");
+        const char* p = getenv("PERF");
+        enabled = ((f && atoi(f) != 0) || (p && atoi(p) != 0)) ? 1 : 0;
+    }
+    return enabled != 0;
+}
+
 extern "C" int cellAudioQuit(void);
 static volatile LONG s_shutdown_started = 0;
 static volatile LONG s_frame_clock_stop = 0;
@@ -556,11 +568,17 @@ static void shutdown_subsystems(void)
 
 static int pump_timed(void)
 {
-    if (s_qpc_freq2 == 0.0) { LARGE_INTEGER f; QueryPerformanceFrequency(&f); s_qpc_freq2 = (double)f.QuadPart; }
-    LARGE_INTEGER a, b; QueryPerformanceCounter(&a);
+    const bool log_frame = frame_log_enabled();
+    LARGE_INTEGER a, b;
+    if (log_frame) {
+        if (s_qpc_freq2 == 0.0) { LARGE_INTEGER f; QueryPerformanceFrequency(&f); s_qpc_freq2 = (double)f.QuadPart; }
+        QueryPerformanceCounter(&a);
+    }
     int r = rsx_backend_pump();
-    QueryPerformanceCounter(&b);
-    s_pump_s += (double)(b.QuadPart - a.QuadPart) / s_qpc_freq2;
+    if (log_frame) {
+        QueryPerformanceCounter(&b);
+        s_pump_s += (double)(b.QuadPart - a.QuadPart) / s_qpc_freq2;
+    }
 #ifdef _WIN32
     if (r != 0) {
         fprintf(stderr, "[shutdown] window closed; shutting down subsystems\n");
@@ -660,15 +678,18 @@ static DWORD WINAPI frame_clock(LPVOID)
         flip_notified = cellGcm_take_flip_pending() != 0;
         return !flip_notified && cellGcm_flip_request_count() == last_flip && slot_ready();
     };
+    const bool log_frame = frame_log_enabled();
     const auto drain_fifo = [&] {
         const bool can_record = service_flip(false);
         LARGE_INTEGER a, b;
-        QueryPerformanceCounter(&a);
+        if (log_frame) QueryPerformanceCounter(&a);
         if (can_record) cellGcm_rsx_process_fifo();
         else cellGcm_rsx_process_fifo_sync();
-        QueryPerformanceCounter(&b);
-        s_drain_s += (double)(b.QuadPart - a.QuadPart) / s_qpc_freq;
-        ++s_drain_n;
+        if (log_frame) {
+            QueryPerformanceCounter(&b);
+            s_drain_s += (double)(b.QuadPart - a.QuadPart) / s_qpc_freq;
+            ++s_drain_n;
+        }
     };
     LARGE_INTEGER _qpc_init;
     QueryPerformanceCounter(&_qpc_init);
@@ -693,11 +714,14 @@ static DWORD WINAPI frame_clock(LPVOID)
                 spun++;
             }
             if (!cellGcm_fifo_has_commands()) {
-                LARGE_INTEGER _a, _b; QueryPerformanceCounter(&_a);
+                LARGE_INTEGER _a, _b;
+                if (log_frame) QueryPerformanceCounter(&_a);
                 cellGcm_fifo_kick_wait(kw);
-                QueryPerformanceCounter(&_b);
-                s_wait_s += (double)(_b.QuadPart - _a.QuadPart) / s_qpc_freq;
-                s_wait_n++;
+                if (log_frame) {
+                    QueryPerformanceCounter(&_b);
+                    s_wait_s += (double)(_b.QuadPart - _a.QuadPart) / s_qpc_freq;
+                    s_wait_n++;
+                }
             }
         }
 #else
@@ -744,14 +768,16 @@ static DWORD WINAPI frame_clock(LPVOID)
                 last_boot_present_ms = now;
             }
         }
-        { ULONGLONG t = GetTickCount64();
+        if (log_frame) {
+          ULONGLONG t = GetTickCount64();
           if (t - s_drain_t0 >= 2000 && s_drain_n) {
             double secs = (double)(t - s_drain_t0) / 1000.0;
             fprintf(stderr, "[FRAME] outer/s=%.1f due/s=%.1f pump/s=%.0f drain/s=%.0f | drain %.3fs of %.2fs | wait %.3fs | pres %.3fs (%u) | pump %.3fs%c",
                     s_outer_n / secs, (double)s_due_sum / secs, (double)s_pump_n / secs, s_drain_n / secs,
                     s_drain_s, secs, s_wait_s, s_pres_s, s_pres_n, s_pump_s, 10);
             s_outer_n = 0; s_due_sum = 0; s_pump_n = 0; s_drain_s = 0.0; s_drain_n = 0; s_wait_s = 0.0; s_wait_n = 0; s_pres_s = 0.0; s_pres_n = 0; s_pump_s = 0.0; s_drain_t0 = t;
-          } }
+          }
+        }
         /* Optional F5/F9 checkpoints. Disabled unless PS3_SCENE_DIR is set. */
         scene_state_tick();
     }
@@ -1376,7 +1402,7 @@ int main(int argc, char** argv)
             if (cfg.extra_players && !getenv("PS3_EXTRA_PLAYERS"))
                 _wputenv_s(L"PS3_EXTRA_PLAYERS", player::pal_pack(profile, "extra_players").c_str());
             const auto female = cfg.female_mc
-                                    ? player::pal_pack(profile, "female_mc") : L"";
+                                    ? player::female_mc_pack(profile, BAKUGAN_REGION_IS_NTSCU) : L"";
             set_default("PS3_MOD_FEMALE_MC", female.empty() ? L"0" : L"1");
             if (!female.empty() && !getenv("PS3_MOD_FEMALE_MC_DIR"))
                 _wputenv_s(L"PS3_MOD_FEMALE_MC_DIR", female.c_str());
@@ -1569,6 +1595,15 @@ int main(int argc, char** argv)
                 fprintf(stderr, "[naga] store/stats patch skipped (ELF signature mismatch)\n");
         }
     }
+    if (bakugan::is_alpha_hydranoid_mod_enabled()) {
+        extern bool bakugan_install_alpha_hydranoid_d00_overlay(const char* vfs_root);
+        if (bakugan_install_alpha_hydranoid_d00_overlay(ppu_vfs_root)) {
+            if (bakugan::apply_alpha_hydranoid_store_patch(vm_base, patch_vm_size))
+                printf("[alpha-hydranoid] store/stats patch applied (sp=67, slot 39, 500 BP, 480G, all 6 attrs)\n");
+            else
+                fprintf(stderr, "[alpha-hydranoid] store/stats patch skipped (ELF signature mismatch)\n");
+        }
+    }
     extern bool bakugan_prepare_manual_lab();
     if (!bakugan_prepare_manual_lab()) {
         fprintf(stderr, "[boot] Invalid Manual lab session. Use tools/manual_lab.py.\n");
@@ -1586,7 +1621,7 @@ int main(int argc, char** argv)
 #ifdef BAKUGAN_VERSION
         gp.host_version = BAKUGAN_VERSION;
 #else
-        gp.host_version = "1.5.3.3";
+        gp.host_version = "1.5.3.4";
 #endif
         gp.title_id = BAKUGAN_TITLE_ID;
         gp.is_ntscu = (BAKUGAN_REGION_IS_NTSCU != 0);

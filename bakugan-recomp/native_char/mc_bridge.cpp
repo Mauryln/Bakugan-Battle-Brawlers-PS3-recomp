@@ -549,7 +549,19 @@ void hook_cplayermodel_integrate_0005E4A0(ppu_context *ctx) {
     refresh_player_model_slots(self_ea);
 }
 
-#if !BAKUGAN_REGION_IS_NTSCU
+// Match the regional lift targets to the addresses registered via port_va.
+#if BAKUGAN_REGION_IS_NTSCU
+constexpr auto mc_destroy_model = func_0041B338;
+constexpr auto mc_destroy_parts = func_0041AE18;
+constexpr auto mc_draw_opaque = func_004155F0;
+constexpr auto mc_draw_blend = func_00415664;
+#else
+constexpr auto mc_destroy_model = func_0041B3A8;
+constexpr auto mc_destroy_parts = func_0041AE88;
+constexpr auto mc_draw_opaque = func_00415660;
+constexpr auto mc_draw_blend = func_004156D4;
+#endif
+
 void hook_cplayermodel_dtor_0041B3A8(ppu_context *ctx) {
     const uint32_t self_ea = static_cast<uint32_t>(ctx->gpr[3]);
     {
@@ -559,7 +571,7 @@ void hook_cplayermodel_dtor_0041B3A8(ppu_context *ctx) {
             diag_log("[NATIVE_CHAR][STAGE2:DTOR] 0x41B3A8 unregistered CPlayerModel=0x%08X\n", self_ea);
         }
     }
-    func_0041B3A8(ctx);
+    mc_destroy_model(ctx);
 }
 
 void hook_cplayermodel_dtor_0041AE88(ppu_context *ctx) {
@@ -571,9 +583,8 @@ void hook_cplayermodel_dtor_0041AE88(ppu_context *ctx) {
             diag_log("[NATIVE_CHAR][STAGE2:DTOR] 0x41AE88 unregistered CPlayerModel=0x%08X\n", self_ea);
         }
     }
-    func_0041AE88(ctx);
+    mc_destroy_parts(ctx);
 }
-#endif
 
 /* Hooks on Npgf::Gfx::CModelRenderNoneBlend::Render (0x415660, thunk 0x415658)
  * and Npgf::Gfx::CModelRenderBlend::Render (0x4156D4, thunk 0x4156CC).
@@ -628,27 +639,25 @@ void render_hook_common(ppu_context *ctx, void (*orig)(ppu_context *),
     }
 }
 
-#if !BAKUGAN_REGION_IS_NTSCU
 void hook_render_none_blend_00415660(ppu_context *ctx) {
-    render_hook_common(ctx, func_00415660, 0x10, PASS_OPAQUE);
+    render_hook_common(ctx, mc_draw_opaque, 0x10, PASS_OPAQUE);
 }
 
 void hook_render_none_blend_thunk_00415658(ppu_context *ctx) {
-    /* Thunk adjusts r3 -= 12 and tail-calls func_00415660; call func_00415660 directly
+    /* Thunk adjusts r3 -= 12 and tail-calls mc_draw_opaque; call mc_draw_opaque directly
      * after adjusting r3 so DRAIN_TRAMPOLINE isn't needed before END marker! */
     ctx->gpr[3] = ctx->gpr[3] + static_cast<int64_t>(-12);
-    render_hook_common(ctx, func_00415660, 0x10, PASS_OPAQUE);
+    render_hook_common(ctx, mc_draw_opaque, 0x10, PASS_OPAQUE);
 }
 
 void hook_render_blend_004156D4(ppu_context *ctx) {
-    render_hook_common(ctx, func_004156D4, 0x10, PASS_BLEND);
+    render_hook_common(ctx, mc_draw_blend, 0x10, PASS_BLEND);
 }
 
 void hook_render_blend_thunk_004156CC(ppu_context *ctx) {
     ctx->gpr[3] = ctx->gpr[3] + static_cast<int64_t>(-12);
-    render_hook_common(ctx, func_004156D4, 0x10, PASS_BLEND);
+    render_hook_common(ctx, mc_draw_blend, 0x10, PASS_BLEND);
 }
-#endif
 
 void hook_render_model_0029F4BC(ppu_context *ctx) {
     render_hook_common(ctx, func_0029F4BC, 0x04, PASS_OPAQUE);
@@ -680,14 +689,12 @@ void install_ppu_hooks() {
 
     ppu_register_function(0x000576C0u, hook_cplayermodel_load_000576C0);
     ppu_register_function(0x0005E4A0u, hook_cplayermodel_integrate_0005E4A0);
-#if !BAKUGAN_REGION_IS_NTSCU
     ppu_register_function(bakugan::port_va(0x0041B3A8u), hook_cplayermodel_dtor_0041B3A8);
     ppu_register_function(bakugan::port_va(0x0041AE88u), hook_cplayermodel_dtor_0041AE88);
     ppu_register_function(bakugan::port_va(0x00415658u), hook_render_none_blend_thunk_00415658);
     ppu_register_function(bakugan::port_va(0x00415660u), hook_render_none_blend_00415660);
     ppu_register_function(bakugan::port_va(0x004156CCu), hook_render_blend_thunk_004156CC);
     ppu_register_function(bakugan::port_va(0x004156D4u), hook_render_blend_004156D4);
-#endif
     ppu_register_function(0x0029F4BCu, hook_render_model_0029F4BC);
 
     diag_log("[NATIVE_CHAR][STAGE1:INIT] PPU hooks installed (NATIVE_CHAR=%d)\n", mode());

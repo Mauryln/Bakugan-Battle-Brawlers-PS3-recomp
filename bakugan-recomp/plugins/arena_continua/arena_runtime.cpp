@@ -1471,6 +1471,35 @@ ScreenBlurState read_screen_blur() {
     return out;
 }
 
+bool stop_screen_blur(const ScreenBlurState& sb) {
+    if (!sb.valid || !markers_valid())
+        return false;
+    if (g.word(kScreenBlurHandle) != sb.wrapper ||
+        g.word(sb.wrapper) != sb.impl ||
+        g.word(sb.impl) != kScreenBlurVt)
+        return false;
+    // Mirror CScreenBlur::Stop(): clear active first so UpdateAndDraw exits
+    // immediately, then reset interpolation state and mark finished=1 so
+    // cutscene scripts polling IsFinished() (+0x45) do not stall.
+    if (!g.write_byte(sb.impl + 0x44u, 0u))
+        return false;
+    static constexpr uint8_t kStoppedParams[36] = {
+        0x00, 0x00, 0x00, 0x00, // +0x1C current_alpha = 0.0f
+        0x3F, 0x80, 0x00, 0x00, // +0x20 current_scale = 1.0f
+        0x00, 0x00, 0x00, 0x00, // +0x24 elapsed = 0.0f
+        0x3F, 0x80, 0x00, 0x00, // +0x28 start_alpha = 1.0f
+        0x3F, 0x80, 0x00, 0x00, // +0x2C start_scale = 1.0f
+        0x00, 0x00, 0x00, 0x00, // +0x30 start_elapsed = 0.0f
+        0x3F, 0x80, 0x00, 0x00, // +0x34 target_alpha = 1.0f
+        0x3F, 0x80, 0x00, 0x00, // +0x38 target_scale = 1.0f
+        0x00, 0x00, 0x00, 0x00, // +0x3C duration = 0.0f
+    };
+    g.write(sb.impl + 0x1Cu, kStoppedParams, sizeof(kStoppedParams));
+    g.write_byte(sb.impl + 0x46u, 0u);
+    g.write_byte(sb.impl + 0x45u, 1u);
+    return true;
+}
+
 std::string post_state_text(const Fx& fx) {
     std::ostringstream out;
     if (!fx.valid) {
@@ -1689,7 +1718,6 @@ struct Arena {
             }
         }
         if (t >= next_screen_blur) {
-            next_screen_blur = t + 0.02;
             const ScreenBlurState sb = read_screen_blur();
             const bool active = sb.valid && sb.active != 0;
             if (active && !screen_blur_active) {
@@ -1699,14 +1727,17 @@ struct Arena {
                 arena_log(2, "CScreenBlur inactivo etapa='" + ph + "'.");
             }
             screen_blur_active = active;
-            if (sb.valid && sb.active && (is_flight(ph) || is_land(ph))) {
-                if (g.write_byte(sb.impl + 0x44u, 0)) {
+            if (active) {
+                if (stop_screen_blur(sb)) {
+                    screen_blur_active = false;
                     if (!screen_blur_suppressed) {
                         arena_log(2, "CScreenBlur desactivado en etapa='" + ph + "'.");
                         screen_blur_suppressed = true;
                     }
+                } else {
+                    next_screen_blur = t + 0.002;
                 }
-            } else if (!sb.valid || !sb.active) {
+            } else {
                 screen_blur_suppressed = false;
             }
         }

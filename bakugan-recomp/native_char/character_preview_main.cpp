@@ -1,6 +1,6 @@
 #include "load_profile.h"
 // Render the same modular draw path into a readback surface without starting the guest.
-#include "modular_character.h"
+#include "femc_player.h"
 #include "editor_icons.h"
 #include <windows.h>
 #include <d3d12.h>
@@ -25,9 +25,9 @@ int main(int argc, char **argv) try {
     const bool bench = argc > 4 && std::string(argv[4]) == "--bench";
     LoadProfile::enabled = bench;
     LoadProfile total;
-    ModularCharacter model;
+    FemcPlayer model;
     LoadProfile kickoff;
-    model.preload(argv[2]);
+    model.preload(argv[2], argc > 5 && std::string(argv[5]) == "--native-femc");
     kickoff.mark("preload_launch");
     ComPtr<ID3D12Device> dev;
     require(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev)));
@@ -46,9 +46,9 @@ int main(int argc, char **argv) try {
     if (bench) {
         std::fprintf(stderr, "TIME ready %.4f\n", total.elapsed());
         auto blank = [](uint8_t *, const uint8_t *, uint32_t, const void *) {};
-        if (!editor_icons(0xe91932e2ef2c0ab4ULL,1024,nullptr,nullptr,blank)) return 3;
+        if (!model.icons(0xe91932e2ef2c0ab4ULL,1024,nullptr,nullptr,blank)) return 3;
         startup.mark("clothes");
-        if (!editor_icons(0x91b358dc55e22648ULL,512,nullptr,nullptr,blank)) return 3;
+        if (!model.icons(0x91b358dc55e22648ULL,512,nullptr,nullptr,blank)) return 3;
         startup.mark("head");
     }
     ComPtr<ID3D12CommandAllocator> alloc;
@@ -101,6 +101,7 @@ int main(int argc, char **argv) try {
     McSelectors sel{};
     using Icon = CharRenderParams::Icon;
     int key = 0;
+    uint32_t ventus_frame = 0;
     uint32_t expr_eye = 0, expr_brow = 0, expr_mouth = 0;
     auto render = [&](std::string name, float center, float span, float angle, Icon icon = Icon::None, float cam_x = 0.0f) {
         require(alloc->Reset());
@@ -115,6 +116,7 @@ int main(int argc, char **argv) try {
         cmd->ClearDepthStencilView(ds,D3D12_CLEAR_FLAG_DEPTH,1,0,0,nullptr);
         CharRenderParams p{};
         p.icon = icon;
+        p.ventus_frame = ventus_frame;
         p.eye_shape_cell = expr_eye;
         p.brow_cell = expr_brow;
         p.mouth_cell = expr_mouth;
@@ -138,7 +140,8 @@ int main(int argc, char **argv) try {
         p.mvp[11] = 0.5f;
         p.mvp[15] = 1;
         LoadProfile draw;
-        model.draw(cmd.Get(),p,sel);
+        if (!model.draw(cmd.Get(),p,sel,nullptr,nullptr,ventus_frame,ventus_frame ? 3u : 0u))
+            throw std::runtime_error("character draw failed");
         draw.mark(name.c_str());
         D3D12_RESOURCE_BARRIER barrier{};
         barrier.Transition.pResource = tex[0].Get();
@@ -170,6 +173,19 @@ int main(int argc, char **argv) try {
         render("back",120,67,0);
         sel.hair_style = sel.top_style = 1;
         render("repeat",120,67,0);
+        model.shutdown();
+        return 0;
+    }
+    if (argc > 4 && std::string(argv[4]) == "--ventus") {
+        for (int i = 0; i < 8; ++i) {
+            sel.hair_style = i;
+            sel.bottom_style = i % 6;
+            sel.bottom_color = i % 6;
+            for (uint32_t tick : {0u, 15u, 33u, 58u, 91u}) {
+                ventus_frame = tick;
+                render("wind" + std::to_string(i) + "_" + std::to_string(tick), 83, 152, 0);
+            }
+        }
         model.shutdown();
         return 0;
     }

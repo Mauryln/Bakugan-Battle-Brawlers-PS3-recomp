@@ -21,6 +21,8 @@ inline bool enabled()
     return active;
 }
 
+// Last presented Ventus frame plus one. Zero outside the arena effect.
+inline std::atomic<uint32_t> ventus_frame{0};
 inline std::atomic<uint32_t> field{STANDARD};
 inline std::atomic<uint32_t> last_action{UINT32_MAX / 2};
 

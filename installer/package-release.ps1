@@ -4,7 +4,7 @@ param([string]$BuildDir, [switch]$Preview, [switch]$SkipReleaseNotes,
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$version = '1.5.3.3'
+$version = '1.5.3.4'
 if ($ReleaseDir) {
     $rel = (Resolve-Path -LiteralPath $ReleaseDir).Path
     if (-not (Test-Path -LiteralPath $rel -PathType Container)) {

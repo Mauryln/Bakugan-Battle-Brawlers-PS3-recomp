@@ -5,6 +5,8 @@
 #include <array>
 #include <cctype>
 #include <cstdio>
+#include <cstring>
+#include <string_view>
 #include <filesystem>
 #include <string>
 #include <unordered_map>
@@ -108,20 +110,33 @@ inline bool mount(D00Overlay &archive, const std::string &bin_path, const std::s
             items.push_back({index, std::move(bytes)});
         }
     }
-    // Optional hero voice replacements (7 languages: voices/<lang>/gv_hero.pas).
-    static constexpr std::array<std::pair<const char *, uint32_t>, 7> kVoiceSlots{{
-        {"english", 2131u}, {"german", 2149u}, {"french", 2167u},
-        {"spanish", 2185u}, {"italian", 2203u}, {"dutch", 2221u}, {"swedish", 2239u},
-    }};
-    const auto voices_dir = root / "voices";
-    if (std::filesystem::is_directory(voices_dir, ec)) {
-        for (const auto &[lang, idx] : kVoiceSlots) {
-            const auto vp = voices_dir / lang / "gv_hero.pas";
-            if (!std::filesystem::is_regular_file(vp, ec))
-                continue;
+    std::vector<uint8_t> bin;
+    if (archive.active) bin = archive.d00_bin;
+    else if (!read_file_bytes(bin_path, bin)) return false;
+    if (bin.size() < 0x24u || std::memcmp(bin.data(), "PAA\0", 4) != 0) return false;
+    const uint32_t count = read_be32(bin.data() + 0x08u);
+    const size_t off_table = 0x20u + static_cast<size_t>(count) * 16u;
+    if (!count || off_table + static_cast<size_t>(count) * 4u > bin.size()) return false;
+    // Resolve by archive name. US discs can omit languages and reorder PAS banks.
+    const auto voices = root / "voices";
+    if (std::filesystem::is_directory(voices, ec)) {
+        for (uint32_t idx = 0; idx < count; ++idx) {
+            const auto pos = read_be32(bin.data() + 0x20u + size_t(idx) * 16u);
+            if (pos >= bin.size()) continue;
+            const auto first = reinterpret_cast<const char *>(bin.data() + pos);
+            const auto end = static_cast<const char *>(std::memchr(first, 0, std::min<size_t>(64, bin.size()-pos)));
+            if (!end) continue;
+            std::string_view name(first, end-first);
+            if (name.starts_with("sound/")) name.remove_prefix(6);
+            else if (name.starts_with("voices/")) name.remove_prefix(7);
+            else continue;
+            if (!name.ends_with("/gv_hero.pas")) continue;
+            name.remove_suffix(sizeof("/gv_hero.pas")-1);
+            if (name.empty() || name.find_first_not_of("abcdefghijklmnopqrstuvwxyz") != name.npos) continue;
+            const auto vp = voices / name / "gv_hero.pas";
+            if (!std::filesystem::is_regular_file(vp, ec)) continue;
             std::vector<uint8_t> bytes;
-            if (!read_file_bytes(vp, bytes) || bytes.empty() ||
-                bytes.size() > D00Overlay::kVirtualStride)
+            if (!read_file_bytes(vp, bytes) || bytes.empty() || bytes.size() > D00Overlay::kVirtualStride)
                 return false;
             items.push_back({idx, std::move(bytes)});
         }
@@ -131,13 +146,6 @@ inline bool mount(D00Overlay &archive, const std::string &bin_path, const std::s
     for (size_t i = 1; i < items.size(); ++i)
         if (items[i].index == items[i - 1].index) return false;
 
-    std::vector<uint8_t> bin;
-    if (archive.active) bin = archive.d00_bin;
-    else if (!read_file_bytes(bin_path, bin)) return false;
-    if (bin.size() < 0x24u || std::memcmp(bin.data(), "PAA\0", 4) != 0) return false;
-    const uint32_t count = read_be32(bin.data() + 0x08u);
-    const size_t off_table = 0x20u + static_cast<size_t>(count) * 16u;
-    if (!count || off_table + static_cast<size_t>(count) * 4u > bin.size()) return false;
     for (const auto &item : items) {
         if (item.index >= count) return false;
     }

@@ -237,6 +237,40 @@ inline std::string resolve_naga_mod_dir(const char *vfs_root) {
     return {};
 }
 
+inline bool is_alpha_hydranoid_mod_enabled() {
+    const std::string e = d00_detail::get_env_string("PS3_MOD_ALPHA_HYDRANOID");
+    if (e.empty())
+        return true;
+    return !(e == "0" || e == "false" || e == "FALSE" || e == "off" || e == "OFF");
+}
+
+inline std::string resolve_alpha_hydranoid_mod_dir(const char *vfs_root) {
+    if (const std::string env_dir = d00_detail::get_env_string("PS3_MOD_ALPHA_HYDRANOID_DIR"); !env_dir.empty()) {
+        if (std::filesystem::is_directory(env_dir))
+            return env_dir;
+    }
+    std::vector<std::filesystem::path> candidates;
+    if (const std::string la = d00_detail::get_env_string("LOCALAPPDATA"); !la.empty())
+        candidates.emplace_back(std::filesystem::path(la) / "BakuganRecomp" / "mods" / "alpha_hydranoid");
+    candidates.emplace_back(std::filesystem::path("mods") / "alpha-hydranoid");
+    if (vfs_root && vfs_root[0]) {
+        const std::filesystem::path vr(vfs_root);
+        candidates.emplace_back(vr / "mods" / "alpha-hydranoid");
+        candidates.emplace_back(vr.parent_path() / "mods" / "alpha-hydranoid");
+        candidates.emplace_back(vr.parent_path().parent_path() / "mods" / "alpha-hydranoid");
+    }
+    if (const auto exe_dir = d00_detail::executable_dir(); !exe_dir.empty()) {
+        candidates.emplace_back(exe_dir / "mods" / "alpha-hydranoid");
+        candidates.emplace_back(exe_dir.parent_path() / "mods" / "alpha-hydranoid");
+        candidates.emplace_back(exe_dir.parent_path().parent_path() / "mods" / "alpha-hydranoid");
+    }
+    for (const auto &c : candidates) {
+        if (std::filesystem::is_directory(c) && std::filesystem::is_regular_file(c / "d00" / "5390.bin"))
+            return c.string();
+    }
+    return {};
+}
+
 inline bool load_d00_overlay(const std::string &d00_bin_path,
                              const std::string &mod_dir,
                              D00Overlay &out,

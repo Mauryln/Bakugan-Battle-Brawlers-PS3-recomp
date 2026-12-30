@@ -45,7 +45,9 @@ inline bool pack_present(const std::filesystem::path &dir, std::string_view kind
         const auto json = detail::read_small_file(dir / "mod.json", 8192);
         const auto field = [&](const char *key) { return detail::extract_json_string_simple(json, key); };
         return field("id") == "female_mc" && field("region") == "BLES00758" &&
-               field("kind") == "data" && field("min_port_version") == female_mc_port &&
+               ((field("kind") == "data" && field("min_port_version") == female_mc_legacy_port) ||
+                ((field("kind") == "data" || field("kind") == "femc_native") &&
+                 field("min_port_version") == female_mc_port && file("BakuganFemC.dll"))) &&
                !field("version").empty() && !compare_versions_newer("1.1", field("version")) &&
                file("character.json") && file("body/base.glb") &&
                file("textures/eye_00.png") && file("voices/english/gv_hero.pas") &&
@@ -90,10 +92,33 @@ inline std::filesystem::path resolve_pack(const std::filesystem::path &profile,
                                           : std::string_view("extra_players"));
 }
 
+// Verified update files win. Preserve remaining assets in staging before the swap.
+inline bool stage_femc_update(const std::filesystem::path &stage,
+                                     const std::filesystem::path &installed) {
+    namespace fs = std::filesystem;
+    if (!pack_present(installed, "female_mc")) return false;
+    std::error_code ec;
+    fs::directory_iterator it(installed, ec), end;
+    for (; !ec && it != end; it.increment(ec)) {
+        const auto name = it->path().filename();
+        if (name == "mod.json" || name == "checksums.sha256" || name == "BakuganFemC.dll" ||
+            name == ".installed" || name == ".mod_version") continue;
+        fs::copy(it->path(), stage / name, fs::copy_options::recursive |
+                 fs::copy_options::skip_symlinks | fs::copy_options::skip_existing, ec);
+    }
+    return !ec && pack_present(stage, "female_mc");
+}
+
 template<class Hash>
-inline bool verify_female_mc(const std::filesystem::path &stage, const std::string &version, Hash hash) {
-    if (!pack_present(stage, "female_mc") ||
-        detail::extract_json_string_simple(detail::read_small_file(stage / "mod.json"), "version") != version)
+inline bool verify_female_mc(const std::filesystem::path &stage, const std::string &version, Hash hash,
+                             const std::filesystem::path &installed = {}) {
+    const auto json = detail::read_small_file(stage / "mod.json");
+    const auto package = detail::extract_json_string_simple(json, "package");
+    const auto kind = detail::extract_json_string_simple(json, "kind");
+    const bool native = package == "runtime_update";
+    const bool update = native || package == "shader_update";
+    if ((!update && !pack_present(stage, "female_mc")) ||
+        detail::extract_json_string_simple(json, "version") != version)
         return false;
     std::ifstream sums(stage / "checksums.sha256");
     std::string line;
@@ -107,22 +132,36 @@ inline bool verify_female_mc(const std::filesystem::path &stage, const std::stri
         if (rel != "checksums.sha256") files.insert(rel);
     }
     if (ec || files.empty()) return false;
-    for (const char *lang : {"english", "spanish", "dutch", "swedish", "italian", "german", "french"})
-        if (!files.contains(std::string("voices/") + lang + "/gv_hero.pas")) return false;
-    for (int i = 0; i < 8; ++i) {
-        const auto suffix = std::to_string(i) + ".glb";
-        if (!files.contains(i == 7 ? "hair/hair_07_bob.glb" : "hair/hair_0" + suffix)) return false;
-        if (i < 5 && !files.contains("caps/cap_0" + suffix)) return false;
-        if (i < 6 && (!files.contains("tops/top_0" + suffix) || !files.contains("shoes/shoes_0" + suffix) ||
-                      !files.contains(i == 1 ? "bottoms/bottom_01_qun.glb" : "bottoms/bottom_0" + suffix)))
+    if (update) {
+        if (installed.empty() || kind != (native ? "femc_native" : "data") ||
+            !files.contains("BakuganFemC.dll") || !files.contains("mod.json") ||
+            detail::extract_json_string_simple(json, "min_port_version") != female_mc_port)
             return false;
+        for (const auto &file : files) {
+            if (file == "mod.json" || file == "BakuganFemC.dll") continue;
+            if (!native) return false;
+            const auto ext = std::filesystem::path(file).extension();
+            if (ext != ".glb" && ext != ".png" && ext != ".json" && ext != ".anim") return false;
+        }
+    } else {
+        for (const char *lang : {"english", "spanish", "dutch", "swedish", "italian", "german", "french"})
+            if (!files.contains(std::string("voices/") + lang + "/gv_hero.pas")) return false;
+        for (int i = 0; i < 8; ++i) {
+            const auto suffix = std::to_string(i) + ".glb";
+            if (!files.contains(i == 7 ? "hair/hair_07_bob.glb" : "hair/hair_0" + suffix)) return false;
+            if (i < 5 && !files.contains("caps/cap_0" + suffix)) return false;
+            if (i < 6 && (!files.contains("tops/top_0" + suffix) || !files.contains("shoes/shoes_0" + suffix) ||
+                          !files.contains(i == 1 ? "bottoms/bottom_01_qun.glb" : "bottoms/bottom_0" + suffix)))
+                return false;
+        }
     }
     while (std::getline(sums, line)) {
         if (line.size() < 67 || line.substr(64, 2) != "  ") return false;
         const auto rel = line.substr(66);
         if (!files.erase(rel) || hash(stage / rel) != line.substr(0, 64)) return false;
     }
-    return sums.eof() && files.empty();
+    if (!sums.eof() || !files.empty()) return false;
+    return !update || stage_femc_update(stage, installed);
 }
 
 inline bool install_pack(const std::filesystem::path &stage, const std::filesystem::path &dst,

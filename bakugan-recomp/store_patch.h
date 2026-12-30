@@ -33,8 +33,28 @@ constexpr uint32_t kUnlockPair6Va = port_va(0x624CB4u);
 constexpr uint32_t kUnlockPair7Va = port_va(0x624CBCu);
 constexpr uint32_t kCameraPenTableBaseVa = port_va(0x6C82A0u);
 constexpr uint32_t kNagaCameraPenRowVa = port_va(0x6C8E7Cu);
+constexpr uint32_t kDualHydranoidAudioPasVa = port_va(0x603CA2u);
+constexpr uint32_t kDualHydranoidAttackEffectRowVa = port_va(0x60A998u);
+constexpr uint32_t kDualHydranoidCameraPenRowVa = port_va(0x6C8524u);
+constexpr uint32_t kAlphaParamVa = port_va(0x5FB2B8u);
+constexpr uint32_t kAlphaModelRowVa = port_va(0x5FE3B0u);
+constexpr uint32_t kAlphaAudioPasVa = port_va(0x603D0Cu);
+constexpr uint32_t kAlphaAttackEffectRowVa = port_va(0x60AE90u);
+constexpr uint32_t kAlphaCameraPenRowVa = port_va(0x6C8EAAu);
+constexpr uint32_t kUnlockRule14Va = port_va(0x681228u);
+constexpr uint32_t kUnlockPair14Va = port_va(0x624CF4u);
+// Unmapped PT_LOAD gap (0x67A3E0..0x680000) in continuous VM RAM: holds 20-byte store slot 39.
+constexpr uint32_t kStoreAlphaSlotVa = port_va(0x67A400u);
+constexpr uint32_t kStoreBakuganCountVa = port_va(0x624C58u);
+constexpr uint32_t kAlphaModelBundleBase = 5385u;
 constexpr size_t kStorePatchMinVmSize = 0x681164u;
 constexpr size_t kNagaPatchMinVmSize = 0x6C8EC0u;
+constexpr size_t kAlphaPatchMinVmSize = 0x6C8EE0u;
+
+inline bool &alpha_hydranoid_store_active() {
+    static bool active = false;
+    return active;
+}
 
 namespace detail {
 
@@ -199,6 +219,58 @@ inline bool apply_naga_store_patch(uint8_t *vm, size_t vm_size) {
 
     // Unlock slot 38 via unused vanilla no-op Rule 7 without touching save data.
     detail::patch_unlock_rule(vm, kUnlockRule7Va, kUnlockPair7Va, 38u);
+    return true;
+}
+
+inline bool apply_alpha_hydranoid_store_patch(uint8_t *vm, size_t vm_size) {
+    if (!vm || vm_size < kAlphaPatchMinVmSize)
+        return false;
+
+    static constexpr std::array<uint8_t, 24> kVanillaAlphaParam = {};
+    static constexpr std::array<uint32_t, 6> kVanillaAlphaModels = {43u, 43u, 43u, 43u, 43u, 43u};
+    static constexpr std::array<uint32_t, 7> kVanillaRule14 = {1u, 4u, 1u, 0u, 0u, kUnlockPair14Va, 1u};
+    static constexpr std::array<uint32_t, 2> kVanillaNoopPair = {0u, 3u};
+
+    if (!detail::match_bytes(vm, kAlphaParamVa, kVanillaAlphaParam) ||
+        !detail::match_be32s(vm, kAlphaModelRowVa, kVanillaAlphaModels) ||
+        !detail::match_be32s(vm, kUnlockRule14Va, kVanillaRule14) ||
+        !detail::match_be32s(vm, kUnlockPair14Va, kVanillaNoopPair) ||
+        detail::read_be32(vm + kStoreBakuganCountVa) != 39u) {
+        return false;
+    }
+
+    // Reuse Dual Hydranoid's audio bank, attack effects, and battle camera row for sp=67.
+    std::memcpy(vm + kAlphaAudioPasVa, vm + kDualHydranoidAudioPasVa, 2u);
+    std::memcpy(vm + kAlphaAttackEffectRowVa, vm + kDualHydranoidAttackEffectRowVa, 24u);
+    std::memcpy(vm + kAlphaCameraPenRowVa, vm + kDualHydranoidCameraPenRowVa, 46u);
+
+    for (uint32_t i = 0; i < 6u; ++i)
+        detail::write_be32(vm + kAlphaModelRowVa + i * 4u, kAlphaModelBundleBase);
+
+    // Master BakuganParam row for sp=67 (Alpha Hydranoid): 480G, stats 5/4/4/4/4 (x10), all 6 attrs, tier 3.
+    static constexpr std::array<uint8_t, 24> kAlphaParam = {
+        0x00, 0x00, 0x01, 0xE0,             // base G-Power = 480
+        50u,  40u,  40u,  40u,  40u,        // speed, defense, accel, endurance, jump
+        1u,   1u,   1u,   1u,   1u,   1u,   // avail [FI, WA, EA, LI, DA, WI]
+        0u,   0u,   0u,   0u,   0u,   0u,
+        3u,   0u,   0u,                     // upgrade tier = 3
+    };
+    std::memcpy(vm + kAlphaParamVa, kAlphaParam.data(), kAlphaParam.size());
+
+    // Store slot 39 (served via func_0026D1B0/func_0026D3B4): sp=67, 500 BP, 480G, all 6 attrs, order=39.
+    static constexpr std::array<uint8_t, 20> kStoreAlphaEntry = {
+        0x00, 0x00, 0x00, 0x43,             // species_id = 67 (Alpha Hydranoid)
+        0x00, 0x00, 0x01, 0xF4,             // price = 500 BP
+        0x00, 0x00, 0x01, 0xE0,             // base_g = 480
+        1u,   1u,   1u,   1u,   1u,   1u,   // avail -> all 6 attributes
+        0u,   0x27u,                        // flag_12 = 0, sort_order = 39 (after White Naga)
+    };
+    std::memcpy(vm + kStoreAlphaSlotVa, kStoreAlphaEntry.data(), kStoreAlphaEntry.size());
+
+    // Unlock slot 39 via unused vanilla no-op Rule 14 and extend shop count 39 -> 40.
+    detail::patch_unlock_rule(vm, kUnlockRule14Va, kUnlockPair14Va, 39u);
+    detail::write_be32(vm + kStoreBakuganCountVa, 40u);
+    alpha_hydranoid_store_active() = true;
     return true;
 }
 

@@ -98,6 +98,7 @@ const BindingMap &gamepad_bindings(const Config &config, GamepadProfile profile,
 bool has_input_overrides(const Config& config);
 std::wstring data_root();
 std::wstring card_pack(int style);
+std::wstring female_mc_pack(const std::wstring &profile, bool ntscu);
 std::wstring pal_pack(const std::wstring &profile, std::string_view kind);
 bool save_data_root(const std::wstring &dir, std::wstring *error = nullptr);
 std::wstring config_path();

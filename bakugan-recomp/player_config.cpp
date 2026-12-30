@@ -742,6 +742,12 @@ std::wstring pal_pack(const std::wstring &profile, std::string_view kind) {
     return bakugan::mods::resolve_pack(profile, std::filesystem::path(exe).parent_path(), kind).wstring();
 }
 
+std::wstring female_mc_pack(const std::wstring &profile, bool ntscu) {
+    auto dir = pal_pack(profile, "female_mc");
+    if (ntscu && !dir.empty() && !bakugan::mods::femc_supports_us(dir)) return {};
+    return dir;
+}
+
 void apply_environment(const Config &c, const std::wstring &path, bool pal) {
     auto env = [](const wchar_t *key, const std::wstring &value) {
         SetEnvironmentVariableW(key, value.empty() ? nullptr : value.c_str());
@@ -769,11 +775,11 @@ void apply_environment(const Config &c, const std::wstring &path, bool pal) {
     env(L"PS3_ONLINE_MOD", c.online_multiplayer ? L"1" : L"0");
     {
         const auto profile = std::filesystem::path(path).parent_path().wstring();
-        const auto naga = pal && c.white_naga ? pal_pack(profile, "white_naga") : L"";
+        const auto naga = c.white_naga ? pal_pack(profile, "white_naga") : L"";
         env(L"PS3_MOD_NAGA", naga.empty() ? L"0" : L"1");
         env(L"PS3_MOD_NAGA_DIR", naga);
-        env(L"PS3_EXTRA_PLAYERS", pal && c.extra_players ? pal_pack(profile, "extra_players") : L"");
-        const auto female = pal && c.female_mc ? pal_pack(profile, "female_mc") : L"";
+        env(L"PS3_EXTRA_PLAYERS", c.extra_players ? pal_pack(profile, "extra_players") : L"");
+        const auto female = c.female_mc ? female_mc_pack(profile, !pal) : L"";
         env(L"PS3_MOD_FEMALE_MC", female.empty() ? L"0" : L"1");
         env(L"PS3_MOD_FEMALE_MC_DIR", female);
     }

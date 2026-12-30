@@ -124,6 +124,21 @@ int main(int argc, char **argv) {
     write_bytes(female_dir / "voices" / "english" / "gv_hero.pas", f_voice_en);
     write_bytes(female_dir / "voices" / "spanish" / "gv_hero.pas", f_voice_es);
 
+    // A regional archive with a moved English bank and no Spanish bank.
+    auto regional_bin = build_synthetic_d00_bin(kCount);
+    const auto english = bakugan::d00_detail::read_be32(regional_bin.data() + 0x20 + 2131*16);
+    std::memcpy(regional_bin.data()+english, "sound/english/gv_hero.pas", 26);
+    for (unsigned index : {2131u, 2185u})
+        bakugan::d00_detail::write_be32(regional_bin.data()+0x20+index*16, 0);
+    bakugan::d00_detail::write_be32(regional_bin.data()+0x20+132*16, english);
+    write_bytes(root / "regional.bin", regional_bin);
+    bakugan::D00Overlay regional;
+    check(bakugan::female_mc::mount(regional, (root/"regional.bin").string(), female_dir.string(),
+          bakugan::female_mc::MountScope::voices_only), "regional voice overlay");
+    std::vector<uint8_t> moved;
+    check(regional.patched_entries == 1 && read_virtual_entry(regional,kCount,132,moved) &&
+          moved == f_voice_en, "only the named bank is replaced");
+
     // Prepare arena_continua ("enhanced") overlay (907.bin, 958.bin — no 2577.bin)
     const fs::path arena_dir = root / "arena_continua";
     const std::vector<uint8_t> a_907 = {'A', 'R', 'E', 'N', 'A', '9', '0', '7'};

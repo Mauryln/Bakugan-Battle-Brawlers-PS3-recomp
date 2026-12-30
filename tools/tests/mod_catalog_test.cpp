@@ -77,8 +77,19 @@ int main() {
         if (fm) {
             CHECK(is_port_compatible(*fm, "1.5.3.3"));
             CHECK(!is_port_compatible(*fm, "1.5.3.2"));
-            CHECK(!is_port_compatible(*fm, "1.5.3.4"));
+            CHECK(is_port_compatible(*fm, "1.5.3.4"));
+            auto update = *fm;
+            update.min_port_version = "1.5.3.4";
+            CHECK(is_port_compatible(update, "1.5.3.4"));
+            CHECK(!is_port_compatible(update, "1.5.3.3"));
             auto remote_fm = *fm;
+            auto dual_fm = update;
+            dual_fm.pal_only = false;
+            dual_fm.version = "1.3";
+            auto dual_catalog = merge_catalog({dual_fm});
+            CHECK(std::any_of(dual_catalog.begin(), dual_catalog.end(), [](const ModEntry &m) {
+                return m.id == "female_mc" && !m.pal_only && m.version == "1.3";
+            }));
             remote_fm.version = "1.0";
             remote_fm.enabled = false;
             auto merged_fm = merge_catalog({remote_fm});
@@ -99,7 +110,7 @@ int main() {
         CHECK(themes && themes->kind == "plugin" && themes->install_dir == "themes" &&
               themes->zip_prefix == "themes/");
         const auto *arena = find_id("arena_continua");
-        CHECK(arena && arena->kind == "plugin" && arena->version == "1.4" &&
+        CHECK(arena && arena->kind == "plugin" && arena->version == "1.5" &&
               !arena->url.empty() && !arena->page.empty() && arena->gamebanana_url.empty() &&
               arena->install_dir == "arena_continua" && arena->zip_prefix == "arena_continua/");
         if (arena) {
@@ -466,6 +477,50 @@ int main() {
         femc_update.version = "1.2";
         CHECK(install_pack(stage, dst, femc_update, std::string(64, 'b')));
         CHECK(std::filesystem::is_regular_file(dst / "voices/spanish/VCM0043.PAST", ec));
+
+        // DLL-only updates preserve the current data and require an installed PAL base.
+        std::filesystem::create_directories(stage, ec);
+        std::ofstream(stage / "mod.json")
+            << R"({"id":"female_mc","region":"BLES00758","kind":"data","package":"shader_update","min_port_version":"1.5.3.4","version":"1.2.1"})";
+        std::ofstream(stage / "BakuganFemC.dll") << "resource";
+        const std::string sum(64, 'c');
+        std::ofstream(stage / "checksums.sha256") << sum << "  mod.json\n" << sum << "  BakuganFemC.dll\n";
+        const auto digest = [&](const auto &) { return sum; };
+        CHECK(!verify_female_mc(stage, "1.2.1", digest, dir / "missing"));
+        CHECK(!verify_female_mc(stage, "1.2.1", [](const auto &) { return "bad"; }, dst));
+        CHECK(!verify_female_mc(stage, "1.2", digest, dst));
+        CHECK(verify_female_mc(stage, "1.2.1", digest, dst));
+        femc_update.version = "1.2.1";
+        CHECK(install_pack(stage, dst, femc_update, sum));
+        CHECK(read_installed_meta(dst).version == "1.2.1");
+        CHECK(std::filesystem::is_regular_file(dst / "voices/spanish/VCM0043.PAST", ec));
+        CHECK(std::filesystem::is_regular_file(dst / "body/base.glb", ec));
+        CHECK(std::filesystem::is_regular_file(dst / "BakuganFemC.dll", ec));
+
+        // A native overlay may replace a model and add animation data without
+        // losing a sibling mesh, voices or the established checkbox.
+        std::filesystem::create_directories(stage / "body", ec);
+        std::ofstream(stage / "mod.json")
+            << R"({"id":"female_mc","region":"BLES00758","kind":"femc_native","package":"runtime_update","min_port_version":"1.5.3.4","version":"1.2.2"})";
+        std::ofstream(stage / "BakuganFemC.dll") << "native";
+        std::ofstream(stage / "body/base.glb") << "updated";
+        std::ofstream(stage / "body/pose.anim") << "sample";
+        std::ofstream(dst / "body/other.glb") << "keep";
+        std::ofstream(stage / "checksums.sha256") << sum << "  mod.json\n" << sum << "  BakuganFemC.dll\n"
+                                                  << sum << "  body/base.glb\n" << sum << "  body/pose.anim\n";
+        CHECK(!femc_supports_us(stage));
+        CHECK(verify_female_mc(stage, "1.2.2", digest, dst));
+        const auto dual = dir / "dual";
+        std::filesystem::create_directories(dual);
+        std::ofstream(dual / "mod.json")
+            << R"({"id":"female_mc","region":"BLES00758","region_us":"BLUS30356","kind":"femc_native","min_port_version":"1.5.3.4","version":"1.3"})";
+        CHECK(femc_supports_us(dual));
+        femc_update.version = "1.2.2";
+        CHECK(install_pack(stage, dst, femc_update, sum));
+        CHECK(detail::read_small_file(dst / "body/base.glb") == "updated");
+        CHECK(detail::read_small_file(dst / "body/other.glb") == "keep");
+        CHECK(detail::read_small_file(dst / "body/pose.anim") == "sample");
+        CHECK(detail::read_small_file(dst / "voices/spanish/VCM0043.PAST") == "keep_me");
         std::filesystem::remove_all(dir, ec);
     }
 

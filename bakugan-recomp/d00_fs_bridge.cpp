@@ -786,6 +786,20 @@ bool bakugan_install_naga_d00_overlay(const char *vfs_root) {
     return true;
 }
 
+bool bakugan_install_alpha_hydranoid_d00_overlay(const char *vfs_root) {
+    const std::string bin_path = bakugan::resolve_d00_bin_path(vfs_root);
+    const std::string mod_dir = bakugan::resolve_alpha_hydranoid_mod_dir(vfs_root);
+    if (bin_path.empty() || mod_dir.empty())
+        return false;
+    if (!bakugan::female_mc::mount(g_d00_overlay, bin_path, mod_dir)) {
+        fprintf(stderr, "[alpha-hydranoid] D00 overlay load failed from '%s'\n", mod_dir.c_str());
+        return false;
+    }
+    printf("[alpha-hydranoid] D00 overlay active (%zu total entries from %s)\n",
+           g_d00_overlay.patched_entries, mod_dir.c_str());
+    return true;
+}
+
 bool bakugan_install_ds_music_bridge(const char *vfs_root) {
     if (!g_ds_music.init(vfs_root))
         return false;

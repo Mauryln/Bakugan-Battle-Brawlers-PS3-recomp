@@ -1246,6 +1246,72 @@ void func_000AFC88(ppu_context* ctx)
     func_000AFC88_orig(ctx);
 }
 
+static void text_manager_get_text(ppu_context* ctx)
+{
+    const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+    const uint32_t text_id = static_cast<uint32_t>(ctx->gpr[4]);
+    const uint8_t slot_idx = static_cast<uint8_t>(ctx->gpr[5] & 0xFFu);
+    if (slot_idx == 0u && text_id >= 0x0DC4u && valid_guest_ptr(self)) {
+        const uint32_t slots_base = vm_read32(self + 0x8u);
+        if (valid_guest_ptr(slots_base)) {
+            const uint8_t num_tables = vm_read8(slots_base + 0x60u);
+            if (num_tables == 8u) {
+                const uint32_t bakugan_tbl = vm_read32(slots_base + 4u * 0xCu);
+                if (valid_guest_ptr(bakugan_tbl)) {
+                    const uint32_t bakugan_count = vm_read32(bakugan_tbl + 0xCu);
+                    if (bakugan_count > 67u) {
+                        const uint32_t extra = bakugan_count - 67u;
+                        const uint32_t lr = static_cast<uint32_t>(ctx->lr);
+                        const bool is_deckset0 =
+                            (text_id == 0x0DC4u) &&
+                            (lr == 0x0019F0CCu || lr == 0x0019FC40u ||
+                             lr == 0x0019FD68u || lr == 0x0019FE70u ||
+                             lr == 0x0019FF80u);
+                        if (text_id >= 0x0DC5u || is_deckset0)
+                            ctx->gpr[4] = static_cast<uint64_t>(text_id + extra);
+                    }
+                }
+            }
+        }
+    }
+    func_002B3B3C(ctx);
+}
+
+void func_0026D1B0_orig(ppu_context* ctx);
+void func_0026D3B4_orig(ppu_context* ctx);
+
+// Store slot 39 (Alpha Hydranoid, sp=67) without touching White Naga (slot 38, sp=66).
+void func_0026D1B0(ppu_context* ctx)
+{
+    if (bakugan::alpha_hydranoid_store_active() && static_cast<int32_t>(ctx->gpr[3]) == 39) {
+        // Ensure sp=67 is unlocked (0 = buyable) on existing saves without touching owned (>=1) slots.
+        const uint32_t mgr_ptr_va = vm_read32(static_cast<uint32_t>(ctx->gpr[2]) + 0x1004u);
+        if (valid_guest_ptr(mgr_ptr_va)) {
+            const uint32_t mgr = vm_read32(mgr_ptr_va);
+            if (valid_guest_ptr(mgr)) {
+                const uint32_t save_base = mgr + 0x20u;
+                for (uint32_t attr = 0u; attr < 6u; ++attr) {
+                    const uint32_t slot_va = save_base + 0x70u + attr * 0x53u + 67u;
+                    if (static_cast<int8_t>(vm_read8(slot_va)) < 0)
+                        vm_write8(slot_va, 0u);
+                }
+            }
+        }
+        ctx->gpr[3] = bakugan::kStoreAlphaSlotVa;
+        return;
+    }
+    func_0026D1B0_orig(ctx);
+}
+
+void func_0026D3B4(ppu_context* ctx)
+{
+    if (bakugan::alpha_hydranoid_store_active() && static_cast<int32_t>(ctx->gpr[3]) == 67) {
+        ctx->gpr[3] = 39u;
+        return;
+    }
+    func_0026D3B4_orig(ctx);
+}
+
 void func_002BCF28(ppu_context* ctx)
 {
     const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
@@ -1308,20 +1374,30 @@ static void patch_naga_attack_script_slot(uint32_t script_obj)
         return;
     const uint32_t base_vfx = vm_read32(script_obj + 0x10u);
     uint32_t new_vfx = 0u;
+    uint32_t new_sfx = base_vfx;
+    uint32_t new_sub = 0u;
     switch (base_vfx) {
-    case 0x006CBE20u: new_vfx = 0x006C908Cu; break; // slot 0 (stand/intro)
-    case 0x006CBE44u: new_vfx = 0x006C90EAu; break; // slot 1 (attack 1: charge 0x6f + beam 0x75)
-    case 0x006CBE6Cu: new_vfx = 0x006C9130u; break; // slot 2 (attack 2: beam via sub-script)
-    case 0x006CBE7Cu: new_vfx = 0x006C915Eu; break; // slot 3 (hit/defeat)
-    case 0x006CBE88u: new_vfx = 0x006C917Au; break; // slot 4 (special/ability)
+    /* Naga (sp=66) -> Dragonoid (sp=0) */
+    case 0x006CBE20u: new_vfx = 0x006C908Cu; new_sub = 0x006CE43Cu; break;
+    case 0x006CBE44u: new_vfx = 0x006C90EAu; new_sub = 0x006CE43Cu; break;
+    case 0x006CBE6Cu: new_vfx = 0x006C9130u; new_sub = 0x006CE43Cu; break;
+    case 0x006CBE7Cu: new_vfx = 0x006C915Eu; new_sub = 0x006CE43Cu; break;
+    case 0x006CBE88u: new_vfx = 0x006C917Au; new_sub = 0x006CE43Cu; break;
+    /* Alpha Hydranoid (sp=67) -> Dual Hydranoid (sp=14) */
+    case 0x006CBEB8u: new_vfx = 0x006C9FB4u; new_sfx = 0x006CC750u; new_sub = 0x006CE584u; break;
+    case 0x006CBEE4u: new_vfx = 0x006C9FFAu; new_sfx = 0x006CC76Au; new_sub = 0x006CE584u; break;
+    case 0x006CBF20u: new_vfx = 0x006CA048u; new_sfx = 0x006CC79Cu; new_sub = 0x006CE584u; break;
+    case 0x006CBF44u: new_vfx = 0x006CA062u; new_sfx = 0x006CC7C6u; new_sub = 0x006CE584u; break;
+    case 0x006CBF50u: new_vfx = 0x006CA07Eu; new_sfx = 0x006CC7D0u; new_sub = 0x006CE584u; break;
     default: return;
     }
     vm_write32(script_obj + 0x0u, new_vfx);
     vm_write32(script_obj + 0x10u, new_vfx);
-    vm_write32(script_obj + 0x4u, base_vfx);
-    vm_write32(script_obj + 0x14u, base_vfx);
-    if (vm_read32(script_obj + 0x68u) == 0x006CED14u)
-        vm_write32(script_obj + 0x68u, 0x006CE43Cu);
+    vm_write32(script_obj + 0x4u, new_sfx);
+    vm_write32(script_obj + 0x14u, new_sfx);
+    const uint32_t cur_sub = vm_read32(script_obj + 0x68u);
+    if (cur_sub == 0x006CED14u || cur_sub == 0u)
+        vm_write32(script_obj + 0x68u, new_sub);
 }
 
 static void hook_battle_attack_0012164C(ppu_context* ctx)
@@ -2837,6 +2913,88 @@ static void chara_icon_item_update(ppu_context* ctx)
     ctx->gpr[3] = 0;
 }
 
+static thread_local bool s_rule_task_click_redirect = false;
+
+static bool call_guest_vmethod0(uint32_t obj, uint32_t vt_off, uint64_t* out)
+{
+    if (!valid_guest_ptr(obj))
+        return false;
+    const uint32_t vt = vm_read32(obj);
+    if (!valid_guest_ptr(vt))
+        return false;
+    const uint32_t opd = vm_read32(vt + vt_off);
+    if (!valid_guest_ptr(opd))
+        return false;
+    const uint32_t fn = vm_read32(opd);
+    const uint32_t toc = vm_read32(opd + 4u);
+    if (!valid_guest_ptr(fn) || !valid_guest_ptr(toc))
+        return false;
+    *out = ppu_guest_call_ct(fn, toc, obj, 0, 0, 0, 0, 0, 0, 0);
+    return true;
+}
+
+/* CHidManagerWii::GetPressedButtons (vt+0x24 -> 0x002A78B8). Only rewritten
+ * during a redirected mouse arrow click inside CRuleTask::Update state 3. */
+static void rule_task_hid_pressed(ppu_context* ctx)
+{
+    const uint32_t lr = static_cast<uint32_t>(ctx->lr);
+    func_002A78B8(ctx);
+    if (!s_rule_task_click_redirect || ctx->gpr[2] != kModuleToc)
+        return;
+    if (lr == 0x0003D058u) {
+        // Suppress Cross in ConfirmCheck so CRuleTask does not early-return on arrow indices 0..13.
+        ctx->gpr[3] &= ~0x00000004ULL;
+    } else if (lr == 0x0020C390u) {
+        // Present the click as a horizontal press so CRuleTask's native arrow handler runs.
+        ctx->gpr[3] |= 0x00008000ULL;
+    }
+}
+
+/* App::Select::Arena::CRuleTask::Update (vt+0x08 -> 0x0020BEBC).
+ * In state 3 the PS3 port ignores Cross on arrow indices 0..13 (only OK at
+ * 14..15 confirms) and skips the 0x000CC000 rule-change branch whenever the
+ * Wii pointer is active. Redirect a pointer left-click on an arrow through the
+ * native rule-change branch so presets, bounds and SFX stay intact. */
+static void rule_task_update(ppu_context* ctx)
+{
+    constexpr uint32_t kRuleTaskVtable = 0x0068C448u;
+    const uint32_t self = static_cast<uint32_t>(ctx->gpr[3]);
+    if (ctx->gpr[2] == kModuleToc && valid_guest_ptr(self) &&
+        vm_read32(self) == kRuleTaskVtable && vm_read32(self + 0x14u) == 3u &&
+        bakugan_input_pc_mouse_port() == 0 && player::pointer_nav_active()) {
+        const uint32_t mgr = pointer_manager(ctx);
+        const uint32_t hid = hid_manager(ctx);
+        if (valid_guest_ptr(mgr) && valid_guest_ptr(hid)) {
+            const uint32_t pm_slot0 = pointer_slot(mgr, 0);
+            const uint8_t pm12 = vm_read8(pm_slot0 + 0x12u);
+            const uint8_t pm13 = vm_read8(pm_slot0 + 0x13u);
+            if (pm12 != 0 && pm13 != 0) {
+                const uint32_t pressed = static_cast<uint32_t>(
+                    ppu_guest_call_ct(0x002A78B8u, kModuleToc, hid, 0, 0, 0, 0, 0, 0, 0));
+                if ((pressed & 0x00000004u) != 0u && (pressed & 0x00000008u) == 0u) {
+                    const uint32_t cursor = vm_read32(self + 0x9Cu);
+                    uint64_t valid = 0;
+                    uint64_t idx = 0;
+                    if (call_guest_vmethod0(cursor, 0x18u, &valid) && (valid & 0xFFu) != 0u &&
+                        call_guest_vmethod0(cursor, 0x10u, &idx) && idx < 14u) {
+                        s_rule_task_click_redirect = true;
+                        vm_write8(pm_slot0 + 0x12u, 0);
+                        func_0020BEBC(ctx);
+                        vm_write8(pm_slot0 + 0x12u, pm12);
+                        s_rule_task_click_redirect = false;
+                        if (input_trace_on()) {
+                            fprintf(stderr, "[input] rule_task click idx=%u\n",
+                                    static_cast<unsigned>(idx));
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    func_0020BEBC(ctx);
+}
+
 /* The title's only rumble driver: CHidManagerWii::vibrate(port, small, large)
  * through vtable[27]. Trace it so a silent pad can be told apart from a title
  * that never asks for vibration. */
@@ -3050,6 +3208,9 @@ void bakugan_install_pc_input()
     ppu_register_function(bakugan::port_va(0x0040FF88u), pointer_draw_frame);
     ppu_register_function(0x002A1150, sys2d_update_frame);
     ppu_register_function(bakugan::port_va(0x0047F2B4u), chara_icon_item_update);
+    ppu_register_function(0x0020BEBC, rule_task_update);
+    ppu_register_function(0x002A78B8, rule_task_hid_pressed);
+    ppu_register_function(0x002B3B3C, text_manager_get_text);
     ppu_register_function(0x002A64AC, ctx_pointer_enabled);
     ppu_register_function(bakugan::port_va(0x004452A4u), bakugan_select_task_thunk);
     ppu_register_function(0x00112288, bakugan_select_update);

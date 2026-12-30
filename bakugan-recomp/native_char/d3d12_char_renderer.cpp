@@ -103,24 +103,81 @@ float3 QunTransform(uint joint, float3 p, float w) {
     return float3(dot(skin_rows[i], v), dot(skin_rows[i+1], v), dot(skin_rows[i+2], v));
 }
 
-// A continuous hem must span both moving legs. Follow the midline, letting
-// the leading and trailing panels open along the stride in pelvis space.
 float3 DrapeQun(float3 p, float3 skinned) {
-    float calf = 1.0 - smoothstep(35.0, 46.0, p.y);
-    float3 l = float3(9.5, p.y, 2.0);
-    float3 r = float3(-9.5, p.y, 2.0);
-    float3 left = lerp(QunTransform(9, l, 1), QunTransform(10, l, 1), calf);
-    float3 right = lerp(QunTransform(16, r, 1), QunTransform(17, r, 1), calf);
-    float3 offset = QunTransform(8, p - (l + r) * 0.5, 0);
-    float3 stride = left - right - QunTransform(8, l - r, 0);
-    float side = dot(offset, stride) / max(1.0, length(offset) * length(stride));
-    float3 cloth = (left + right) * 0.5 + offset + stride * (0.5 * clamp(1.65 * side, -1.0, 1.0));
-    return lerp(cloth, skinned, smoothstep(55.0, 77.0, p.y));
+    // MC 2577 has a shared waist and no independent bones for each pleat.
+    // Use the leg directions relative to the pelvis so world turns cancel.
+    float depth = 76.25 - p.y;
+    if (depth < -4.0) return skinned;
+    float3 axis = float3(0, -1, 0);
+    float3 down = QunTransform(8, axis, 0);
+    float3 dl = QunTransform(9, axis, 0) - down;
+    float3 dr = QunTransform(16, axis, 0) - down;
+    float3 radial = QunTransform(8, float3(p.x, 0, p.z - 1.1), 0);
+    float radius = max(length(radial), 1.0);
+    float3 dir = radial / radius;
+    float motion = max(length(dl), length(dr));
+
+    // Below the knee let the boot carry the hem, even with a planted thigh.
+    float calf = max(0.0, depth - 32.0);
+    float3 lower = 0;
+    if (calf > 0.0) {
+        float3 cl = QunTransform(10, axis, 0) - down;
+        float3 cr = QunTransform(17, axis, 0) - down;
+        float side = dot(dir, dl - dr + (cl - cr) * (calf / 32.0));
+        lower = lerp(cr, cl, smoothstep(-0.15, 0.15, side)) * calf;
+        motion = max(motion, max(length(cl), length(cr)) * saturate(calf / 8.0));
+    }
+
+    // Keep the front and back panels continuous across the stride.
+    float side = dot(dir, dl - dr) / max(0.01, length(dl - dr));
+    // At the hip a rear pleat still belongs to its own thigh during diagonal steps.
+    float own = smoothstep(-6,6,p.x);
+    float bias = smoothstep(2,9,abs(p.x)) * (1-smoothstep(20,38,depth));
+    float3 delta = lerp(dr, dl, lerp(smoothstep(-0.56, 0.56, side),own,bias));
+    float rise = saturate(-dot(delta, down));
+    float reach = clamp((depth + 3.0) / (1.0 - 0.65 * rise), 0.0, 34.0);
+    // Limit stretch across the leading knee when the thigh is horizontal.
+    reach = lerp(reach, min(reach, max(0,depth + 8)), smoothstep(0.8,1.0,rise));
+    float3 shift = (delta + down * rise) * reach;
+    float slack = max(0.0, radius - lerp(10.0, 16.0, abs(p.x) / radius));
+    shift -= dir * min(slack * 0.50, max(0.0, dot(shift, dir)) * 0.5);
+    // Keep clearance at the outer thigh where a diagonal stride meets a pleat.
+    shift += dir * smoothstep(0.08, 0.55, dot(delta, dir)) * smoothstep(0, 12, depth) * 1.35;
+    float3 cloth = QunTransform(8, p, 1) + shift + lower
+                 - down * rise * clamp(depth, 0.0, 34.0) * 0.54;
+    return lerp(skinned, cloth, smoothstep(0.01, 0.25, motion) * smoothstep(-4, 4, depth));
 }
 
 float3 unit_or(float3 v, float3 fallback) {
     float len2 = dot(v, v);
     return (len2 > 1e-12 && len2 < 1e12) ? v * rsqrt(len2) : fallback;
+}
+
+// PAL FemC upper legs taper from hip to knee. Correct the panel after
+// wind, in the same space as the skinned thigh, including high kicks.
+float3 ClearThigh(float3 bind, float3 cloth, uint joint, float side) {
+    float3 hip = QunTransform(joint, float3(side * 7.92,76.24,1.11), 1);
+    float3 knee = QunTransform(joint, float3(side * 9.52,41.55,4.03), 1);
+    float3 axis = unit_or(knee - hip, float3(0,-1,0));
+    float3 down = QunTransform(8, float3(0,-1,0), 0);
+    float3 swing = axis - down * dot(axis,down);
+    float3 radial = QunTransform(8, float3(bind.x,0,bind.z-1.1), 0);
+    float3 dir = unit_or(radial, float3(side,0,0));
+    float facing = dot(dir,swing);
+    float along = clamp(dot(cloth - hip,axis), 0, 34.85);
+    float3 offset = cloth - (hip + axis * along);
+    float3 outward = unit_or(dir * max(0.4,dot(axis,down)) - down * max(0,facing), -down);
+    float clearance = lerp(8.9,5.7,along/34.85);
+    float lift = clamp(clearance - dot(offset,outward), 0, 8);
+    float weight = smoothstep(-0.95,-0.55,facing) * smoothstep(0.12,0.45,length(swing))
+                 * smoothstep(-4,3,76.24-bind.y)
+                 * (1-smoothstep(10,16,length(offset)));
+    // When the knee reaches hip height the fabric must ride over it.
+    float high = smoothstep(0.65,1.08,1-dot(axis,down)) * smoothstep(0.05,0.68,facing);
+    float cover = smoothstep(-3,9,76.24-bind.y) * (1-smoothstep(18,39,76.24-bind.y));
+    float rise = max(0,dot(cloth-hip,down) + clearance - along * dot(axis,down));
+    return cloth + outward * lift * weight * smoothstep(30,46,bind.y)
+                 - down * high * cover * min(13,rise);
 }
 
 void SkinVertex(VSIn vin, out float3 local_pos, out float3 local_nrm) {
@@ -146,6 +203,30 @@ void SkinVertex(VSIn vin, out float3 local_pos, out float3 local_nrm) {
             local_pos = mask_params.x == 64.0 ? DrapeQun(vin.pos, p_acc) : p_acc;
             local_nrm = unit_or(n_acc, local_nrm);
         }
+    }
+    // Project screen left onto the horizontal plane. The sign tags the part,
+    // while both hair and cloth follow the same gust.
+    float wind = vp_posoffset.w;
+    if (wind != 0 && (wind < 0 || mask_params.x == 64.0)) {
+        float3 left = unit_or(-float3(mvp_row0.x, 0, mvp_row0.z) * vp_posscale.x, float3(0,0,0));
+        if (wind < 0) {
+            float free = smoothstep(0, 28, 135 - vin.pos.y);
+            float tips = smoothstep(8, 25, length(vin.pos.xz));
+            float bend = -wind * free * (2.0 + 10.0 * tips);
+            local_pos += left * bend;
+            local_pos.y += 0.018 * bend * bend;
+        } else {
+            float free = smoothstep(0, 36, 80 - vin.pos.y);
+            float3 radial = QunTransform(8, float3(vin.pos.x,0,vin.pos.z-1.1), 0);
+            float lee = smoothstep(-0.8, 0.65, dot(unit_or(radial, left), left));
+            float bend = wind * free * (7.0 * lee);
+            local_pos += left * bend;
+            local_pos.y += 0.45 * bend * lee;
+        }
+    }
+    if (flags.w > 0.5 && mask_params.x == 64.0 && vin.pos.y < 80.24) {
+        local_pos = ClearThigh(vin.pos, local_pos, 9, 1);
+        local_pos = ClearThigh(vin.pos, local_pos, 16, -1);
     }
 }
 
@@ -252,7 +333,10 @@ float4 PSMain(VSOut pin, bool isFront : SV_IsFrontFace) : SV_TARGET {
     bool hair = (material & 64u) != 0u;
     bool bandAccessory = (material & 128u) != 0u;
     bool cell4x2 = (material & 512u) != 0u;
+    bool femc = (material & 2048u) != 0u;
+    bool smile = (material & 4096u) != 0u;
     bool isMayu = (material & 1024u) != 0u;
+    float piping = 0.0;
     float fabricWeight = 0.0;
     float2 uv = pin.uv;
     if (cell4x2 || (material & 3u) == 3u) {
@@ -260,7 +344,16 @@ float4 PSMain(VSOut pin, bool isFront : SV_IsFrontFace) : SV_TARGET {
         uint tw, th;
         g_tex.GetDimensions(tw, th);
         float2 pad = float2(0.5 / max(tw, 1u), 0.5 / max(th, 1u));
-        float2 local_uv = clamp(pin.uv, pad, cell_step - pad);
+        float2 local_uv = pin.uv;
+        if (femc && (material & 3u) == 3u && cell == 6u) {
+            // Lift the corners only on the open smile. Keep the lip centre and speech cells fixed.
+            float side = saturate(abs(local_uv.x - 0.125) * 9.0);
+            local_uv.y += 0.064 * side * side;
+            local_uv.x = 0.125 + (local_uv.x - 0.125) * 0.90;
+        }
+        if (femc && isMayu && cell == 2u)
+            local_uv.y += 0.032 * smoothstep(0.05, 0.19, local_uv.x) - 0.012;
+        local_uv = clamp(local_uv, pad, cell_step - pad);
         uv = local_uv + float2(cell & 3u, cell >> 2) * cell_step;
     }
     float4 tex = g_tex.Sample(g_smp, uv);
@@ -375,6 +468,18 @@ float4 PSMain(VSOut pin, bool isFront : SV_IsFrontFace) : SV_TARGET {
                                                              : 0.4 * abs(pin.bind_pos.x));
             float panel = pin.bind_pos.y - edge - height;
             float mix = smoothstep(-0.07, 0.07, panel);
+            if (femc && height != 76.0) {
+                // Twin edges straddle the actual dye boundary. Fade below pixel resolution.
+                float aa = max(0.055, fwidth(panel));
+                float raised = 1 - smoothstep(0.04, 0.12 + aa, abs(panel - 0.20));
+                float inset = 1 - smoothstep(0.04, 0.14 + aa, abs(panel + 0.08));
+                float stitch = 1 - smoothstep(0.02, 0.10 + aa, abs(panel + 0.42));
+                float along = atan2(pin.bind_pos.x, pin.bind_pos.z - 1.5) * (72.0 / 6.2831853);
+                float thread = smoothstep(0.16, 0.36, abs(frac(along) - 0.5));
+                float visible = 1 - smoothstep(0.12, 0.36, fwidth(along));
+                piping = cloth * (raised - inset + 0.85 * stitch * thread * visible)
+                       * (1 - smoothstep(0.14, 0.65, aa));
+            }
             // Keep both shoulder bands continuous across the diagonal halter panel.
             if (style == 2.0 && height == 104.0 && abs(pin.bind_pos.x) > 11.0) mix = 1.0;
             coverage.rg = cloth * float2(mix, 1.0 - mix);
@@ -418,6 +523,20 @@ float4 PSMain(VSOut pin, bool isFront : SV_IsFrontFace) : SV_TARGET {
         float lum = dot(col.rgb, float3(0.299, 0.587, 0.114));
         float3 tinted = recolor_tint.rgb * (0.45 + 0.68 * lum);
         col.rgb = lerp(col.rgb, saturate(tinted), recolor_tint.w * 0.78);
+    }
+
+    if (femc && mat_kind == 2) {
+        // Preserve the catchlights, pupil and whites. Lift the lower iris beneath the lid.
+        float chroma = max(col.r, max(col.g, col.b)) - min(col.r, min(col.g, col.b));
+        float iris = smoothstep(0.055, 0.18, chroma) * smoothstep(0.08, 0.23, col.g + col.r);
+        float lower = 1 - smoothstep(127.2, 129.7, pin.bind_pos.y);
+        col.rgb *= lerp(1.0, 0.78 + 0.51 * lower, iris);
+        col.rgb = lerp(col.rgb, float3(1,0.90,0.72), 0.12 * iris * lower * lower);
+    }
+    if (smile && faceSkin) {
+        float2 cheek = (float2(abs(pin.bind_pos.x), pin.bind_pos.y) - float2(6.35,125.25)) / float2(2.38,1.03);
+        float blush = 1 - smoothstep(0.0, 1.0, dot(cheek,cheek));
+        col.rgb *= lerp(float3(1,1,1), float3(1,0.86,0.87), blush);
     }
 
     // Broad painted shadows stay attached to the undeformed cut, even on mirrored UVs.
@@ -497,11 +616,32 @@ float4 PSMain(VSOut pin, bool isFront : SV_IsFrontFace) : SV_TARGET {
             float facing = abs(dot(surfaceN, unit_or(mvp_row2.xyz, float3(0,0,1))));
             // The open fringe crosses the crown, where a rim would trace its internal edge.
             dyed *= 1.0 - 0.20 * (1.0 - smoothstep(0.0, 0.13, facing)) * smoothstep(9.5, 13.0, ax);
-            dyed = lerp(dyed, float3(1.0,0.88,0.69), detail.a * 0.54);
+            if (femc) {
+                // Sharpen the artist's strand mask rather than drawing a ring across the crown.
+                float glint = smoothstep(0.058, 0.155, detail.a);
+                float sweep = y - 138.25 + 0.012 * rest.x * rest.x + 0.22 * cos(2.3 * rest.x);
+                float tip = (1 - smoothstep(0.08, 0.42, abs(sweep))) * smoothstep(0.04, 0.14, detail.a);
+                dyed = lerp(dyed, float3(1.0,0.85,0.69), 0.32 * detail.a + 0.15 * glint);
+                dyed += tip * float3(0.14,0.12,0.105);
+            } else {
+                dyed = lerp(dyed, float3(1.0,0.88,0.69), detail.a * 0.54);
+            }
             detail.a = 0;
         }
         if (rest.z > 1.0 || detail.a < 0.01)
             col.rgb = lerp(dyed, detail.rgb, detail.a);
+    }
+
+    if (femc && hair) {
+        float crown = smoothstep(116,139,y);
+        float shade = 1 - smoothstep(0.04,0.23,dot(surfaceN,light_dir.xyz));
+        col.rgb *= lerp(float3(0.87,0.84,0.93),float3(1.035,1.02,1.0),crown);
+        col.rgb *= 1 - shade * float3(0.11,0.11,0.085);
+        float edge = smoothstep(10,16,ax) * (1 - smoothstep(0.08,0.27,abs(dot(surfaceN,unit_or(mvp_row2.xyz,float3(0,0,1))))));
+        col.rgb += edge * saturate(dot(surfaceN,light_dir.xyz)) * float3(0.18,0.135,0.12);
+    } else if (femc && fabricWeight > 0) {
+        col.rgb *= 1 + 0.32 * min(0,piping);
+        col.rgb = lerp(col.rgb, float3(1.0,0.94,0.85), 0.33 * max(0,piping));
     }
 
     // Join the two strap surfaces with the same fabric on the skin underneath.
@@ -561,6 +701,10 @@ R"HLSL(
     bool legs = y < 78.0 && mat_kind == 1;
     float band = (ankle || legs) ? smoothstep(-0.32, 0.28, ndl) : smoothstep(0.01, 0.115, ndl);
     if (hair) band = 0.32 + 0.68 * smoothstep(-0.56, 0.54, ndl);
+    if (femc && fabricWeight > 0 && y > 40) {
+        float fold = smoothstep(0.48,0.76,ndl) * (1 - smoothstep(0.77,0.96,ndl));
+        col.rgb *= 1 + fabricWeight * (0.09 * fold - 0.085 * (1 - band));
+    }
     if (mat_kind == 1 && ax > 26.0 && rest.z > 15.0)
         band = lerp(band, 0.76, smoothstep(15.0, 19.0, rest.z));
     if (mask_params.w == -7.0 && rest.z < 0.5 && ax < 8.0 && y > 104.0 && y < 111.0)
@@ -634,7 +778,13 @@ bool apply_scene_light(CharRenderParams &params, const float world[16], const fl
     return true;
 }
 
-bool D3D12CharRenderer::create_pipeline() {
+bool D3D12CharRenderer::create_pipeline(const char *shader) {
+    if (!shader) shader = kCharHlsl;
+#ifdef NATIVE_CHAR_PREVIEW_ONLY
+    const D3D_SHADER_MACRO defines[] = {{"NATIVE_CHAR_PREVIEW_ONLY", "1"}, {nullptr, nullptr}};
+#else
+    const D3D_SHADER_MACRO *defines = nullptr;
+#endif
     LoadProfile timer;
     ID3DBlob *vs_blob = nullptr;
     ID3DBlob *ps_blob = nullptr;
@@ -642,8 +792,8 @@ bool D3D12CharRenderer::create_pipeline() {
     ID3DBlob *ps_out_blob = nullptr;
     ID3DBlob *err_blob = nullptr;
     auto compile_shader = [&](const char *entry, const char *target, ID3DBlob **out_blob) -> bool {
-        HRESULT r = D3DCompile(kCharHlsl, std::strlen(kCharHlsl), "native_char.hlsl",
-                               nullptr, nullptr, entry, target, 0, 0, out_blob, &err_blob);
+        HRESULT r = D3DCompile(shader, std::strlen(shader), "native_char.hlsl",
+                               defines, nullptr, entry, target, 0, 0, out_blob, &err_blob);
         if (FAILED(r)) {
             std::fprintf(stderr, "[NATIVE_CHAR] %s compile failed: %s\n", entry,
                          err_blob ? static_cast<const char *>(err_blob->GetBufferPointer()) : "unknown");
@@ -817,7 +967,7 @@ bool D3D12CharRenderer::create_pipeline() {
 }
 
 bool D3D12CharRenderer::init(ID3D12Device *device, ID3D12CommandQueue *queue,
-                             const D3D12CharRenderer *shared) {
+                             const D3D12CharRenderer *shared, const char *shader) {
     if (!device || !queue) return false;
     device_ = device;
     queue_ = queue;
@@ -835,7 +985,7 @@ bool D3D12CharRenderer::init(ID3D12Device *device, ID3D12CommandQueue *queue,
         pso_outline_less_ = retain(shared->pso_outline_less_);
         pso_outline_greater_ = retain(shared->pso_outline_greater_);
         pso_wireframe_ = retain(shared->pso_wireframe_);
-    } else if (!create_pipeline()) {
+    } else if (!create_pipeline(shader)) {
         return false;
     }
 
@@ -1257,6 +1407,8 @@ bool D3D12CharRenderer::draw(ID3D12GraphicsCommandList *cmd, const CharRenderPar
             std::memcpy(cb.mvp, params.mvp, 16 * sizeof(float));
             std::memcpy(cb.vp_posscale, params.vp_posscale, 4 * sizeof(float));
             std::memcpy(cb.vp_posoffset, params.vp_posoffset, 4 * sizeof(float));
+            // Only xyz participate in the viewport transform. Share w across both passes.
+            cb.vp_posoffset[3] = params.wind_bend;
             cb.model_xform[0] = params.model_offset[0];
             cb.model_xform[1] = params.model_offset[1];
             cb.model_xform[2] = params.model_offset[2];
@@ -1299,7 +1451,7 @@ bool D3D12CharRenderer::draw(ID3D12GraphicsCommandList *cmd, const CharRenderPar
             else if (is_mouth_mat) mat_kind = 3;
 
             cb.mask_params[0] = is_skin_mat ? static_cast<float>(params.body_mask) : 0.0f;
-            if (mat && mat->name == "mat_qun_sec") cb.mask_params[0] = 64.0f;
+            if (params.femc_skirt && !is_skin_mat) cb.mask_params[0] = 64.0f;
 #ifdef NATIVE_CHAR_PREVIEW_ONLY
             using Icon = CharRenderParams::Icon;
             if (params.icon == Icon::Head && !is_skin_mat) continue;
@@ -1310,6 +1462,10 @@ bool D3D12CharRenderer::draw(ID3D12GraphicsCommandList *cmd, const CharRenderPar
 #endif
             // Bits 2..5 are the mouth cell. Keep surface flags above them.
             int material = mat_kind;
+            if (params.femc_finish) {
+                material |= 2048;
+                if (params.eye_shape_cell == 2) material |= 4096;
+            }
             if (mat && !is_protected_trim) {
                 if (mat->name.starts_with("mat_hair_")) material |= 64;
                 if (mat->name.starts_with("Diadema_")) material |= 128;
@@ -1453,6 +1609,8 @@ bool D3D12CharRenderer::draw(ID3D12GraphicsCommandList *cmd, const CharRenderPar
             std::memcpy(cb.mvp, params.mvp, 16 * sizeof(float));
             std::memcpy(cb.vp_posscale, params.vp_posscale, 4 * sizeof(float));
             std::memcpy(cb.vp_posoffset, params.vp_posoffset, 4 * sizeof(float));
+            // Only xyz participate in the viewport transform. Share w across both passes.
+            cb.vp_posoffset[3] = params.wind_bend;
             cb.model_xform[0] = params.model_offset[0];
             cb.model_xform[1] = params.model_offset[1];
             cb.model_xform[2] = params.model_offset[2];
@@ -1472,7 +1630,7 @@ bool D3D12CharRenderer::draw(ID3D12GraphicsCommandList *cmd, const CharRenderPar
             if (params.skip_skin_primitives && is_skin_mat) continue;
             cb.mask_params[1] = is_skin_mat ? 1.0f : 0.0f;
             cb.mask_params[0] = is_skin_mat ? static_cast<float>(params.body_mask) : 0.0f;
-            if (mat && mat->name == "mat_qun_sec") cb.mask_params[0] = 64.0f;
+            if (params.femc_skirt && !is_skin_mat) cb.mask_params[0] = 64.0f;
 #ifdef NATIVE_CHAR_PREVIEW_ONLY
             using Icon = CharRenderParams::Icon;
             if (params.icon == Icon::Head && !is_skin_mat) continue;
