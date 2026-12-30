@@ -61,6 +61,8 @@ Clone `main` and use your own PS3 disc dump (**PAL `BLES00758`** or **NTSC-U `BL
   Plus native unit tests when touching plugins or catalog (`ModCatalogTest`, `D00CoexistenceTest`, `ArenaMotionTest`, `LauncherPluginsTest`).
 - **Publishing:** Upload the ZIP as a GitHub Release in `Mauryln/Bakugan-Battle-Brawlers-PS3-Mods`, add/update its entry (with exact `sha256`, `min_port_version`, and creator credits) in `catalog.json` (see [MODS_CATALOG_GIT.md](MODS_CATALOG_GIT.md)). The launcher picks it up automatically with no launcher rebuild.
 
+- **Submitting your mod for publication:** Send your mod ZIP, its SHA-256, creator credits/links, and whether it was tested on EU (BLES00758) and US (BLUS30356) via **[Discord (@maurylm)](https://discord.com/users/291732408657510400)** or **[X (@Maurylmn)](https://x.com/Maurylmn)** so it can be published in Mauryln/Bakugan-Battle-Brawlers-PS3-Mods and appear directly in the launcher.
+
 ### 5. Prompt Template for AI Coding Agents
 
 After cloning `main`, paste this into your coding agent:
@@ -105,6 +107,8 @@ Clona `main` y usa tu propio volcado del disco de PS3 (**PAL `BLES00758`** o **N
 - Si compilas una DLL nativa, usa CRT dinámico (`/MD`), `/utf-8`, `/guard:cf`, `/RELEASE /OPT:REF /OPT:ICF /FILEALIGN:4096 /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF`, `VERSIONINFO` completo, sin `/CETCOMPAT` y sin rutas RSDS/PDB para mantener `0/XX` en VirusTotal.
 - Valida antes de publicar con `python -m compileall -q tools`, `python tools/test_repository_contract.py` y los tests aplicables (`ModCatalogTest`, `D00CoexistenceTest`, `ArenaMotionTest`, `LauncherPluginsTest`).
 - Publica el ZIP como GitHub Release en `Mauryln/Bakugan-Battle-Brawlers-PS3-Mods` y añade su entrada en `catalog.json` con `sha256`, `pal_only: false`, `min_port_version` y créditos del autor.
+
+- **Cómo enviar tu mod para publicarlo:** Pasa el ZIP del mod, su SHA-256, los créditos/enlaces del autor y si está probado en EU (BLES00758) y US (BLUS30356) por **[Discord (@maurylm)](https://discord.com/users/291732408657510400)** o **[X (@Maurylmn)](https://x.com/Maurylmn)** para publicarlo en Mauryln/Bakugan-Battle-Brawlers-PS3-Mods y que aparezca directamente en el launcher.
 
 ### 4. Prompt listo para darle a tu agente de IA
 

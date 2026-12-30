@@ -30,14 +30,14 @@ int main() {
                                std::istreambuf_iterator<char>());
         std::vector<ModEntry> parsed;
         CHECK(parse_catalog_json(json, parsed));
-        CHECK(parsed.size() == 12);
+        CHECK(parsed.size() == 13);
         const auto offline = builtin_catalog();
         const auto cards = std::find_if(offline.begin(), offline.end(), [](const ModEntry &e) {
             return e.id == "anime_cards";
         });
         CHECK(cards != offline.end() && cards->builtin && !cards->url.empty() &&
               cards->version == "1.1");
-        CHECK(merge_catalog(parsed).size() == offline.size() + 2); // pt_br + arena_continua only in remote catalog
+        CHECK(merge_catalog(parsed).size() == offline.size() + 3); // pt_br + arena_continua + alpha_hydranoid only in remote catalog
 
         auto find_id = [&](const char *id) -> const ModEntry * {
             for (const auto &e : parsed)
@@ -73,22 +73,20 @@ int main() {
         const auto *ah = find_id("alice_hal_g");
         CHECK(ah && ah->kind == "extra_players" && !ah->pal_only);
         const auto *fm = find_id("female_mc");
-        CHECK(fm && fm->kind == "female_mc" && fm->version == "1.1" && fm->pal_only);
+        CHECK(fm && fm->kind == "female_mc" && fm->version == "1.3.4" && !fm->pal_only);
         if (fm) {
-            CHECK(is_port_compatible(*fm, "1.5.3.3"));
-            CHECK(!is_port_compatible(*fm, "1.5.3.2"));
             CHECK(is_port_compatible(*fm, "1.5.3.4"));
-            auto update = *fm;
-            update.min_port_version = "1.5.3.4";
-            CHECK(is_port_compatible(update, "1.5.3.4"));
-            CHECK(!is_port_compatible(update, "1.5.3.3"));
+            CHECK(!is_port_compatible(*fm, "1.5.3.3"));
+            CHECK(!is_port_compatible(*fm, "1.5.3.2"));
+            auto legacy = *fm;
+            legacy.min_port_version = "1.5.3.3";
+            legacy.pal_only = true;
+            CHECK(is_port_compatible(legacy, "1.5.3.3"));
+            CHECK(is_port_compatible(legacy, "1.5.3.4"));
             auto remote_fm = *fm;
-            auto dual_fm = update;
-            dual_fm.pal_only = false;
-            dual_fm.version = "1.3";
-            auto dual_catalog = merge_catalog({dual_fm});
+            auto dual_catalog = merge_catalog({remote_fm});
             CHECK(std::any_of(dual_catalog.begin(), dual_catalog.end(), [](const ModEntry &m) {
-                return m.id == "female_mc" && !m.pal_only && m.version == "1.3";
+                return m.id == "female_mc" && !m.pal_only && m.version == "1.3.4";
             }));
             remote_fm.version = "1.0";
             remote_fm.enabled = false;
@@ -104,6 +102,10 @@ int main() {
                 return m.id == "female_mc" && m.url == remote_fm.url;
             }));
         }
+        const auto *alpha = find_id("alpha_hydranoid");
+        CHECK(alpha && alpha->kind == "alpha_hydranoid" && alpha->version == "1.0" &&
+              !alpha->pal_only && alpha->install_dir == "alpha_hydranoid" &&
+              alpha->zip_prefix == "alpha_hydranoid/");
         const auto *online_local = find_id("online_multiplayer");
         CHECK(online_local && online_local->kind == "online_multiplayer" && !online_local->enabled);
         const auto *themes = find_id("themes");
