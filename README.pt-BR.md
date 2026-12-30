@@ -10,9 +10,9 @@
 
 Recompilação estática do jogo de PlayStation 3. Roda nativamente no **Windows x64** com Direct3D 12, no **Linux** via AppImage e Proton, e no **iOS** (iOS/iPadOS 17+) com ARM64 e Metal.
 
-Use uma cópia do seu próprio disco de PS3. A v1.5.3.4 oferece suporte a **PAL (`BLES00758`)** e **NTSC-U (`BLUS30356`)** em formato ISO ou como pasta `PS3_GAME` extraída.
+Use uma cópia do seu próprio disco de PS3. A v1.5.3.5 oferece suporte a **PAL (`BLES00758`)** e **NTSC-U (`BLUS30356`)** em formato ISO ou como pasta `PS3_GAME` extraída.
 
-[Baixar v1.5.3.4](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.3.4) · [iOS](README.pt-BR.md#ios-17-metal) · [RecompLauncher](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp) · [English](README.md) · [Español](README.es.md)
+[Baixar v1.5.3.5](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.3.5) · [iOS](README.pt-BR.md#ios-17-metal) · [RecompLauncher](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp) · [English](README.md) · [Español](README.es.md)
 
 > [!TIP]
 > **Já disponível no iOS!** Bakugan: Battle Brawlers roda nativamente no iOS e iPadOS 17+ com ARM64 e Metal. Baixe o [IPA de iOS v1.0.18](https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/releases/tag/v1.0.18) e crie seu próprio `romfs.img` com o [ROMFS Builder](https://mauryln.github.io/Bakugan-Battle-Brawlers-iOS-recomp/). Veja [iOS](#ios-17-metal).
@@ -21,7 +21,7 @@ Use uma cópia do seu próprio disco de PS3. A v1.5.3.4 oferece suporte a **PAL 
 
 [![Disponível no RecompLauncher](https://recomplauncher.com/assets/press/launcher/badge-dark.svg)](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp)
 
-[Novidades](docs/RELEASE_1.5.3.4.md) · [VirusTotal (0 detecções)](README.pt-BR.md#sha-256--virustotal-v1534) · [Requisitos do sistema](README.pt-BR.md#requisitos-do-sistema) · [Guia de instalação](README.pt-BR.md#instalação-e-como-jogar) · [Controles e Sixaxis](README.pt-BR.md#controles-e-sixaxis) · [Guia de Mods](docs/MODDING_GUIDE.md) · [Créditos](README.pt-BR.md#agradecimentos-e-créditos)
+[Novidades](docs/RELEASE_1.5.3.5.md) · [VirusTotal (0 detecções)](README.pt-BR.md#sha-256--virustotal-v1535) · [Requisitos do sistema](README.pt-BR.md#requisitos-do-sistema) · [Guia de instalação](README.pt-BR.md#instalação-e-como-jogar) · [Controles e Sixaxis](README.pt-BR.md#controles-e-sixaxis) · [Guia de Mods](docs/MODDING_GUIDE.md) · [Créditos](README.pt-BR.md#agradecimentos-e-créditos)
 
 ---
 
@@ -47,14 +47,20 @@ A mesma recompilação de PS3 agora roda nativamente no **iOS** (ARM64 + Metal) 
 
 ---
 
-## Novidades e Correções (v1.5.3.4)
+## Novidades e Correções (v1.5.3.5)
 
-[Notas da v1.5.3.4](docs/RELEASE_1.5.3.4.md) · [v1.5.3.3](docs/RELEASE_1.5.3.3.md) · [v1.5.3.2](docs/RELEASE_1.5.3.2.md) · [v1.5.3.1](docs/RELEASE_1.5.3.1.md) · [v1.5.3](docs/RELEASE_1.5.3.md) · [v1.5.2.9](docs/RELEASE_1.5.2.9.md) · [v1.5.2.7](docs/RELEASE_1.5.2.7.md) · [v1.5.2.5](docs/RELEASE_1.5.2.5.md) · [v1.5.2](docs/RELEASE_1.5.2.md) · [v1.5.1](docs/RELEASE_1.5.1.md) · [hotfix v1.5.1.1](docs/RELEASE_1.5.1.1.md) · [v1.4.0](docs/RELEASE_1.4.0.md) · [v1.3.6](docs/RELEASE_1.3.6.md) · [v1.3.5](docs/RELEASE_1.3.5.md) · [v1.3.0](docs/RELEASE_1.3.0.md)
+[Notas da v1.5.3.5](docs/RELEASE_1.5.3.5.md) · [v1.5.3.4](docs/RELEASE_1.5.3.4.md) · [v1.5.3.3](docs/RELEASE_1.5.3.3.md) · [v1.5.3.2](docs/RELEASE_1.5.3.2.md) · [v1.5.3.1](docs/RELEASE_1.5.3.1.md) · [v1.5.3](docs/RELEASE_1.5.3.md) · [v1.5.2.9](docs/RELEASE_1.5.2.9.md) · [v1.5.2.7](docs/RELEASE_1.5.2.7.md) · [v1.5.2.5](docs/RELEASE_1.5.2.5.md) · [v1.5.2](docs/RELEASE_1.5.2.md) · [v1.5.1](docs/RELEASE_1.5.1.md) · [hotfix v1.5.1.1](docs/RELEASE_1.5.1.1.md) · [v1.4.0](docs/RELEASE_1.4.0.md) · [v1.3.6](docs/RELEASE_1.3.6.md) · [v1.3.5](docs/RELEASE_1.3.5.md) · [v1.3.0](docs/RELEASE_1.3.0.md)
 
 > [!NOTE]
 > **Roadmap e contato:** Por enquanto, as próximas melhorias serão pensadas de acordo com o que a comunidade quiser.
 >
 > Se você quiser integrar um mod ou sugerir alguma melhoria para o jogo, pode entrar em contato comigo pelo **[Discord (`@maurylm`)](https://discord.com/users/291732408657510400)** ou **[X (Twitter) @Maurylmn](https://x.com/Maurylmn)**.
+
+### Destaques da v1.5.3.5 (Hotfix de mods)
+
+- **Seletor HD em `bundled_mods\alice_hal_g\hd_textures` (`rsx_d3d12_backend.c`):** varredura de `%PS3_EXTRA_PLAYERS%\hd_textures` e `<exe_dir>\bundled_mods\*\hd_textures` para aplicar automaticamente os 7 arquivos `.hdp` 4K do seletor.
+- **Alice e Hal-G + Female MC (`0x000576C0`):** encadeado `bakugan_extra_player_load` antes de `refresh_player_model_slots` (`extra_players_hooks.inc` + `mc_bridge.cpp`) para carregar corretamente Alice e Hal-G junto com a Female MC.
+- **Compatibilidade da Female MC 1.3.4 em `>= 1.5.3.4` (`mod_catalog.h` + `player_config.cpp`):** `is_port_compatible()` e `pal_pack()` agora aceitam `>= 1.5.3.4` e exportam `PS3_MOD_FEMALE_MC=1`.
 
 ### Destaques da v1.5.3.4
 
@@ -114,21 +120,21 @@ O `BakuganLauncher.exe` conta com um **gerenciador de mods** conectado ao [catá
 - **Pasta de dados personalizada.** Mova saves, `player.ini`, mods e cache de shaders para fora de `C:\` em **Pasta de dados…**.
 - **Pular vídeos iniciais.** Opção **Pular vídeos iniciais** (`SkipIntro`) para ir direto à tela de título/saves.
 
-### SHA-256 · VirusTotal (v1.5.3.4)
+### SHA-256 · VirusTotal (v1.5.3.5)
 
 Todos os oito artefatos de Windows registraram **0 detecções (`0/XX`)** no VirusTotal API v3. O AppImage de Linux é publicado junto com eles.
 
 | Arquivo | Bytes | Checksum PE | SHA-256 | VirusTotal |
 | --- | ---: | --- | --- | ---: |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.3.4-win64.zip` | 124,646,589 | — | `b3f5b7b8c313adb43f7b7acc1fc5890d97ba71ba15554c796cba6e99cad89326` | [0/62](https://www.virustotal.com/gui/file/b3f5b7b8c313adb43f7b7acc1fc5890d97ba71ba15554c796cba6e99cad89326) |
-| `Bakugan-Battle-Brawlers-Recomp-1.5.3.4-x86_64.AppImage` | 114,309,624 | — | `e7eee05eb51082f51951b8353d2d9260523305373efebc246d8e370bd6a09eb2` | Linux AppImage |
-| `BakuganSetup.exe` | 86,016 | `0x0001EDCA` | `593d469034f0353cb14857dfa623a80daebc2d2f95ff91f4a1d95a273321ee18` | [0/67](https://www.virustotal.com/gui/file/593d469034f0353cb14857dfa623a80daebc2d2f95ff91f4a1d95a273321ee18) |
-| `BakuganLauncher.exe` | 950,272 | `0x000E9BCF` | `9f99e69a72eca708bc871591f304e548a1d804cf11be7358ffe0e415d292e3be` | [0/63](https://www.virustotal.com/gui/file/9f99e69a72eca708bc871591f304e548a1d804cf11be7358ffe0e415d292e3be) |
-| `BakuganRecomp.exe` | 60,973,056 | `0x03A266D2` | `40359c0d2d982726762f29b0df1bcc21c7eae9d97a44e2e6f91d73627cca0184` | [0/69](https://www.virustotal.com/gui/file/40359c0d2d982726762f29b0df1bcc21c7eae9d97a44e2e6f91d73627cca0184) |
-| `BakuganRecomp-US.exe` | 60,252,160 | `0x0397A13E` | `53e3b74d76f0b93d6d01ed65e8ed3edaf2036739226c691436740d30e41abc0f` | [0/68](https://www.virustotal.com/gui/file/53e3b74d76f0b93d6d01ed65e8ed3edaf2036739226c691436740d30e41abc0f) |
-| `Uninstall.exe` | 40,960 | `0x0000B6B7` | `d6b2c16a11fcb0f85898824f94896bcdc5a2260cef053436c893173120439e7b` | [0/70](https://www.virustotal.com/gui/file/d6b2c16a11fcb0f85898824f94896bcdc5a2260cef053436c893173120439e7b) |
-| `BakuganArena.dll` | 417,792 | `0x00069E7C` | `99591ae4cb7aba2d9f2c24cc6ca0ffcf55a039ef65840d6d9be6889b2b46cd85` | [0/70](https://www.virustotal.com/gui/file/99591ae4cb7aba2d9f2c24cc6ca0ffcf55a039ef65840d6d9be6889b2b46cd85) |
-| `BakuganThemes.dll` | 28,672 | `0x00010315` | `b29b2ade90802507f2eb3bbd1244e3dc787c130a1f9b4f027d62c802fef1d7f8` | [0/65](https://www.virustotal.com/gui/file/b29b2ade90802507f2eb3bbd1244e3dc787c130a1f9b4f027d62c802fef1d7f8) |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.3.5-win64.zip` | 126,102,571 | — | `658fa63fab8c599a881c25a43e7281732f3af1a1c5ae109f9f5646caf3a58925` | [0/64](https://www.virustotal.com/gui/file/658fa63fab8c599a881c25a43e7281732f3af1a1c5ae109f9f5646caf3a58925) |
+| `Bakugan-Battle-Brawlers-Recomp-1.5.3.5-x86_64.AppImage` | 114,436,600 | — | `ccf1e9e4310a1a2d4b3c0da4e284149ff945dd58905ec667181c81b27c28fcc7` | Linux AppImage |
+| `BakuganSetup.exe` *(reutilizado da 1.5.3.4)* | 86,016 | `0x0001EDCA` | `593d469034f0353cb14857dfa623a80daebc2d2f95ff91f4a1d95a273321ee18` | [0/67](https://www.virustotal.com/gui/file/593d469034f0353cb14857dfa623a80daebc2d2f95ff91f4a1d95a273321ee18) |
+| `BakuganLauncher.exe` | 956,928 | `0x000F3577` | `95fc6619d69f6018c3d1298d6e03f546cf3d64d724e97ec32a01f7e6adf90380` | [0/70](https://www.virustotal.com/gui/file/95fc6619d69f6018c3d1298d6e03f546cf3d64d724e97ec32a01f7e6adf90380) |
+| `BakuganRecomp.exe` | 60,973,056 | `0x03A35F90` | `37c4299ec1ec621d483ce45d5e445c182dc7f3d550beb2dccc1967a2eb063444` | [0/60](https://www.virustotal.com/gui/file/37c4299ec1ec621d483ce45d5e445c182dc7f3d550beb2dccc1967a2eb063444) |
+| `BakuganRecomp-US.exe` | 60,973,056 | `0x03A2F899` | `8f7f03c97541f20c69bcd98bc5af742a0edb6af1e2959a90e8a274b0c2e5c872` | [0/69](https://www.virustotal.com/gui/file/8f7f03c97541f20c69bcd98bc5af742a0edb6af1e2959a90e8a274b0c2e5c872) |
+| `Uninstall.exe` *(reutilizado da 1.5.3.4)* | 40,960 | `0x0000B6B7` | `d6b2c16a11fcb0f85898824f94896bcdc5a2260cef053436c893173120439e7b` | [0/70](https://www.virustotal.com/gui/file/d6b2c16a11fcb0f85898824f94896bcdc5a2260cef053436c893173120439e7b) |
+| `BakuganArena.dll` *(reutilizado da 1.5.3.4)* | 417,792 | `0x00069E7C` | `99591ae4cb7aba2d9f2c24cc6ca0ffcf55a039ef65840d6d9be6889b2b46cd85` | [0/70](https://www.virustotal.com/gui/file/99591ae4cb7aba2d9f2c24cc6ca0ffcf55a039ef65840d6d9be6889b2b46cd85) |
+| `BakuganThemes.dll` *(reutilizado da 1.5.3.4)* | 28,672 | `0x00010315` | `b29b2ade90802507f2eb3bbd1244e3dc787c130a1f9b4f027d62c802fef1d7f8` | [0/65](https://www.virustotal.com/gui/file/b29b2ade90802507f2eb3bbd1244e3dc787c130a1f9b4f027d62c802fef1d7f8) |
 
 ### Efeitos ambientais e partículas nas seis arenas (v1.5.2.9)
 

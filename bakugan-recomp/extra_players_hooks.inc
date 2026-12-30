@@ -162,6 +162,11 @@ static void extra_player_load(ppu_context* ctx)
            unsigned(player + 1), bundle, fighter.model, fighter.motion);
 }
 
+extern "C" void bakugan_extra_player_load(ppu_context* ctx)
+{
+    extra_player_load(ctx);
+}
+
 static void extra_motion_poll(ppu_context* ctx)
 {
     using namespace bakugan::extras;

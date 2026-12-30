@@ -1621,7 +1621,7 @@ int main(int argc, char** argv)
 #ifdef BAKUGAN_VERSION
         gp.host_version = BAKUGAN_VERSION;
 #else
-        gp.host_version = "1.5.3.4";
+        gp.host_version = "1.5.3.5";
 #endif
         gp.title_id = BAKUGAN_TITLE_ID;
         gp.is_ntscu = (BAKUGAN_REGION_IS_NTSCU != 0);

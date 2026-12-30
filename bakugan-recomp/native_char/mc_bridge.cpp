@@ -528,11 +528,13 @@ uint16_t record_snapshot(const PaModelOwner &owner, uint32_t pa_model_ea, uint8_
 }
 
 /* Hooks on CPlayerModel virtual lifecycle methods */
+extern "C" void bakugan_extra_player_load(ppu_context *ctx);
+
 void hook_cplayermodel_load_000576C0(ppu_context *ctx) {
     const uint32_t self_ea = static_cast<uint32_t>(ctx->gpr[3]);
     const uint32_t req_id = static_cast<uint32_t>(ctx->gpr[4]);
     const uint64_t n = g_load_calls.fetch_add(1u, std::memory_order_relaxed) + 1u;
-    func_000576C0(ctx);
+    bakugan_extra_player_load(ctx);
     if (n <= 16u || req_id == 17u) {
         diag_log("[NATIVE_CHAR][STAGE2:LOAD] 0x576C0 call#%llu self=0x%08X req_id=%u post_id=%d editable=%u\n",
                  static_cast<unsigned long long>(n), self_ea, req_id,

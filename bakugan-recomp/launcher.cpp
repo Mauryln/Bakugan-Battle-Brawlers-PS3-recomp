@@ -1520,7 +1520,7 @@ bool winhttp_download_file(const std::wstring &url, const std::filesystem::path 
         HINTERNET h = nullptr;
         ~WinHttpHandle() { if (h) WinHttpCloseHandle(h); }
     };
-    WinHttpHandle session{WinHttpOpen(L"BakuganLauncher/1.5.3.4", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    WinHttpHandle session{WinHttpOpen(L"BakuganLauncher/1.5.3.5", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                       WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
     if (!session.h) {
         out_error = L"WinHTTP init error";

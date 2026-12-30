@@ -103,7 +103,7 @@ int main() {
             }));
         }
         const auto *alpha = find_id("alpha_hydranoid");
-        CHECK(alpha && alpha->kind == "alpha_hydranoid" && alpha->version == "1.0" &&
+        CHECK(alpha && alpha->kind == "plugin" && alpha->version == "1.1" &&
               !alpha->pal_only && alpha->install_dir == "alpha_hydranoid" &&
               alpha->zip_prefix == "alpha_hydranoid/");
         const auto *online_local = find_id("online_multiplayer");
@@ -307,6 +307,12 @@ int main() {
         CHECK(is_port_compatible(e, "1.5.2.9"));
         CHECK(compare_versions_newer("1.0", "1.0-beta"));
         CHECK(!compare_versions_newer("1.0-beta", "1.0"));
+        ModEntry femc_compat;
+        femc_compat.kind = "female_mc";
+        femc_compat.min_port_version = "1.5.3.4";
+        CHECK(!is_port_compatible(femc_compat, "1.5.3.3"));
+        CHECK(is_port_compatible(femc_compat, "1.5.3.4"));
+        CHECK(is_port_compatible(femc_compat, "1.5.3.5"));
     }
 
     // 5. .mod_version / .installed round-trip in temp directory.

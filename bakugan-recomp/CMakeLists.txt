@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.23)
 project(BakuganRecomp
-    VERSION 1.5.3.4
+    VERSION 1.5.3.5
     LANGUAGES C CXX
     DESCRIPTION "Bakugan: Battle Brawlers (BLES00758) native port - ps3recomp"
 )
@@ -530,7 +530,7 @@ if(WIN32)
         PROPERTIES INCLUDE_DIRECTORIES "${BAKUGAN_SDL3_ROOT}/include")
     target_link_libraries(${PROJECT_NAME} PRIVATE "${BAKUGAN_SDL3_LIBRARY}")
     target_link_options(${PROJECT_NAME} PRIVATE
-        /DEBUG:NONE /RELEASE /OPT:REF /OPT:ICF /FILEALIGN:4096 /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /MANIFEST:NO
+        /DEBUG:NONE /RELEASE /OPT:REF /OPT:NOICF /FILEALIGN:4096 /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /CETCOMPAT /TSAWARE /MANIFEST:NO
         /VERSION:${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
     bakugan_copy_sdl3(${PROJECT_NAME})
     add_executable(BakuganLauncher WIN32 launcher.cpp launcher_theme.cpp launcher_plugins.cpp player_config.cpp gamepad_devices.cpp)
@@ -601,7 +601,7 @@ if(WIN32)
         "BAKUGAN_TEST_LOCALE_DLL=\"${CMAKE_CURRENT_BINARY_DIR}/BakuganTestLocale.dll\"")
     add_dependencies(LauncherPluginsTest BakuganThemes BakuganTestLocale)
     target_link_options(BakuganLauncher PRIVATE
-        /RELEASE /OPT:REF /OPT:ICF /FILEALIGN:4096 /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /MANIFEST:NO
+        /DEBUG:NONE /RELEASE /OPT:REF /OPT:NOICF /FILEALIGN:512 /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /MANIFEST:NO
         /VERSION:${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
     bakugan_copy_sdl3(BakuganLauncher)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")

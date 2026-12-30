@@ -538,10 +538,11 @@ inline bool femc_supports_us(const std::filesystem::path &dir) {
 }
 
 inline bool is_port_compatible(const ModEntry &entry, std::string_view current_port_version) {
-    if (entry.kind == "female_mc")
-        return (current_port_version == female_mc_port &&
-                (entry.min_port_version == female_mc_port || entry.min_port_version == female_mc_legacy_port)) ||
-               (current_port_version == female_mc_legacy_port && entry.min_port_version == female_mc_legacy_port);
+    if (entry.kind == "female_mc") {
+        if (entry.min_port_version == female_mc_port || entry.min_port_version == female_mc_legacy_port)
+            return !compare_versions_newer(entry.min_port_version, current_port_version);
+        return false;
+    }
     if (entry.min_port_version.empty())
         return true;
     return !compare_versions_newer(entry.min_port_version, current_port_version);

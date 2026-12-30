@@ -733,7 +733,8 @@ std::wstring card_pack(int style) {
 
 std::wstring pal_pack(const std::wstring &profile, std::string_view kind) {
 #ifdef BAKUGAN_LAUNCHER_BUILD
-    if (kind == "female_mc" && BAKUGAN_VERSION != bakugan::mods::female_mc_port)
+    if (kind == "female_mc" &&
+        bakugan::mods::compare_versions_newer(bakugan::mods::female_mc_port, BAKUGAN_VERSION))
         return {};
 #endif
     wchar_t exe[32768];
