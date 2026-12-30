@@ -21,7 +21,7 @@ Use uma cópia do seu próprio disco de PS3. A v1.5.3.4 oferece suporte a **PAL 
 
 [![Disponível no RecompLauncher](https://recomplauncher.com/assets/press/launcher/badge-dark.svg)](https://recomplauncher.com/game/bakugan-battle-brawlers-ps3-recomp)
 
-[Novidades](docs/RELEASE_1.5.3.4.md) · [VirusTotal (0 detecções)](README.pt-BR.md#sha-256--virustotal-v1534) · [Requisitos do sistema](README.pt-BR.md#requisitos-do-sistema) · [Guia de instalação](README.pt-BR.md#instalação-e-como-jogar) · [Controles e Sixaxis](README.pt-BR.md#controles-e-sixaxis) · [Créditos](README.pt-BR.md#agradecimentos-e-créditos)
+[Novidades](docs/RELEASE_1.5.3.4.md) · [VirusTotal (0 detecções)](README.pt-BR.md#sha-256--virustotal-v1534) · [Requisitos do sistema](README.pt-BR.md#requisitos-do-sistema) · [Guia de instalação](README.pt-BR.md#instalação-e-como-jogar) · [Controles e Sixaxis](README.pt-BR.md#controles-e-sixaxis) · [Guia de Mods](docs/MODDING_GUIDE.md) · [Créditos](README.pt-BR.md#agradecimentos-e-créditos)
 
 ---
 

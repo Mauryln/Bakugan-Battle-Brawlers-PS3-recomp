@@ -1,5 +1,7 @@
 # Reglas de desarrollo de mods
 
+> Para una guía completa paso a paso (y prompt para agentes de IA), consulta [MODDING_GUIDE.md](MODDING_GUIDE.md).
+
 Estas reglas son obligatorias para cualquier cambio que afecte a mods. El
 objetivo es que un mod se pueda descargar, instalar y activar desde el launcher
 publicado sin sacar una version nueva del juego ni del launcher.
@@ -7,14 +9,14 @@ publicado sin sacar una version nueva del juego ni del launcher.
 ## Version publicada y alcance
 
 - Siempre que sea posible, los mods deben poder descargarse, instalarse y
-  activarse desde el launcher sobre la version objetivo (actualmente **1.5.3.3**
+  activarse desde el launcher sobre la version objetivo (actualmente **1.5.3.4**
   en desarrollo), reutilizando los puntos de extension existentes:
   - plugins del launcher con el ABI v1 (`plugin_abi.h`): `kind: "plugin"`,
     `api_version: 1`, `targets: ["launcher"]`;
   - mods de datos que el juego ya sepa montar por sus rutas y variables de
     entorno existentes.
 - Cuando una mejora del mod requiera ajustes en el port (`store_patch.h`,
-  `d00_overlay.h`, etc.) para la siguiente release (**1.5.3.3**), se permiten
+  `d00_overlay.h`, etc.) para la siguiente release (**1.5.3.4**), se permiten
   cambios acotados y validados en el ejecutable/launcher.
 - El interruptor de un mod es el checkbox ya existente **Activar este mod** de
   la pestana **Mods**. No anadir un segundo interruptor por mod al launcher.

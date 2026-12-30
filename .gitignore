@@ -71,6 +71,7 @@ rsxcap/
 pad.txt
 dbg.txt*
 *.hlsl
+!bakugan-recomp/plugins/female_mc/character.hlsl
 keys/
 *.token
 .env
